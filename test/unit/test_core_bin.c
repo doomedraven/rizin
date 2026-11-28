@@ -1282,10 +1282,10 @@ static void build_synthetic_pe64(ut8 *buf, ut16 machine) {
 	rz_write_le32(buf + 0x618, 0x1020);
 	rz_write_le32(buf + 0x61c, 0x1040);
 	rz_write_le32(buf + 0x620, 0x2010);
-	/* Entry 3: skipped (UnwindData & 1) */
+	/* Entry 3: skipped (UnwindData & 1, unresolved target slot) */
 	rz_write_le32(buf + 0x624, 0x1040);
 	rz_write_le32(buf + 0x628, 0x1060);
-	rz_write_le32(buf + 0x62c, 0x3001);
+	rz_write_le32(buf + 0x62c, 0x30f1);
 	/* Entry 4: skipped (BeginAddress in non-executable .rdata) */
 	rz_write_le32(buf + 0x630, 0x2040);
 	rz_write_le32(buf + 0x634, 0x2060);
