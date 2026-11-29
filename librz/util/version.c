@@ -68,3 +68,6 @@ RZ_API RZ_OWN char *rz_version_str(RZ_BORROW RZ_NONNULL RzPath *sys_path, RZ_NUL
 	}
 	return rz_strbuf_drain(sb);
 }
+
+/* temp ccache warm PR benchmark */
+int rz_ccache_bench_dummy(void) { return 0; }
