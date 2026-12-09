@@ -459,7 +459,7 @@ RZ_API bool rz_analysis_walkthrough_arm_jmptbl_style(RZ_NONNULL RzAnalysis *anal
  */
 RZ_API bool rz_analysis_walkthrough_arm_thumb1_case_uqi_table(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisFunction *fcn, RZ_NONNULL RzAnalysisBlock *block, RZ_NONNULL RzAnalysisJmpTableParams *params) {
 	rz_return_val_if_fail(analysis && analysis->cb.read_at && fcn && block && params, false);
-	ut8 table_size = 0;
+	ut64 table_size = 0;
 
 	if (!params->table_count) {
 		params->table_count = analysis->opt.jmptbl_maxcount;
