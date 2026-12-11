@@ -957,9 +957,6 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 	bool last_is_add_lr_pc = false;
 	ut64 last_push_addr = UT64_MAX;
 	RzAnalysisSpTrack sp_track = { 0 };
-	if (rz_analysis_has_valid_limits(analysis) && addr + idx < rz_itv_begin(analysis->limit)) {
-		gotoBeach(RZ_ANALYSIS_RET_END);
-	}
 	RzAnalysisFunction *tmp_fcn = rz_analysis_get_fcn_in(analysis, addr, 0);
 	if (tmp_fcn) {
 		// Checks if var is already analyzed at given addr
