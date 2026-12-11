@@ -463,6 +463,10 @@ RZ_API struct rz_bin_coff_obj *rz_bin_coff_new_buf(RzBuffer *buf) {
 	return obj;
 }
 
+/**
+ * \brief Free a parsed COFF binary object and its associated buffers.
+ * \param obj The COFF object to free; may be NULL.
+ */
 RZ_API void rz_bin_coff_free(struct rz_bin_coff_obj *obj) {
 	if (!obj) {
 		return;
@@ -474,5 +478,6 @@ RZ_API void rz_bin_coff_free(struct rz_bin_coff_obj *obj) {
 	rz_vector_free(obj->scn_hdrs);
 	rz_vector_free(obj->symbols);
 	rz_buf_free(obj->buf_patched);
+	rz_buf_free(obj->b);
 	free(obj);
 }
