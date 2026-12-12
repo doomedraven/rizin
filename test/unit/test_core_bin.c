@@ -1206,6 +1206,22 @@ bool test_analysis_string_xref_flags_and_flagspace(void) {
 	mu_end;
 }
 
+static bool test_bin_strpurge_free(void) {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "create core");
+
+	mu_assert_true(rz_config_set(core->config, "bin.str.purge", "0x1000-0x2000,!0x1500"),
+		"set bin.str.purge");
+	mu_assert_streq(core->bin->strpurge, "0x1000-0x2000,!0x1500", "strpurge stored on RzBin");
+	mu_assert_true(rz_bin_strpurge(core->bin, "hello", 0x1000), "address in range is purged");
+	mu_assert_false(rz_bin_strpurge(core->bin, "hello", 0x1500), "excluded address is not purged");
+	mu_assert_false(rz_bin_strpurge(core->bin, "hello", 0x3000), "address outside range is not purged");
+
+	// Teardown must free core->bin->strpurge without leaking
+	rz_core_free(core);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_map);
 	mu_run_test(test_cfile_close);
@@ -1222,6 +1238,7 @@ bool all_tests() {
 	mu_run_test(test_bin_apply_strings_prefix);
 	mu_run_test(test_bin_apply_strings_core_dump_raw_mode);
 	mu_run_test(test_analysis_string_xref_flags_and_flagspace);
+	mu_run_test(test_bin_strpurge_free);
 	return tests_passed != tests_run;
 }
 
