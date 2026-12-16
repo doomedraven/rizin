@@ -496,7 +496,33 @@ bool test_dwarf_malformed_ops_and_abbrevs(void) {
 	mu_assert_notnull(ev, "eval skip new");
 	memset(&res, 0, sizeof(res));
 	mu_assert_false(rz_bin_dwarf_evaluation_evaluate(ev, &res), "DW_OP_skip self-loop terminates");
-	mu_assert_true(ev->iteration > 1024, "DW_OP_skip hit default iteration limit");
+	mu_assert_true(ev->iteration > RZ_BIN_DWARF_EVAL_DEFAULT_MAX_ITERATIONS, "DW_OP_skip hit default iteration limit");
+	rz_bin_dwarf_evaluation_free(ev);
+
+	// 3b. Division by zero in DW_OP_mod must fail cleanly without SIGFPE
+	static const ut8 mod_zero[] = { DW_OP_const1u, 0x00, DW_OP_const1u, 0x01, DW_OP_mod };
+	RzBinEndianReader r_mod = { .data = (ut8 *)mod_zero, .length = sizeof(mod_zero) };
+	ev = rz_bin_dwarf_evaluation_new(&r_mod, &dw, &cu, NULL);
+	mu_assert_notnull(ev, "eval mod new");
+	memset(&res, 0, sizeof(res));
+	mu_assert_false(rz_bin_dwarf_evaluation_evaluate(ev, &res), "DW_OP_mod by zero fails cleanly");
+	rz_bin_dwarf_evaluation_free(ev);
+
+	// 3c. DW_OP_swap / DW_OP_rot stack underflow fails cleanly without leaking popped values
+	static const ut8 swap_underflow[] = { DW_OP_const1u, 0x01, DW_OP_swap };
+	RzBinEndianReader r_swap = { .data = (ut8 *)swap_underflow, .length = sizeof(swap_underflow) };
+	ev = rz_bin_dwarf_evaluation_new(&r_swap, &dw, &cu, NULL);
+	mu_assert_notnull(ev, "eval swap new");
+	memset(&res, 0, sizeof(res));
+	mu_assert_false(rz_bin_dwarf_evaluation_evaluate(ev, &res), "DW_OP_swap underflow fails cleanly");
+	rz_bin_dwarf_evaluation_free(ev);
+
+	static const ut8 rot_underflow[] = { DW_OP_const1u, 0x01, DW_OP_const1u, 0x02, DW_OP_rot };
+	RzBinEndianReader r_rot = { .data = (ut8 *)rot_underflow, .length = sizeof(rot_underflow) };
+	ev = rz_bin_dwarf_evaluation_new(&r_rot, &dw, &cu, NULL);
+	mu_assert_notnull(ev, "eval rot new");
+	memset(&res, 0, sizeof(res));
+	mu_assert_false(rz_bin_dwarf_evaluation_evaluate(ev, &res), "DW_OP_rot underflow fails cleanly");
 	rz_bin_dwarf_evaluation_free(ev);
 
 	// 4. Self-referencing DW_OP_fbreg inside DW_AT_frame_base must not recurse infinitely
@@ -511,6 +537,8 @@ bool test_dwarf_malformed_ops_and_abbrevs(void) {
 	fb.value.block.length = sizeof(fbreg_self);
 	rz_vector_push(&fn_die.attrs, &fb);
 	RzBinDwarfLocation *loc = rz_bin_dwarf_location_from_block(&fb.value.block, &dw, &cu, &fn_die);
+	mu_assert_notnull(loc, "self-referencing fbreg returns waiting location");
+	mu_assert_eq(loc->kind, RzBinDwarfLocationKind_EVALUATION_WAITING, "self-referencing fbreg yields EVALUATION_WAITING");
 	rz_bin_dwarf_location_free(loc);
 	rz_vector_fini(&fn_die.attrs);
 
@@ -520,8 +548,9 @@ bool test_dwarf_malformed_ops_and_abbrevs(void) {
 	RzBinEndianReader r_addr9 = { .data = (ut8 *)nop_op, .length = sizeof(nop_op) };
 	ev = rz_bin_dwarf_evaluation_new(&r_addr9, &dw, &cu, NULL);
 	mu_assert_notnull(ev, "eval addr9 new");
+	mu_assert_eq(ev->addr_mask, UT64_MAX, "address_size > 8 clamps addr_mask to UT64_MAX");
 	memset(&res, 0, sizeof(res));
-	rz_bin_dwarf_evaluation_evaluate(ev, &res);
+	mu_assert_true(rz_bin_dwarf_evaluation_evaluate(ev, &res), "eval with address_size > 8 succeeds");
 	rz_bin_dwarf_evaluation_free(ev);
 
 	mu_end;

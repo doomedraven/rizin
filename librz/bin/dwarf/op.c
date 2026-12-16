@@ -1257,8 +1257,8 @@ static bool Evaluation_end_of_expression(RzBinDwarfEvaluation *self) {
 RZ_API bool rz_bin_dwarf_evaluation_evaluate(RZ_BORROW RZ_NONNULL RzBinDwarfEvaluation *self, RZ_BORROW RZ_NONNULL RzBinDwarfEvaluationResult *out) {
 	rz_return_val_if_fail(self && out, false);
 	if (self->state.kind == EVALUATION_STATE_START) {
-		if (self->state.start) {
-			ERR_IF_FAIL(Evaluation_push(self, self->state.start));
+		if (self->state.start && !Evaluation_push(self, self->state.start)) {
+			return false;
 		}
 		self->state.kind = EVALUATION_STATE_READY;
 	} else if (self->state.kind == EVALUATION_STATE_ERROR) {
@@ -1266,12 +1266,12 @@ RZ_API bool rz_bin_dwarf_evaluation_evaluate(RZ_BORROW RZ_NONNULL RzBinDwarfEval
 	} else if (self->state.kind == EVALUATION_STATE_COMPLETE) {
 		return true;
 	}
-	const ut32 max_iter = self->max_iterations ? self->max_iterations : 1024;
+	const ut32 max_iter = self->max_iterations ? self->max_iterations : RZ_BIN_DWARF_EVAL_DEFAULT_MAX_ITERATIONS;
 	while (!Evaluation_end_of_expression(self)) {
 		self->iteration += 1;
 		if (max_iter != UT32_MAX && self->iteration > max_iter) {
 			self->state.kind = EVALUATION_STATE_ERROR;
-			goto err;
+			return false;
 		}
 		OperationEvaluationResult op_result = { 0 };
 		ERR_IF_FAIL(Evaluation_evaluate_one_operation(self, &op_result));
