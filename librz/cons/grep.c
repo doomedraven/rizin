@@ -95,7 +95,14 @@ static RZ_OWN char *json_path_array_projection(RZ_BORROW const RzJson *json, con
 		}
 		pj_o(pj);
 		rz_list_foreach (fields, it, field) {
-			const RzJson *value = rz_json_get(item, field);
+			const RzJson *value = NULL;
+			const RzJson *child;
+			for (child = item->children.first; child; child = child->next) {
+				if (child->key && RZ_STR_EQ(child->key, field)) {
+					value = child;
+					break;
+				}
+			}
 			if (value) {
 				char *value_json = rz_json_as_string(value, true);
 				if (!value_json) {
@@ -715,7 +722,7 @@ RZ_API void rz_cons_grepbuf(RZ_NONNULL RZ_BORROW RzCons *cons) {
 			return;
 		}
 		cons->context->buffer_sz = buf_sz;
-		cons->context->buffer_len = buf_sz;
+		cons->context->buffer_len = 0;
 		cons->context->buffer[0] = 0;
 	}
 	RzStrBuf *ob = rz_strbuf_new("");
@@ -819,7 +826,6 @@ RZ_API void rz_cons_grepbuf(RZ_NONNULL RZ_BORROW RzCons *cons) {
 		}
 	}
 
-	cons->context->buffer_len = rz_strbuf_length(ob);
 	if (grep->counter) {
 		int cnt = grep->charCounter ? strlen(cons->context->buffer) : cons->lines;
 		char *cnt_str = rz_str_newf("%d\n", cnt);

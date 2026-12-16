@@ -398,7 +398,7 @@ RUN
 NAME=grep counter on empty output does not overflow buffer
 FILE==
 CMDS=<<EOF
-echo~nonexistent
+ie~nonexistent
 ie~program?
 EOF
 EXPECT=<<EOF
