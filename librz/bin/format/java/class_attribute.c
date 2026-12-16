@@ -447,6 +447,8 @@ java_attribute_set_module_bad:
 	}
 	free(am->uses_index);
 	free(am->exports);
+	free(am->opens);
+	free(am->provides);
 	free(am->requires);
 	free(am);
 	return false;

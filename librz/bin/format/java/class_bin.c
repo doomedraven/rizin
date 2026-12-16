@@ -460,6 +460,9 @@ RZ_API RZ_OWN char *rz_bin_java_class_name(RZ_NONNULL RzBinJavaClass *bin) {
 	}
 
 	char *tmp = java_class_constant_pool_stringify_at(bin, index);
+	if (!tmp) {
+		return NULL;
+	}
 	char *class_name = rz_str_newf("L%s;", tmp);
 	free(tmp);
 	return class_name;
@@ -606,19 +609,19 @@ RZ_API void rz_bin_java_class_as_text(RZ_NONNULL RzBinJavaClass *bin, RZ_NONNULL
 	int padding;
 
 	tmp = rz_bin_java_class_version(bin);
-	rz_strbuf_appendf(sb, "Version: (%u.%u) %s\n", bin->major_version, bin->minor_version, tmp);
+	rz_strbuf_appendf(sb, "Version: (%u.%u) %s\n", bin->major_version, bin->minor_version, rz_str_get(tmp));
 	free(tmp);
 
 	tmp = rz_bin_java_class_access_flags_readable(bin, ACCESS_FLAG_MASK_ALL);
-	rz_strbuf_appendf(sb, "Flags: (0x%04x) %s\n", bin->access_flags, tmp);
+	rz_strbuf_appendf(sb, "Flags: (0x%04x) %s\n", bin->access_flags, rz_str_get(tmp));
 	free(tmp);
 
 	tmp = rz_bin_java_class_name(bin);
-	rz_strbuf_appendf(sb, "Class: (#%u) %s\n", bin->this_class, tmp);
+	rz_strbuf_appendf(sb, "Class: (#%u) %s\n", bin->this_class, rz_str_get(tmp));
 	free(tmp);
 
 	tmp = rz_bin_java_class_super(bin);
-	rz_strbuf_appendf(sb, "Super: (#%u) %s\n", bin->super_class, tmp);
+	rz_strbuf_appendf(sb, "Super: (#%u) %s\n", bin->super_class, rz_str_get(tmp));
 	free(tmp);
 
 	rz_bin_java_class_const_pool_as_text(bin, sb);
@@ -635,10 +638,12 @@ RZ_API void rz_bin_java_class_as_text(RZ_NONNULL RzBinJavaClass *bin, RZ_NONNULL
 		}
 		snprintf(number, sizeof(number), "#%u", i);
 		tmp = java_class_constant_pool_stringify_at(bin, attr->attribute_name_index);
-		rz_strbuf_appendf(sb, "  %-*s = #%-5u size: %-5u %s\n", padding, number, attr->attribute_name_index, attr->attribute_length, tmp);
+		rz_strbuf_appendf(sb, "  %-*s = #%-5u size: %-5u %s\n", padding, number, attr->attribute_name_index, attr->attribute_length, rz_str_get(tmp));
 		free(tmp);
 	}
 }
+
+#define JAVA_CONST_POOL_MAX_DEPTH 8
 
 static inline bool is_dual_index(const ConstPool *cpool) {
 	return cpool->tag == CONSTANT_POOL_FIELDREF ||
@@ -649,9 +654,14 @@ static inline bool is_dual_index(const ConstPool *cpool) {
 		cpool->tag == CONSTANT_POOL_INVOKEDYNAMIC;
 }
 
-static char *java_class_const_pool_resolve_index_depth(RZ_NONNULL RzBinJavaClass *bin, st32 index, ut32 depth) {
-	if (depth > 32) {
+static char *java_class_const_pool_resolve_index_depth(RZ_NONNULL RzBinJavaClass *bin, st32 index, ut32 depth, st32 visited[JAVA_CONST_POOL_MAX_DEPTH]) {
+	if (depth >= JAVA_CONST_POOL_MAX_DEPTH) {
 		return NULL;
+	}
+	for (ut32 i = 0; i < depth; i++) {
+		if (visited[i] == index) {
+			return NULL;
+		}
 	}
 	ut16 arg0, arg1;
 	char *tmp;
@@ -660,6 +670,7 @@ static char *java_class_const_pool_resolve_index_depth(RZ_NONNULL RzBinJavaClass
 	if (!cpool || !index) {
 		return NULL;
 	}
+	visited[depth] = index;
 	if (java_constant_pool_is_string(cpool) ||
 		java_constant_pool_is_number(cpool)) {
 		return java_constant_pool_stringify(cpool);
@@ -668,7 +679,7 @@ static char *java_class_const_pool_resolve_index_depth(RZ_NONNULL RzBinJavaClass
 			RZ_LOG_ERROR("java bin: can't resolve constant pool index %u\n", index);
 			return NULL;
 		}
-		tmp = java_class_const_pool_resolve_index_depth(bin, arg0, depth + 1);
+		tmp = java_class_const_pool_resolve_index_depth(bin, arg0, depth + 1, visited);
 		if (!tmp) {
 			return NULL;
 		}
@@ -683,7 +694,7 @@ static char *java_class_const_pool_resolve_index_depth(RZ_NONNULL RzBinJavaClass
 			RZ_LOG_ERROR("java bin: can't resolve constant pool index %u\n", index);
 			return NULL;
 		}
-		char *s0 = java_class_const_pool_resolve_index_depth(bin, arg0, depth + 1);
+		char *s0 = java_class_const_pool_resolve_index_depth(bin, arg0, depth + 1, visited);
 		if (!s0) {
 			return NULL;
 		}
@@ -695,12 +706,18 @@ static char *java_class_const_pool_resolve_index_depth(RZ_NONNULL RzBinJavaClass
 			RZ_LOG_ERROR("java bin: can't resolve constant pool index %u\n", index);
 			return NULL;
 		}
-		char *s0 = arg0 ? java_class_const_pool_resolve_index_depth(bin, arg0, depth + 1) : NULL;
-		char *s1 = java_class_const_pool_resolve_index_depth(bin, arg1, depth + 1);
-		if ((arg0 && !s0) || !s1) {
+		char *s0 = NULL;
+		if (arg0) {
+			s0 = java_class_const_pool_resolve_index_depth(bin, arg0, depth + 1, visited);
+			if (!s0) {
+				RZ_LOG_ERROR("java bin: can't resolve constant pool index %u\n", index);
+				return NULL;
+			}
+		}
+		char *s1 = java_class_const_pool_resolve_index_depth(bin, arg1, depth + 1, visited);
+		if (!s1) {
 			RZ_LOG_ERROR("java bin: can't resolve constant pool index %u\n", index);
 			free(s0);
-			free(s1);
 			return NULL;
 		}
 		if (!arg0) {
@@ -723,7 +740,8 @@ static char *java_class_const_pool_resolve_index_depth(RZ_NONNULL RzBinJavaClass
  */
 RZ_API RZ_OWN char *rz_bin_java_class_const_pool_resolve_index(RZ_NONNULL RzBinJavaClass *bin, st32 index) {
 	rz_return_val_if_fail(bin && index >= 0, NULL);
-	return java_class_const_pool_resolve_index_depth(bin, index, 0);
+	st32 visited[JAVA_CONST_POOL_MAX_DEPTH] = { 0 };
+	return java_class_const_pool_resolve_index_depth(bin, index, 0, visited);
 }
 
 /**
@@ -1993,8 +2011,10 @@ RZ_API void rz_bin_java_class_interfaces_as_text(RZ_NONNULL RzBinJavaClass *bin,
 			}
 			snprintf(number, sizeof(number), "#%u", i);
 			tmp = java_class_constant_pool_stringify_at(bin, index);
-			rz_str_replace_char(tmp, '/', '.');
-			rz_strbuf_appendf(sb, "  %*s = #%-5u %s\n", padding, number, index, tmp);
+			if (tmp) {
+				rz_str_replace_char(tmp, '/', '.');
+			}
+			rz_strbuf_appendf(sb, "  %*s = #%-5u %s\n", padding, number, index, rz_str_get(tmp));
 			free(tmp);
 		}
 	}
