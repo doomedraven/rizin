@@ -311,6 +311,9 @@ static RSepSlice64 *sep64_xtr_ctx_get_slice(RSepXtr64Ctx *ctx, RzBuffer *whole, 
 	ut64 total_size = 0;
 
 	if (idx == 0) {
+		if (ctx->hdr->kernel_base_paddr > whole_size) {
+			goto beach;
+		}
 		name = rz_str_dup("boot");
 		slice_buf = rz_buf_new_slice(whole, 0, ctx->hdr->kernel_base_paddr);
 		total_size = ctx->hdr->kernel_base_paddr;
@@ -320,7 +323,7 @@ static RSepSlice64 *sep64_xtr_ctx_get_slice(RSepXtr64Ctx *ctx, RzBuffer *whole, 
 		}
 		name = rz_str_dup("kernel");
 		info = mach0_info_new(whole, ctx->hdr->kernel_base_paddr, whole_size - ctx->hdr->kernel_base_paddr);
-		if (!info) {
+		if (!info || info->total_size > whole_size - ctx->hdr->kernel_base_paddr) {
 			goto beach;
 		}
 		slice_buf = rz_buf_new_slice(whole, ctx->hdr->kernel_base_paddr, info->total_size);
@@ -332,7 +335,7 @@ static RSepSlice64 *sep64_xtr_ctx_get_slice(RSepXtr64Ctx *ctx, RzBuffer *whole, 
 		}
 		name = get_proper_name(ctx->hdr->init_name);
 		info = mach0_info_new(whole, ctx->hdr->init_base_paddr, whole_size - ctx->hdr->init_base_paddr);
-		if (!info) {
+		if (!info || info->total_size > whole_size - ctx->hdr->init_base_paddr) {
 			goto beach;
 		}
 		slice_buf = extract_slice(whole, info);
@@ -403,14 +406,16 @@ beach:
 }
 
 static RSepMachoInfo *mach0_info_new(RzBuffer *buf, ut64 at, ut64 max_size) {
-	rz_return_val_if_fail(max_size >= 1024, NULL);
+	ut32 hdr_size = sizeof(struct MACH0_(mach_header));
+	if (max_size < hdr_size) {
+		return NULL;
+	}
 
 	RSepMachoInfo *result = NULL;
 	struct MACH0_(mach_header) *hdr = NULL;
 	ut8 *commands = NULL;
 	ut64 total_size = 0, text_size = 0, data_offset = 0, data_size = 0;
 
-	ut32 hdr_size = sizeof(struct MACH0_(mach_header));
 	hdr = malloc(hdr_size);
 	if (!hdr) {
 		goto beach;
@@ -418,7 +423,7 @@ static RSepMachoInfo *mach0_info_new(RzBuffer *buf, ut64 at, ut64 max_size) {
 	if (rz_buf_read_at(buf, at, (ut8 *)hdr, hdr_size) != hdr_size) {
 		goto beach;
 	}
-	if (hdr->magic != MH_MAGIC_64 || !BTW(hdr->sizeofcmds, 0, max_size)) {
+	if (hdr->magic != MH_MAGIC_64 || !BTW(hdr->sizeofcmds, 0, max_size - hdr_size)) {
 		goto beach;
 	}
 
@@ -437,31 +442,33 @@ static RSepMachoInfo *mach0_info_new(RzBuffer *buf, ut64 at, ut64 max_size) {
 		if ((size_t)(commands_end - cursor) < sizeof(struct load_command)) {
 			goto beach;
 		}
-		const struct load_command *cmd = (struct load_command *)cursor;
-		if (cmd->cmdsize < sizeof(struct load_command) ||
-			cmd->cmdsize > (size_t)(commands_end - cursor)) {
+		struct load_command cmd;
+		memcpy(&cmd, cursor, sizeof(cmd));
+		if (cmd.cmdsize < sizeof(struct load_command) ||
+			cmd.cmdsize > (size_t)(commands_end - cursor)) {
 			goto beach;
 		}
-		if (cmd->cmd == LC_SEGMENT_64) {
-			if (cmd->cmdsize < sizeof(struct MACH0_(segment_command))) {
+		if (cmd.cmd == LC_SEGMENT_64) {
+			if (cmd.cmdsize < sizeof(struct MACH0_(segment_command))) {
 				goto beach;
 			}
-			const struct MACH0_(segment_command) *seg = (struct MACH0_(segment_command) *)cursor;
-			if (UT64_ADD_OVFCHK(seg->fileoff, seg->filesize)) {
+			struct MACH0_(segment_command) seg;
+			memcpy(&seg, cursor, sizeof(seg));
+			if (UT64_ADD_OVFCHK(seg.fileoff, seg.filesize)) {
 				goto beach;
 			}
-			ut64 end = seg->fileoff + seg->filesize;
+			ut64 end = seg.fileoff + seg.filesize;
 			if (total_size < end) {
 				total_size = end;
 			}
-			if (!strncmp(seg->segname, "__TEXT", sizeof(seg->segname))) {
-				text_size = seg->filesize;
-			} else if (!strncmp(seg->segname, "__DATA", sizeof(seg->segname))) {
-				data_offset = seg->fileoff;
-				data_size = seg->filesize;
+			if (!strncmp(seg.segname, "__TEXT", sizeof(seg.segname))) {
+				text_size = seg.filesize;
+			} else if (!strncmp(seg.segname, "__DATA", sizeof(seg.segname))) {
+				data_offset = seg.fileoff;
+				data_size = seg.filesize;
 			}
 		}
-		cursor = cursor + cmd->cmdsize;
+		cursor = cursor + cmd.cmdsize;
 	}
 
 	if (total_size == 0 || text_size == 0 || data_offset == 0 || data_size == 0) {
@@ -505,7 +512,8 @@ static RzBuffer *extract_slice(RzBuffer *whole, RSepMachoInfo *info) {
 	ut8 *content = NULL;
 	ut64 whole_size = rz_buf_size(whole);
 
-	if (!info->total_size || info->total_size > (ut64)SIZE_MAX ||
+	if (!info->total_size || info->total_size > whole_size ||
+		info->total_size > (ut64)SIZE_MAX ||
 		info->text_size > info->total_size ||
 		UT64_ADD_OVFCHK(info->data_offset, info->data_size) ||
 		info->data_offset + info->data_size > info->total_size) {
