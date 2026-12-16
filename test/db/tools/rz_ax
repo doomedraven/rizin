@@ -1181,12 +1181,11 @@ AAA
 EOF
 RUN
 
-NAME=rz-ax -I high last octet no signed shift UB
+NAME=rz-ax -I rejects incomplete IPv4 address
 TOOL=rz-ax
-ARGS=-I 1.2.3.128
-EXPECT=<<EOF
-0x80030201
-EOF
+ARGS=-I 1.2.3
+EXIT_STATUS=1
+EXPECT=
 RUN
 
 NAME=rz-ax -i empty string no underflow

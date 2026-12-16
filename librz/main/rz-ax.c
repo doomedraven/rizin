@@ -977,7 +977,7 @@ dotherax:
 			if (sscanf(str, "%hhu.%hhu.%hhu.%hhu", ip, ip + 1, ip + 2, ip + 3) != 4) {
 				return false;
 			}
-			ut32 ip32 = (ut32)ip[0] | ((ut32)ip[1] << 8) | ((ut32)ip[2] << 16) | ((ut32)ip[3] << 24);
+			ut32 ip32 = rz_read_le32(ip);
 			printf("0x%08x\n", ip32);
 		} else {
 			ut64 ipv = 0;
