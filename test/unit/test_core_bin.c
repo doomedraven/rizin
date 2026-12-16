@@ -2004,6 +2004,22 @@ static bool test_rust_rtti_api_edges(void) {
 #undef RUST_RTTI_PE_DIR64
 #undef RUST_RTTI_BASE_COUNT
 
+static bool test_bin_strpurge_free(void) {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "create core");
+
+	mu_assert_true(rz_config_set(core->config, "bin.str.purge", "0x1000-0x2000,!0x1500"),
+		"set bin.str.purge");
+	mu_assert_streq(core->bin->strpurge, "0x1000-0x2000,!0x1500", "strpurge stored on RzBin");
+	mu_assert_true(rz_bin_strpurge(core->bin, "hello", 0x1000), "address in range is purged");
+	mu_assert_false(rz_bin_strpurge(core->bin, "hello", 0x1500), "excluded address is not purged");
+	mu_assert_false(rz_bin_strpurge(core->bin, "hello", 0x3000), "address outside range is not purged");
+
+	// Teardown must free core->bin->strpurge without leaking
+	rz_core_free(core);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_map);
 	mu_run_test(test_cfile_close);
@@ -2027,6 +2043,7 @@ bool all_tests() {
 	mu_run_test(test_vtable_api_and_edge_cases);
 	mu_run_test(test_rust_lang_detect_api_edges);
 	mu_run_test(test_rust_rtti_api_edges);
+	mu_run_test(test_bin_strpurge_free);
 	return tests_passed != tests_run;
 }
 
