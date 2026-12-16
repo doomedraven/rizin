@@ -474,6 +474,19 @@ static bool test_cons_push_pop_cleanup(void) {
 	rz_cons_push(cons);
 	rz_cons_strcat(cons, "inner");
 	rz_cons_free(cons);
+
+	// Standalone RzConsContext outliving RzCons with unpopped stack entries must not UAF.
+	cons = rz_cons_new();
+	mu_assert_notnull(cons, "recreate console");
+	RzConsContext *ctx = rz_cons_context_new(cons->context);
+	mu_assert_notnull(ctx, "create standalone context");
+	rz_cons_context_load(cons, ctx);
+	rz_cons_strcat(cons, "ctx-outer");
+	rz_cons_push(cons);
+	rz_cons_strcat(cons, "ctx-inner");
+	rz_cons_context_reset(cons);
+	rz_cons_free(cons);
+	rz_cons_context_free(ctx);
 	mu_end;
 }
 
