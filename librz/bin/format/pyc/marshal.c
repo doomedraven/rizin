@@ -460,7 +460,7 @@ static pyc_object *get_unicode_object(RzBinPycObj *pyc, RzBuffer *buffer) {
 	ut32 n = 0;
 
 	n = get_ut32(buffer, &error);
-	if (n > ST32_MAX) {
+	if (n >= ST32_MAX) {
 		RZ_LOG_ERROR("bad marshal data (unicode size out of range)\n");
 		return NULL;
 	}
@@ -490,7 +490,7 @@ static pyc_object *get_interned_object(RzBinPycObj *pyc, RzBuffer *buffer) {
 	ut32 n = 0;
 
 	n = get_ut32(buffer, &error);
-	if (n > ST32_MAX) {
+	if (n >= ST32_MAX) {
 		RZ_LOG_ERROR("bad marshal data (string size out of range)\n");
 		return NULL;
 	}
@@ -712,7 +712,7 @@ static pyc_object *get_ascii_object_generic(RzBinPycObj *pyc, RzBuffer *buffer, 
 static pyc_object *get_ascii_object(RzBinPycObj *pyc, RzBuffer *buffer) {
 	bool error = false;
 	ut32 n = get_ut32(buffer, &error);
-	if (n > ST32_MAX) {
+	if (n >= ST32_MAX) {
 		RZ_LOG_ERROR("bad marshal data (string size out of range)\n");
 		return NULL;
 	} else if (error) {
@@ -724,7 +724,7 @@ static pyc_object *get_ascii_object(RzBinPycObj *pyc, RzBuffer *buffer) {
 static pyc_object *get_ascii_interned_object(RzBinPycObj *pyc, RzBuffer *buffer) {
 	bool error = false;
 	ut32 n = get_ut32(buffer, &error);
-	if (n > ST32_MAX) {
+	if (n >= ST32_MAX) {
 		RZ_LOG_ERROR("bad marshal data (string size out of range)\n");
 		return NULL;
 	} else if (error) {

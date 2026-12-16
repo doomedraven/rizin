@@ -187,7 +187,7 @@ bool test_pyc_extended_disasm_and_marshal(void) {
 	//    - consts[7]: tuple containing TYPE_ELLIPSIS (non-string data -> skipped cleanly)
 	//    - names: ("nm", TYPE_ELLIPSIS)
 	//    - varnames: ("lv", TYPE_ELLIPSIS)
-	//    - freevars: (TYPE_ELLIPSIS,), cellvars: ("cv",)
+	//    - freevars: (TYPE_ELLIPSIS, "fv"), cellvars: ("cv",)
 	const ut8 pyc36_ext[] = {
 		0x33, 0x0d, 0x0d, 0x0a, // Python 3.6.0 magic
 		0x00, 0x00, 0x00, 0x00,
@@ -198,7 +198,7 @@ bool test_pyc_extended_disasm_and_marshal(void) {
 		0x02, 0x00, 0x00, 0x00, // nlocals
 		0x04, 0x00, 0x00, 0x00, // stacksize
 		0x00, 0x00, 0x00, 0x00, // flags
-		's', 0x1e, 0x00, 0x00, 0x00, // code (30 bytes = 15 insns)
+		's', 0x20, 0x00, 0x00, 0x00, // code (32 bytes = 16 insns)
 		0x64, 0x00, // LOAD_CONST 0 (TYPE_STRING)
 		0x64, 0x01, // LOAD_CONST 1 (TYPE_REF -> TYPE_STRING)
 		0x64, 0x02, // LOAD_CONST 2 (TYPE_INTERNED)
@@ -212,7 +212,8 @@ bool test_pyc_extended_disasm_and_marshal(void) {
 		0x7c, 0x00, // LOAD_FAST 0 ("lv")
 		0x7c, 0x01, // LOAD_FAST 1 (TYPE_ELLIPSIS -> non-string)
 		0x88, 0x00, // LOAD_DEREF 0 (cellvar "cv")
-		0x88, 0x01, // LOAD_DEREF 1 (freevar TYPE_ELLIPSIS)
+		0x88, 0x01, // LOAD_DEREF 1 (freevar[0] = TYPE_ELLIPSIS)
+		0x88, 0x02, // LOAD_DEREF 2 (freevar[1] = "fv")
 		0x6b, 0x00, // COMPARE_OP 0 ("<")
 		')', 0x08, // consts: 8 elements
 		// [0]: FLAG_REF | 's' "s0"
@@ -252,8 +253,8 @@ bool test_pyc_extended_disasm_and_marshal(void) {
 		')', 0x02, 'z', 0x02, 'n', 'm', '.',
 		// varnames: ("lv", TYPE_ELLIPSIS)
 		')', 0x02, 'z', 0x02, 'l', 'v', '.',
-		// freevars: (TYPE_ELLIPSIS,)
-		')', 0x01, '.',
+		// freevars: (TYPE_ELLIPSIS, "fv")
+		')', 0x02, '.', 'z', 0x02, 'f', 'v',
 		// cellvars: ("cv",)
 		')', 0x01, 'z', 0x02, 'c', 'v',
 		// filename, name, firstlineno, lnotab
@@ -282,7 +283,7 @@ bool test_pyc_extended_disasm_and_marshal(void) {
 		0x64, 0x00, 0x64, 0x01, 0x64, 0x02, 0x64, 0x03,
 		0x64, 0x04, 0x64, 0x05, 0x64, 0x06, 0x64, 0x07,
 		0x65, 0x00, 0x65, 0x01, 0x7c, 0x00, 0x7c, 0x01,
-		0x88, 0x00, 0x88, 0x01, 0x6b, 0x00
+		0x88, 0x00, 0x88, 0x01, 0x88, 0x02, 0x6b, 0x00
 	};
 	RzAsmOp aop = { 0 };
 	// Zero-length buffer must return 0 safely
@@ -297,7 +298,11 @@ bool test_pyc_extended_disasm_and_marshal(void) {
 			mu_assert_strcontains(rz_strbuf_get(&aop.buf_asm), "CodeObject(fn) from f.p", "code obj formatted");
 		} else if (off == 12) {
 			mu_assert_strcontains(rz_strbuf_get(&aop.buf_asm), "(...)", "deep tuple capped");
+		} else if (off == 24) {
+			mu_assert_strcontains(rz_strbuf_get(&aop.buf_asm), "cv", "LOAD_DEREF cellvar formatted");
 		} else if (off == 28) {
+			mu_assert_strcontains(rz_strbuf_get(&aop.buf_asm), "fv", "LOAD_DEREF freevar indexed past cellvars");
+		} else if (off == 30) {
 			mu_assert_strcontains(rz_strbuf_get(&aop.buf_asm), "<", "valid compare op formatted");
 		}
 		rz_asm_op_fini(&aop);
@@ -355,7 +360,8 @@ bool test_pyc_extended_disasm_and_marshal(void) {
 	rz_bin_file_delete(bin, bf27);
 	rz_buf_free(buf27);
 
-	// 3) Python 3.11 valid localsplusnames/kinds (local, cell, free) + non-string kinds + oversized string length
+	// 3) Python 3.11 valid localsplusnames/kinds referenced via FLAG_REF/TYPE_REF with embedded 0x00
+	//    (exercises binary-safe copy_object(TYPE_STRING) preserving size and bytes past NUL)
 	const ut8 pyc311_valid[] = {
 		0xa7, 0x0d, 0x0d, 0x0a,
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -363,9 +369,13 @@ bool test_pyc_extended_disasm_and_marshal(void) {
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 		0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 		's', 0x02, 0x00, 0x00, 0x00, 0x09, 0x00,
-		')', 0x00, ')', 0x00,
-		')', 0x03, 'z', 0x01, 'a', 'z', 0x01, 'b', 'z', 0x01, 'c',
-		's', 0x03, 0x00, 0x00, 0x00, 0x20, 0x40, 0x80,
+		// consts: 1 element = FLAG_REF | TYPE_STRING containing embedded 0x00 + local/cell/free kinds
+		')', 0x01, (ut8)('s' | 0x80), 0x04, 0x00, 0x00, 0x00, 0x00, 0x20, 0x40, 0x80,
+		')', 0x00, // names
+		// localsplusnames: 4 entries matching the 4-byte kinds string (0x00, LOCAL, CELL, FREE)
+		')', 0x04, 'z', 0x01, 'z', 'z', 0x01, 'a', 'z', 0x01, 'b', 'z', 0x01, 'c',
+		// localspluskinds: TYPE_REF -> refs[0] (must preserve size=4 and bytes after 0x00)
+		'r', 0x00, 0x00, 0x00, 0x00,
 		'z', 0x01, 'f', 'z', 0x01, 'm', 'z', 0x01, 'm',
 		0x01, 0x00, 0x00, 0x00,
 		's', 0x00, 0x00, 0x00, 0x00,
@@ -377,6 +387,8 @@ bool test_pyc_extended_disasm_and_marshal(void) {
 	opt.filename = "pyc311_valid.pyc";
 	RzBinFile *bf311v = rz_bin_open_buf(bin, buf311v, &opt);
 	mu_assert_notnull(bf311v, "open pyc311_valid");
+	mu_assert_notnull(bf311v->o, "pyc311_valid bin object");
+	mu_assert_true(rz_pvector_len(rz_bin_object_get_sections(bf311v->o)) > 0, "pyc311_valid binary-safe TYPE_REF kinds parsed sections");
 	rz_bin_file_delete(bin, bf311v);
 	rz_buf_free(buf311v);
 
@@ -405,21 +417,31 @@ bool test_pyc_extended_disasm_and_marshal(void) {
 	}
 	rz_buf_free(buf311k);
 
-	// 4) Oversized TYPE_STRING (n = 0x7fffffff >= ST32_MAX)
-	const ut8 pyc36_huge_str[] = {
-		0x33, 0x0d, 0x0d, 0x0a,
-		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-		's', 0xff, 0xff, 0xff, 0x7f
-	};
-	RzBuffer *buf_hs = rz_buf_new_with_bytes(pyc36_huge_str, sizeof(pyc36_huge_str));
-	mu_assert_notnull(buf_hs, "pyc36_huge_str buf");
-	rz_bin_options_init(&opt, -1, 0, 0, false);
-	opt.filename = "pyc36_huge_str.pyc";
-	RzBinFile *bf_hs = rz_bin_open_buf(bin, buf_hs, &opt);
-	if (bf_hs) {
-		rz_bin_file_delete(bin, bf_hs);
+	// 4) Oversized string/unicode/interned/ascii (n = 0x7fffffff == ST32_MAX) inside TYPE_CODE_v1
+	const ut8 huge_tags[] = { 's', 'u', 't', 'a', 'A' };
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(huge_tags); i++) {
+		ut8 pyc36_huge_str[] = {
+			0x33, 0x0d, 0x0d, 0x0a, // Python 3.6.0 magic
+			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+			'c', // TYPE_CODE_v1 at offset 0x0c so get_entrypoint() matches
+			0x00, 0x00, 0x00, 0x00, // argcount
+			0x00, 0x00, 0x00, 0x00, // kwonlyargcount
+			0x00, 0x00, 0x00, 0x00, // nlocals
+			0x00, 0x00, 0x00, 0x00, // stacksize
+			0x00, 0x00, 0x00, 0x00, // flags
+			huge_tags[i], 0xff, 0xff, 0xff, 0x7f
+		};
+		RzBuffer *buf_hs = rz_buf_new_with_bytes(pyc36_huge_str, sizeof(pyc36_huge_str));
+		mu_assert_notnull(buf_hs, "pyc36_huge_str buf");
+		rz_bin_options_init(&opt, -1, 0, 0, false);
+		opt.filename = "pyc36_huge_str.pyc";
+		RzBinFile *bf_hs = rz_bin_open_buf(bin, buf_hs, &opt);
+		if (bf_hs) {
+			mu_assert_true(rz_pvector_empty(rz_bin_object_get_sections(bf_hs->o)), "oversized marshal string yields 0 sections");
+			rz_bin_file_delete(bin, bf_hs);
+		}
+		rz_buf_free(buf_hs);
 	}
-	rz_buf_free(buf_hs);
 
 	rz_core_free(core);
 	mu_end;

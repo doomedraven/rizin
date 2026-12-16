@@ -206,7 +206,7 @@ static const char *parse_arg(pyc_opcode_object *op, ut32 oparg, RzList /*<pyc_ob
 		if (oparg < rz_list_length(cellvars)) {
 			t = (pyc_object *)rz_list_get_n(cellvars, oparg);
 		} else if ((oparg - rz_list_length(cellvars)) < rz_list_length(freevars)) {
-			t = (pyc_object *)rz_list_get_n(freevars, oparg);
+			t = (pyc_object *)rz_list_get_n(freevars, oparg - rz_list_length(cellvars));
 		} else {
 			arg = rz_str_newf("%u", oparg);
 			return arg;
