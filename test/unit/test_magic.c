@@ -136,11 +136,51 @@ static bool test_magic_qdate_out_of_range(void) {
 	mu_end;
 }
 
+static bool test_magic_udate_endian_and_local(void) {
+	// Timestamp 0x00000001 (1970-01-01 00:00:01 UTC):
+	// big-endian bytes differ from little-endian (0x01000000 = 1970-07-14), so ubedate/ubeldate
+	// must byte-swap on LE hosts and uledate/uleldate on BE hosts.
+	const ut8 be_ts[4] = { 0x00, 0x00, 0x00, 0x01 };
+	const ut8 le_ts[4] = { 0x01, 0x00, 0x00, 0x00 };
+	const uint32_t host_ts = 1;
+	time_t t = 1;
+	char expect_local[64] = { 0 };
+	mu_assert_notnull(rz_ctime_r(&t, expect_local), "rz_ctime_r");
+	expect_local[strcspn(expect_local, "\n")] = '\0';
+
+	char *res = load_and_match_buf("0\tubedate\t=1\tUBEDATE %s\n", be_ts, sizeof(be_ts));
+	mu_assert_notnull(res, "ubedate matches big-endian timestamp 1");
+	mu_assert_strcontains(res, "Jan  1 00:00:01 1970", "ubedate formats UTC timestamp 1");
+	free(res);
+
+	res = load_and_match_buf("0\tuledate\t=1\tULEDATE %s\n", le_ts, sizeof(le_ts));
+	mu_assert_notnull(res, "uledate matches little-endian timestamp 1");
+	mu_assert_strcontains(res, "Jan  1 00:00:01 1970", "uledate formats UTC timestamp 1");
+	free(res);
+
+	res = load_and_match_buf("0\tubeldate\t=1\tUBELDATE %s\n", be_ts, sizeof(be_ts));
+	mu_assert_notnull(res, "ubeldate matches big-endian timestamp 1");
+	mu_assert_strcontains(res, expect_local, "ubeldate formats local timestamp 1");
+	free(res);
+
+	res = load_and_match_buf("0\tuleldate\t=1\tULELDATE %s\n", le_ts, sizeof(le_ts));
+	mu_assert_notnull(res, "uleldate matches little-endian timestamp 1");
+	mu_assert_strcontains(res, expect_local, "uleldate formats local timestamp 1");
+	free(res);
+
+	res = load_and_match_buf("0\tuldate\t=1\tULDATE %s\n", (const ut8 *)&host_ts, sizeof(host_ts));
+	mu_assert_notnull(res, "uldate matches host-endian timestamp 1");
+	mu_assert_strcontains(res, expect_local, "uldate formats local timestamp 1");
+	free(res);
+	mu_end;
+}
+
 static int all_tests(void) {
 	mu_run_test(test_magic_load_no_trailing_newline);
 	mu_run_test(test_magic_load_long_line);
 	mu_run_test(test_magic_search_bounds_and_not);
 	mu_run_test(test_magic_qdate_out_of_range);
+	mu_run_test(test_magic_udate_endian_and_local);
 	return tests_passed != tests_run;
 }
 
