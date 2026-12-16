@@ -14,6 +14,224 @@ static inline bool check_rust(RzBinSymbol *sym) {
 		strstr(sym->name, "rust_oom");
 }
 
+#define RUST_SECTION_SCAN_LIMIT (8 * 1024 * 1024)
+#define RUST_SECTION_CHUNK_SZ   65536
+#define RUST_SECTION_OVERLAP    64
+
+typedef struct {
+	const char *str;
+	size_t len;
+	size_t anchor;
+} RustMarker;
+
+#define RUST_MARKER_INIT(lit, anc)  { lit, sizeof(lit) - 1, anc },
+#define RUST_MARKER_CHECK(lit, anc) RZ_STATIC_ASSERT((anc) < sizeof(lit) - 1);
+
+static bool buf_contains_marker(const ut8 *buf, size_t len, const RustMarker *m) {
+	if (len < m->len) {
+		return false;
+	}
+	const ut8 *p = buf + m->anchor;
+	size_t rem = len - m->len + 1;
+	int ch = (ut8)m->str[m->anchor];
+	while (rem > 0) {
+		const ut8 *hit = memchr(p, ch, rem);
+		if (!hit) {
+			return false;
+		}
+		if (!memcmp(hit - m->anchor, m->str, m->len)) {
+			return true;
+		}
+		size_t adv = (size_t)(hit - p) + 1;
+		p += adv;
+		rem -= adv;
+	}
+	return false;
+}
+
+#define RUST_MARKER_ANCHOR_UNWRAP_BACKTICK   7
+#define RUST_MARKER_ANCHOR_OOB_COLON         19
+#define RUST_MARKER_ANCHOR_LIBRARY_Y         7
+#define RUST_MARKER_ANCHOR_CORE_PANICKING_K  14
+#define RUST_MARKER_ANCHOR_STD_PANICKING_K   13
+#define RUST_MARKER_ANCHOR_CARGO_REGISTRY_Y  14
+#define RUST_MARKER_ANCHOR_FATAL_ERROR_COLON 19
+#define RUST_MARKER_ANCHOR_UNWIND_W          13
+
+#define RUST_MARKER_LIST(X) \
+	X("called `Option::unwrap()` on a `None` value", RUST_MARKER_ANCHOR_UNWRAP_BACKTICK) \
+	X("called `Result::unwrap()` on an `Err` value", RUST_MARKER_ANCHOR_UNWRAP_BACKTICK) \
+	X("index out of bounds: the len is ", RUST_MARKER_ANCHOR_OOB_COLON) \
+	X("/library/core/src/", RUST_MARKER_ANCHOR_LIBRARY_Y) \
+	X("\\library\\core\\src\\", RUST_MARKER_ANCHOR_LIBRARY_Y) \
+	X("/library/std/src/", RUST_MARKER_ANCHOR_LIBRARY_Y) \
+	X("\\library\\std\\src\\", RUST_MARKER_ANCHOR_LIBRARY_Y) \
+	X("core/src/panicking.rs", RUST_MARKER_ANCHOR_CORE_PANICKING_K) \
+	X("core\\src\\panicking.rs", RUST_MARKER_ANCHOR_CORE_PANICKING_K) \
+	X("std/src/panicking.rs", RUST_MARKER_ANCHOR_STD_PANICKING_K) \
+	X("std\\src\\panicking.rs", RUST_MARKER_ANCHOR_STD_PANICKING_K) \
+	X(".cargo/registry/src/", RUST_MARKER_ANCHOR_CARGO_REGISTRY_Y) \
+	X(".cargo\\registry\\src\\", RUST_MARKER_ANCHOR_CARGO_REGISTRY_Y) \
+	X("fatal runtime error: ", RUST_MARKER_ANCHOR_FATAL_ERROR_COLON) \
+	X("rust_begin_unwind", RUST_MARKER_ANCHOR_UNWIND_W)
+
+static bool section_has_rust_marker(const ut8 *buf, size_t len) {
+	RUST_MARKER_LIST(RUST_MARKER_CHECK)
+	static const RustMarker markers[] = {
+		RUST_MARKER_LIST(RUST_MARKER_INIT)
+	};
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(markers); i++) {
+		if (buf_contains_marker(buf, len, &markers[i])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+#undef RUST_MARKER_LIST
+#undef RUST_MARKER_INIT
+#undef RUST_MARKER_CHECK
+
+#undef RUST_MARKER_ANCHOR_UNWRAP_BACKTICK
+#undef RUST_MARKER_ANCHOR_OOB_COLON
+#undef RUST_MARKER_ANCHOR_LIBRARY_Y
+#undef RUST_MARKER_ANCHOR_CORE_PANICKING_K
+#undef RUST_MARKER_ANCHOR_STD_PANICKING_K
+#undef RUST_MARKER_ANCHOR_CARGO_REGISTRY_Y
+#undef RUST_MARKER_ANCHOR_FATAL_ERROR_COLON
+#undef RUST_MARKER_ANCHOR_UNWIND_W
+
+static bool is_rust_scan_section(const RzBinSection *sec) {
+	if (!sec || sec->is_segment || !sec->name || !sec->size) {
+		return false;
+	}
+	return strstr(sec->name, "rodata") ||
+		strstr(sec->name, "rdata") ||
+		rz_str_endswith(sec->name, "__const") ||
+		rz_str_endswith(sec->name, "__cstring");
+}
+
+static bool is_rust_fallback_section(const RzBinSection *sec) {
+	static const char *const excluded[] = {
+		".rsrc",
+		".reloc",
+		".pdata",
+		".idata",
+		".eh_frame",
+		".symtab",
+		".strtab",
+		".shstrtab",
+	};
+	if (!sec || sec->is_segment || !sec->size ||
+		!(sec->perm & RZ_PERM_R) || (sec->perm & RZ_PERM_X)) {
+		return false;
+	}
+	if (sec->name) {
+		if (rz_str_startswith(sec->name, ".debug")) {
+			return false;
+		}
+		for (size_t i = 0; i < RZ_ARRAY_SIZE(excluded); i++) {
+			if (RZ_STR_EQ(sec->name, excluded[i])) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+static bool scan_section_for_rust_markers(RzBuffer *buf, ut64 buf_size,
+	const RzBinSection *section, ut8 *chunk, ut64 *remaining_budget) {
+	if (!*remaining_budget || section->paddr >= buf_size) {
+		return false;
+	}
+	ut64 avail = buf_size - section->paddr;
+	ut64 to_scan = RZ_MIN(RZ_MIN(section->size, avail), *remaining_budget);
+	ut64 scanned = 0;
+	size_t carry = 0;
+	bool found = false;
+	while (scanned < to_scan) {
+		size_t want = (size_t)RZ_MIN(
+			(ut64)RUST_SECTION_CHUNK_SZ, to_scan - scanned);
+		st64 got = rz_buf_read_at(
+			buf, section->paddr + scanned, chunk + carry, want);
+		if (got <= 0 || (size_t)got > want) {
+			break;
+		}
+		size_t total = carry + (size_t)got;
+		if (section_has_rust_marker(chunk, total)) {
+			found = true;
+			break;
+		}
+		carry = RZ_MIN(total, (size_t)RUST_SECTION_OVERLAP);
+		memmove(chunk, chunk + total - carry, carry);
+		scanned += (ut64)got;
+	}
+	*remaining_budget -= RZ_MIN(*remaining_budget, scanned);
+	return found;
+}
+
+static bool check_rust_sections(RzBinFile *binfile) {
+	RzBinObject *o = binfile->o;
+	if (!o || !o->sections) {
+		return false;
+	}
+	void **iter;
+	RzBinSection *section;
+	rz_pvector_foreach (o->sections, iter) {
+		section = *iter;
+		if (section && RZ_STR_EQ(section->name, ".rustc")) {
+			return true;
+		}
+	}
+	if (!binfile->buf) {
+		return false;
+	}
+	ut8 *chunk = malloc(RUST_SECTION_CHUNK_SZ + RUST_SECTION_OVERLAP);
+	if (!chunk) {
+		return false;
+	}
+	ut64 buf_size = rz_buf_size(binfile->buf);
+	ut64 remaining_budget = RUST_SECTION_SCAN_LIMIT;
+	bool found = false;
+	bool scanned_named = false;
+	rz_pvector_foreach (o->sections, iter) {
+		section = *iter;
+		if (!is_rust_scan_section(section)) {
+			continue;
+		}
+		ut64 before = remaining_budget;
+		if (scan_section_for_rust_markers(
+			    binfile->buf, buf_size, section, chunk, &remaining_budget)) {
+			found = true;
+			break;
+		}
+		if (remaining_budget < before) {
+			scanned_named = true;
+		}
+		if (!remaining_budget) {
+			break;
+		}
+	}
+	if (!found && !scanned_named && remaining_budget) {
+		rz_pvector_foreach (o->sections, iter) {
+			section = *iter;
+			if (!is_rust_fallback_section(section)) {
+				continue;
+			}
+			if (scan_section_for_rust_markers(
+				    binfile->buf, buf_size, section, chunk, &remaining_budget)) {
+				found = true;
+				break;
+			}
+			if (!remaining_budget) {
+				break;
+			}
+		}
+	}
+	free(chunk);
+	return found;
+}
+
 static inline bool check_objc(RzBinSymbol *sym) {
 	return !strncmp(sym->name, "_OBJC_", 6);
 }
@@ -106,6 +324,7 @@ RZ_API RzBinLanguage rz_bin_language_detect(RzBinFile *binfile) {
 	bool is_blocks = false;
 	bool is_objc = false;
 	bool is_cpp = false;
+	bool has_cpp_lib = false;
 	char *lib = NULL;
 
 	if (!is_macho && !is_dyldc && !is_xnu_kernelcache && !is_elf && !is_pe && !is_class) {
@@ -132,6 +351,7 @@ RZ_API RzBinLanguage rz_bin_language_detect(RzBinFile *binfile) {
 			return language_apply_blocks_mask(RZ_BIN_LANGUAGE_SWIFT, is_blocks);
 		} else if (strstr(lib, "stdc++") || strstr(lib, "c++")) {
 			is_cpp = true;
+			has_cpp_lib = true;
 		} else if (strstr(lib, "msvcp")) {
 			info->lang = "msvc";
 			return RZ_BIN_LANGUAGE_MSVC;
@@ -201,6 +421,10 @@ RZ_API RzBinLanguage rz_bin_language_detect(RzBinFile *binfile) {
 				return RZ_BIN_LANGUAGE_GO;
 			}
 		}
+	}
+	if ((is_elf || is_pe || is_macho) && !has_cpp_lib && check_rust_sections(binfile)) {
+		info->lang = "rust";
+		return RZ_BIN_LANGUAGE_RUST;
 	}
 	if (is_cpp) {
 		info->lang = "c++";
