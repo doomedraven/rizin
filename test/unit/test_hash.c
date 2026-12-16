@@ -378,6 +378,27 @@ bool test_ssdeep_compare_bounds(void) {
 	mu_assert_notnull(digest, "ssdeep digest generated");
 	mu_assert_true(rz_hash_ssdeep_compare(digest, digest) == 1.0, "self similarity is 1.0");
 	free(digest);
+
+	// Empty input (start == context->end - 1 && roll_hash == 0) must not read stale blocks[1].
+	char *empty_digest = rz_hash_ssdeep((const ut8 *)"", 0);
+	mu_assert_streq(empty_digest, "3::", "empty ssdeep digest has empty second block");
+	free(empty_digest);
+
+	// Reusing an RzHashCfg across non-empty then empty input must leave second block empty.
+	RzHash *rh = rz_hash_new();
+	mu_assert_notnull(rh, "rz_hash_new");
+	RzHashCfg *md = rz_hash_cfg_new_with_algo2(rh, "ssdeep");
+	mu_assert_notnull(md, "ssdeep cfg new");
+	mu_assert_true(rz_hash_cfg_update(md, sample, sizeof(sample) - 1), "ssdeep cfg update non-empty");
+	mu_assert_true(rz_hash_cfg_final(md), "ssdeep cfg final non-empty");
+	mu_assert_true(rz_hash_cfg_init(md), "ssdeep cfg re-init");
+	mu_assert_true(rz_hash_cfg_final(md), "ssdeep cfg final empty");
+	RzHashSize out_sz = 0;
+	char *reused_empty = rz_hash_cfg_get_result_string(md, "ssdeep", &out_sz, false);
+	mu_assert_streq(reused_empty, "3::", "reused ssdeep cfg produces empty second block");
+	free(reused_empty);
+	rz_hash_cfg_free(md);
+	rz_hash_free(rh);
 	mu_end;
 }
 
