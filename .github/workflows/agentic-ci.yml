@@ -87,10 +87,10 @@ jobs:
         run: |
           meson test -C build --print-errorlogs --no-rebuild
 
-      - name: Run core rz-test suites
+      - name: Run full rz-test suite
         if: matrix.run_rz_test
         working-directory: test
         run: |
           export PATH="${{ github.workspace }}/_pfx/bin:${PATH}"
           export LD_LIBRARY_PATH="${{ github.workspace }}/_pfx/lib/x86_64-linux-gnu:${{ github.workspace }}/_pfx/lib"
-          rz-test -L db/analysis/vars db/formats/pe/dotnet20 db/formats/pe/AStyleWhore db/cmd/cmd_afv
+          rz-test -L -e db/cmd/cmd_pipe -e db/formats/pdb db/asm db/formats db/analysis db/cmd db/rzil db/json db/tools
