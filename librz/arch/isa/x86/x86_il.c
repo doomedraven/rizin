@@ -566,6 +566,15 @@ x86_il_ins x86_ins[X86_INS_MAX_VALUE] = {
 	[X86_INS_AESKEYGENASSIST] = x86_il_aeskeygenassist,
 	[X86_INS_PCLMULQDQ] = x86_il_pclmulqdq,
 
+	/* AES-NI and PCLMULQDQ 128-bit instructions */
+	[X86_INS_AESENC] = x86_il_aesenc,
+	[X86_INS_AESENCLAST] = x86_il_aesenclast,
+	[X86_INS_AESDEC] = x86_il_aesdec,
+	[X86_INS_AESDECLAST] = x86_il_aesdeclast,
+	[X86_INS_AESIMC] = x86_il_aesimc,
+	[X86_INS_AESKEYGENASSIST] = x86_il_aeskeygenassist,
+	[X86_INS_PCLMULQDQ] = x86_il_pclmulqdq,
+
 	/* unimplemented instructions */
 	[X86_INS_IRET] = x86_il_unimpl,
 	[X86_INS_INSB] = x86_il_unimpl,

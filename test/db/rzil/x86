@@ -1419,6 +1419,10 @@ EXPECT=<<EOF
 0x5 (set xmm8 (| (<< (>> (var xmm8) (bv 8 0x40) false) (bv 8 0x40) false) (cast 128 false (fbits (fcast_sfloat ieee754-bin64 rne (var rax))))))
 0xa (seq (set f_rnd_rm (fround rne (float 1 (cast 64 false (var xmm8)) ))) (set rax (ite (&& (is_finite (var f_rnd_rm)) (&& (&& (! (|| (is_nan (var f_rnd_rm)) (is_nan (float 1 (bv 64 0xc3e0000000000000) )))) (! (<. (var f_rnd_rm) (float 1 (bv 64 0xc3e0000000000000) )))) (&& (! (|| (is_nan (var f_rnd_rm)) (is_nan (float 1 (bv 64 0x43e0000000000000) )))) (<. (var f_rnd_rm) (float 1 (bv 64 0x43e0000000000000) ))))) (fcast_sint 64 rtz (var f_rnd_rm)) (<< (bv 64 0x1) (bv 64 0x3f) false))))
 0xf (set xmm8 (| (<< (>> (var xmm8) (bv 8 0x20) false) (bv 8 0x20) false) (cast 128 false (fbits (fconvert ieee754-bin32 rne (float 1 (cast 64 false (var xmm9)) ))))))
+EOF
+EXPECT_ERR=
+RUN
+
 NAME=x86-64 RzIL AES-NI and PCLMULQDQ self-checking binary and 16-bit fallback
 FILE=bins/elf/x86_64_aesni_rzil
 TIMEOUT=30
