@@ -1036,7 +1036,7 @@ static bool decode_formatXIII(V850_Inst *inst, RzBuffer *b) {
 				}
 				inst->byte_size += 2;
 				inst->d |= (ut64)(tmp) << 32;
-				inst->imm = (V850_word(inst, 3)) << 16;
+				inst->imm = ((ut32)V850_word(inst, 3)) << 16;
 				break;
 			}
 			case 0b11: {
