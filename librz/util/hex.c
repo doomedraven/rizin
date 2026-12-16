@@ -120,10 +120,7 @@ static const char *skip_comment_py(const char *code) {
 		return code;
 	}
 	const char *end = (const char *)strchr(code, '\n');
-	if (end) {
-		code = end;
-	}
-	return code + 1;
+	return end ? end + 1 : code + strlen(code);
 }
 
 RZ_API char *rz_hex_from_py_array(char *out, const char *code) {
@@ -174,11 +171,13 @@ RZ_API char *rz_hex_from_py(const char *code) {
 	if (tmp_code) {
 		code = tmp_code;
 	}
-	for (; *code && *code != '[' && *code != '\'' && *code != '"'; code++) {
-		code = skip_comment_py(code);
-		if (!*code || *code == '[' || *code == '\'' || *code == '"') {
-			break;
+	while (*code && *code != '[' && *code != '\'' && *code != '"') {
+		const char *next = skip_comment_py(code);
+		if (next != code) {
+			code = next;
+			continue;
 		}
+		code++;
 	}
 	if (*code == '[') {
 		out = rz_hex_from_py_array(out, code);
@@ -256,12 +255,11 @@ const char *skip_comment_c(const char *code) {
 			code = end + 2;
 		} else {
 			RZ_LOG_ERROR("hex: missing closing comment\n");
+			code += strlen(code);
 		}
 	} else if (!strncmp(code, "//", 2)) {
 		const char *end = (const char *)strchr(code, '\n');
-		if (end) {
-			code = end + 1;
-		}
+		code = end ? end + 1 : code + strlen(code);
 	}
 	return code;
 }
@@ -320,11 +318,13 @@ RZ_API char *rz_hex_from_c(const char *code) {
 	if (tmp_code) {
 		code = tmp_code;
 	}
-	for (; *code != '\0' && *code != '{' && *code != '"'; code++) {
-		code = skip_comment_c(code);
-		if (*code == '\0' || *code == '{' || *code == '"') {
-			break;
+	while (*code != '\0' && *code != '{' && *code != '"') {
+		const char *next = skip_comment_c(code);
+		if (next != code) {
+			code = next;
+			continue;
 		}
+		code++;
 	}
 	if (*code == '{') {
 		out = rz_hex_from_c_array(out, code);
@@ -583,7 +583,7 @@ RZ_API int rz_hex_str2bin(RZ_NONNULL const char *in, RZ_NONNULL RZ_OUT ut8 *out)
 			}
 			continue;
 		} else if (*in == '/' && in[1] == '*') {
-			if ((in = strstr(in, "*/"))) {
+			if ((in = strstr(in + 2, "*/"))) {
 				in += 2;
 			}
 			continue;
