@@ -27,12 +27,16 @@ jobs:
           - name: gcc-debugoptimized
             cc: gcc
             cxx: g++
+            cflags: ""
+            asan_options: ""
             meson_args: --buildtype=debugoptimized -Denable_tests=true -Denable_rz_test=true
             run_rz_test: true
           - name: clang-asan
             cc: clang
             cxx: clang++
-            meson_args: --buildtype=debugoptimized -Db_sanitize=address -Denable_tests=true -Denable_rz_test=false
+            cflags: "-DASAN=1 -DRZ_ASSERT_STDOUT=1"
+            asan_options: "detect_leaks=0,allocator_may_return_null=1"
+            meson_args: --buildtype=debugoptimized -Db_lundef=false -Db_sanitize=address -Denable_tests=true -Denable_rz_test=false
             run_rz_test: false
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
@@ -61,12 +65,18 @@ jobs:
       - name: Configure and compile
         run: |
           ccache -z
-          CC="ccache ${{ matrix.cc }}" CXX="ccache ${{ matrix.cxx }}" \
+          CC="ccache ${{ matrix.cc }}" CXX="ccache ${{ matrix.cxx }}" CFLAGS="${{ matrix.cflags }}" \
             meson setup build --prefix="${{ github.workspace }}/_pfx" ${{ matrix.meson_args }}
           ninja -C build install
           ccache -s
 
+      - name: Fetch rizin-testbins
+        run: |
+          git clone --depth 1 https://github.com/rizinorg/rizin-testbins.git test/bins
+
       - name: Run unit and integration tests
+        env:
+          ASAN_OPTIONS: ${{ matrix.asan_options }}
         run: |
           meson test -C build --print-errorlogs --no-rebuild
 
@@ -74,7 +84,6 @@ jobs:
         if: matrix.run_rz_test
         working-directory: test
         run: |
-          git clone --depth 1 https://github.com/rizinorg/rizin-testbins.git bins
           export PATH="${{ github.workspace }}/_pfx/bin:${PATH}"
           export LD_LIBRARY_PATH="${{ github.workspace }}/_pfx/lib/x86_64-linux-gnu:${{ github.workspace }}/_pfx/lib"
-          rz-test -i db/analysis/vars db/formats/pe/dotnet20 db/formats/pe/AStyleWhore db/cmd/cmd_afv
+          rz-test -L db/analysis/vars db/formats/pe/dotnet20 db/formats/pe/AStyleWhore db/cmd/cmd_afv
