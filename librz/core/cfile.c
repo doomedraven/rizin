@@ -453,9 +453,10 @@ RZ_API void rz_core_file_reopen_remote_debug(RzCore *core, const char *uri, ut64
 	rz_config_set_i(core->config, "asm.bits", bits);
 	rz_config_set_b(core->config, "cfg.debug", true);
 	// Set referer as the original uri so we could return to it with `oo`
+	char *new_uri = rz_str_dup(uri);
 	free(desc->referer);
 	desc->referer = desc->uri;
-	desc->uri = rz_str_dup(uri);
+	desc->uri = new_uri;
 
 	RzIntervalTree saved_meta = { 0 };
 	bool loaded = false;

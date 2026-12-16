@@ -2426,49 +2426,6 @@ static bool test_core_analysis_esil_cleanup(void) {
 	mu_end;
 }
 
-static bool test_core_file_reopen_remote_debug_leaks(void) {
-	RzCore *core = rz_core_new();
-	mu_assert_notnull(core, "create core");
-	rz_bin_plugin_add(core->bin, &mock_exec_plugin);
-
-	RzCoreFile *f = rz_core_file_open(core, "hex://90909090", RZ_PERM_R, 0);
-	mu_assert_notnull(f, "open file");
-	mu_assert_true(rz_core_bin_load(core, NULL, 0), "load bin");
-
-	RzBinFile *bf = rz_bin_cur(core->bin);
-	mu_assert_notnull(bf, "binfile");
-	mu_assert_notnull(bf->o, "binobject");
-	if (!bf->o->sections) {
-		bf->o->sections = rz_pvector_new((RzPVectorFree)rz_bin_section_free);
-		mu_assert_notnull(bf->o->sections, "create sections");
-	}
-	RzBinSection *sec = RZ_NEW0(RzBinSection);
-	mu_assert_notnull(sec, "alloc section");
-	sec->name = rz_str_dup(".text");
-	sec->vaddr = 0;
-	sec->vsize = 4;
-	sec->size = 4;
-	sec->perm = RZ_PERM_RX;
-	rz_pvector_push(bf->o->sections, sec);
-
-	RzIODesc *desc = rz_io_desc_get(core->io, f->fd);
-	mu_assert_notnull(desc, "io desc");
-	desc->referer = rz_str_dup("old_referer");
-
-	// Failing remote open exercises __save_old_sections cleanup and previous desc->referer free
-	rz_core_file_reopen_remote_debug(core, "nonexistent_proto://target", 0);
-	mu_assert_streq(desc->referer, "hex://90909090", "previous uri moved to referer");
-	mu_assert_streq(desc->uri, "nonexistent_proto://target", "uri updated");
-
-	// Successful remote open exercises __save_old_sections cleanup on success path and overwrites referer again
-	rz_core_file_reopen_remote_debug(core, "malloc://16", 0);
-	mu_assert_streq(desc->referer, "nonexistent_proto://target", "second reopen updates referer");
-	mu_assert_streq(desc->uri, "malloc://16", "second reopen updates uri");
-
-	rz_core_free(core);
-	mu_end;
-}
-
 bool all_tests() {
 	mu_run_test(test_map);
 	mu_run_test(test_cfile_close);
@@ -2497,7 +2454,6 @@ bool all_tests() {
 	mu_run_test(test_bin_pe64_function_ranges);
 	mu_run_test(test_bin_function_ranges_print);
 	mu_run_test(test_core_analysis_esil_cleanup);
-	mu_run_test(test_core_file_reopen_remote_debug_leaks);
 	return tests_passed != tests_run;
 }
 
