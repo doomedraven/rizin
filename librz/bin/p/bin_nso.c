@@ -148,6 +148,22 @@ static bool load_buffer(RzBinFile *bf, RzBinObject *obj, RzBuffer *buf, Sdb *sdb
 		RZ_LOG_ERROR("Invalid NSO section offsets\n");
 		goto another_castle;
 	}
+	ut64 text_csize = hdr->ro_memoffset - hdr->text_memoffset;
+	ut64 ro_csize = hdr->data_memoffset - hdr->ro_memoffset;
+	ut64 data_csize = bufsz - hdr->data_memoffset;
+	if (!text_csize || !ro_csize || !data_csize ||
+		text_csize > (ut64)INT_MAX || ro_csize > (ut64)INT_MAX || data_csize > (ut64)INT_MAX ||
+		hdr->text_size > (ut64)INT_MAX || hdr->ro_size > (ut64)INT_MAX || hdr->data_size > (ut64)INT_MAX) {
+		RZ_LOG_ERROR("Invalid NSO section sizes\n");
+		goto another_castle;
+	}
+	// LZ4 expansion is bounded by 255 * compressed_size + 24 bytes
+	if ((ut64)hdr->text_size > text_csize * 255 + 24 ||
+		(ut64)hdr->ro_size > ro_csize * 255 + 24 ||
+		(ut64)hdr->data_size > data_csize * 255 + 24) {
+		RZ_LOG_ERROR("NSO decompressed section size exceeds LZ4 bound\n");
+		goto another_castle;
+	}
 	ut64 total_size = (ut64)hdr->text_size + (ut64)hdr->ro_size + (ut64)hdr->data_size;
 	if (!total_size || total_size > (ut64)SIZE_MAX) {
 		// Prevent zero-size allocation or overflow
