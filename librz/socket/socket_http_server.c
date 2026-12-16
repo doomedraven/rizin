@@ -135,11 +135,13 @@ RZ_API void rz_socket_http_response(RzSocketHTTPRequest *rs, int code, const cha
 	}
 }
 
+#define HTTP_UPLOAD_TAIL_LEN 40
+
 RZ_API ut8 *rz_socket_http_handle_upload(const ut8 *str, int len, int *retlen) {
 	if (retlen) {
 		*retlen = 0;
 	}
-	if (!str || len < 40) {
+	if (!str || len < HTTP_UPLOAD_TAIL_LEN) {
 		return NULL;
 	}
 	if (!strncmp((const char *)str, "----------", 10)) {
@@ -159,17 +161,17 @@ RZ_API ut8 *rz_socket_http_handle_upload(const ut8 *str, int len, int *retlen) {
 			}
 		}
 		if (data) {
-			while (data < buf_end && (*data == 10 || *data == 13)) {
+			while (data < buf_end && (*data == '\n' || *data == '\r')) {
 				data++;
 			}
-			end = (const char *)str + len - 40;
+			end = (const char *)str + len - HTTP_UPLOAD_TAIL_LEN;
 			if (end < data) {
 				return NULL;
 			}
 			while (end > data && *end == '-') {
 				end--;
 			}
-			if (end > data && (*end == 10 || *end == 13)) {
+			if (end > data && (*end == '\n' || *end == '\r')) {
 				end--;
 			}
 			size_t datalen = (size_t)(end - data);

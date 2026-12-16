@@ -3,6 +3,9 @@
 
 #include <rz_util.h>
 #include <rz_socket.h>
+#if __UNIX__
+#include <fcntl.h>
+#endif
 #include "minunit.h"
 
 static void *ping_back_th(void *user) {
@@ -196,6 +199,9 @@ bool test_http_upload_and_close_bounds(void) {
 	const size_t raw_len = 64;
 	ut8 *raw_buf = malloc(raw_len);
 	mu_assert_notnull(raw_buf, "alloc non-NUL upload buffer");
+	if (!raw_buf) {
+		return false;
+	}
 	memset(raw_buf, 'A', raw_len);
 	memcpy(raw_buf, "----------\n", 11);
 	retlen = 99;
@@ -215,6 +221,9 @@ bool test_http_upload_and_close_bounds(void) {
 	size_t valid_len = sizeof(valid_body) - 1;
 	ut8 *valid_buf = malloc(valid_len);
 	mu_assert_notnull(valid_buf, "alloc valid upload buffer");
+	if (!valid_buf) {
+		return false;
+	}
 	memcpy(valid_buf, valid_body, valid_len);
 	retlen = 0;
 	ut8 *uploaded = rz_socket_http_handle_upload(valid_buf, (int)valid_len, &retlen);
@@ -227,9 +236,98 @@ bool test_http_upload_and_close_bounds(void) {
 	// rz_socket_http_close must free referer without leaking.
 	RzSocketHTTPRequest *req = RZ_NEW0(RzSocketHTTPRequest);
 	mu_assert_notnull(req, "alloc http req");
+	if (!req) {
+		return false;
+	}
 	req->referer = rz_str_dup("http://example.invalid/");
 	rz_socket_http_close(req);
 	rz_socket_http_close(NULL);
+	mu_end;
+}
+
+typedef struct {
+	RzSocket *srv;
+	char port[16];
+} HttpLoopbackCtx;
+
+static void *http_post_and_redirect_server_th(void *user) {
+	HttpLoopbackCtx *ctx = user;
+	// 1. Accept POST to /a:b and verify request line contains path "a:b".
+	RzSocket *c1 = rz_socket_accept(ctx->srv);
+	if (c1) {
+		char reqbuf[512] = { 0 };
+		int n = rz_socket_read(c1, (ut8 *)reqbuf, sizeof(reqbuf) - 1);
+		const char *resp = (n > 0 && strstr(reqbuf, "POST /a:b "))
+			? "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok"
+			: "HTTP/1.0 400 Bad Request\r\nContent-Length: 3\r\n\r\nbad";
+		rz_socket_write(c1, (void *)resp, (int)strlen(resp));
+		rz_socket_close(c1);
+		rz_socket_free(c1);
+	}
+	// 2. Accept GET /redir and respond with 302 Location to /final.
+	RzSocket *c2 = rz_socket_accept(ctx->srv);
+	if (c2) {
+		char reqbuf[512] = { 0 };
+		rz_socket_read(c2, (ut8 *)reqbuf, sizeof(reqbuf) - 1);
+		char redir[256];
+		snprintf(redir, sizeof(redir),
+			"HTTP/1.0 302 Found\r\nLocation: http://127.0.0.1:%s/final\r\nContent-Length: 0\r\n\r\n",
+			ctx->port);
+		rz_socket_write(c2, redir, (int)strlen(redir));
+		rz_socket_close(c2);
+		rz_socket_free(c2);
+	}
+	// 3. Accept redirected GET /final and return 200 OK.
+	RzSocket *c3 = rz_socket_accept(ctx->srv);
+	if (c3) {
+		char reqbuf[512] = { 0 };
+		rz_socket_read(c3, (ut8 *)reqbuf, sizeof(reqbuf) - 1);
+		const char *resp = "HTTP/1.0 200 OK\r\nContent-Length: 4\r\n\r\ndone";
+		rz_socket_write(c3, (void *)resp, (int)strlen(resp));
+		rz_socket_close(c3);
+		rz_socket_free(c3);
+	}
+	return NULL;
+}
+
+bool test_http_client_post_and_redirect(void) {
+	HttpLoopbackCtx ctx = { 0 };
+	ctx.srv = rz_socket_new(false);
+	mu_assert_notnull(ctx.srv, "create loopback http server");
+	ctx.srv->local = true;
+	snprintf(ctx.port, sizeof(ctx.port), "%s", "42591");
+	mu_assert_true(rz_socket_listen(ctx.srv, ctx.port, NULL), "listen on loopback port");
+
+	RzThread *th = rz_th_new(http_post_and_redirect_server_th, &ctx);
+	mu_assert_notnull(th, "spawn http server thread");
+
+	// POST with ':' in path (/a:b) must split path before port and clean up socket.
+	char url[128];
+	snprintf(url, sizeof(url), "http://127.0.0.1:%s/a:b", ctx.port);
+	int code = 0;
+	int rlen = 0;
+	char *post_res = rz_socket_http_post(url, "hi", &code, &rlen);
+	mu_assert_notnull(post_res, "http post response");
+	mu_assert_eq(rlen, 2, "http post parsed :port and /a:b path");
+	mu_assert_streq(post_res, "ok", "http post body");
+	free(post_res);
+
+	// GET following 302 Location redirect with rlen == NULL must not dereference NULL.
+	snprintf(url, sizeof(url), "http://127.0.0.1:%s/redir", ctx.port);
+	code = 0;
+	char *get_res = rz_socket_http_get(url, &code, NULL);
+	mu_assert_notnull(get_res, "http get redirect with NULL rlen");
+	mu_assert_streq(get_res, "done", "http get redirect body");
+	free(get_res);
+
+	rz_th_wait(th);
+	rz_th_free(th);
+	rz_socket_close(ctx.srv);
+	rz_socket_free(ctx.srv);
+
+	// POST to closed port must fail cleanly without leaking RzSocket.
+	snprintf(url, sizeof(url), "http://127.0.0.1:%s/closed", ctx.port);
+	mu_assert_null(rz_socket_http_post(url, "x", &code, &rlen), "http post to closed port returns NULL");
 	mu_end;
 }
 
@@ -241,6 +339,18 @@ bool test_socket_proc_close_safety(void) {
 
 	RzSocketProc sp_zero = { .fd0 = { -1, -1 }, .fd1 = { -1, -1 }, .pid = 0 };
 	mu_assert_eq(rz_socket_proc_close(&sp_zero), 0, "rz_socket_proc_close with pid 0 does not kill");
+
+#if __UNIX__
+	RzSocketProc sp_pipe = { .fd0 = { -1, -1 }, .fd1 = { -1, -1 }, .pid = -1 };
+	mu_assert_eq(rz_sys_pipe(sp_pipe.fd1, true), 0, "open real pipe for fd1");
+	int fd_r = sp_pipe.fd1[0];
+	int fd_w = sp_pipe.fd1[1];
+	mu_assert_eq(rz_socket_proc_close(&sp_pipe), 0, "close real pipe fds");
+	mu_assert_eq(sp_pipe.fd1[0], -1, "fd1[0] reset to -1");
+	mu_assert_eq(sp_pipe.fd1[1], -1, "fd1[1] reset to -1");
+	mu_assert_eq(fcntl(fd_r, F_GETFD), -1, "fd1[0] actually closed");
+	mu_assert_eq(fcntl(fd_w, F_GETFD), -1, "fd1[1] actually closed");
+#endif
 
 	mu_end;
 }
@@ -257,8 +367,6 @@ bool all_tests() {
 	mu_run_test(test_stop_pipe_nostop);
 	mu_run_test(test_stop_pipe_stop);
 	mu_run_test(test_stop_pipe_timeout);
-	mu_run_test(test_http_upload_and_close_bounds);
-	mu_run_test(test_socket_proc_close_safety);
 
 #if USE_PERTURBATOR
 	rz_th_lock_enter(perturbator_stop_lock);
@@ -268,6 +376,10 @@ bool all_tests() {
 	rz_th_free(pert);
 	rz_th_lock_free(perturbator_stop_lock);
 #endif
+
+	mu_run_test(test_http_upload_and_close_bounds);
+	mu_run_test(test_http_client_post_and_redirect);
+	mu_run_test(test_socket_proc_close_safety);
 	return tests_passed != tests_run;
 }
 
