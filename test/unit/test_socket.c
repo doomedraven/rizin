@@ -179,6 +179,72 @@ static void *perturbator_th(void *user) {
 static void signal_handler(int sig) {}
 #endif
 
+bool test_http_upload_and_close_bounds(void) {
+	int retlen = 99;
+	// Short (< 40 bytes) payload must return NULL instead of underflowing str + len - 40.
+	const char short_body[] = "----------\nContent-Disposition: form-data; \n\n";
+	mu_assert_null(rz_socket_http_handle_upload((const ut8 *)short_body, 20, &retlen),
+		"short upload rejected without underflow");
+	mu_assert_eq(retlen, 0, "retlen reset to 0");
+
+	// Payload where str + len - 40 precedes data must return NULL instead of negative datalen.
+	const char neg_body[] = "----------\nContent-Disposition: form-data; a\nb\nc\nd";
+	mu_assert_null(rz_socket_http_handle_upload((const ut8 *)neg_body, (int)strlen(neg_body), &retlen),
+		"upload with end < data rejected");
+
+	// Non-NUL-terminated heap buffer without Content-Disposition must not read OOB.
+	const size_t raw_len = 64;
+	ut8 *raw_buf = malloc(raw_len);
+	mu_assert_notnull(raw_buf, "alloc non-NUL upload buffer");
+	memset(raw_buf, 'A', raw_len);
+	memcpy(raw_buf, "----------\n", 11);
+	retlen = 99;
+	mu_assert_null(rz_socket_http_handle_upload(raw_buf, (int)raw_len, &retlen),
+		"non-NUL upload without Content-Disposition rejected without OOB read");
+	mu_assert_eq(retlen, 0, "retlen reset to 0 on missing Content-Disposition");
+	free(raw_buf);
+
+	// Valid multipart upload in a non-NUL-terminated heap buffer extracts payload cleanly.
+	const char valid_body[] =
+		"----------boundary\r\n"
+		"Content-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n"
+		"Content-Type: application/octet-stream\r\n"
+		"\r\n"
+		"hello world"
+		"\r\n------WebKitFormBoundary12345678901234--\r\n";
+	size_t valid_len = sizeof(valid_body) - 1;
+	ut8 *valid_buf = malloc(valid_len);
+	mu_assert_notnull(valid_buf, "alloc valid upload buffer");
+	memcpy(valid_buf, valid_body, valid_len);
+	retlen = 0;
+	ut8 *uploaded = rz_socket_http_handle_upload(valid_buf, (int)valid_len, &retlen);
+	mu_assert_notnull(uploaded, "valid multipart upload extracted");
+	mu_assert_eq(retlen, 11, "extracted payload length matches");
+	mu_assert_streq((const char *)uploaded, "hello world", "extracted payload matches");
+	free(uploaded);
+	free(valid_buf);
+
+	// rz_socket_http_close must free referer without leaking.
+	RzSocketHTTPRequest *req = RZ_NEW0(RzSocketHTTPRequest);
+	mu_assert_notnull(req, "alloc http req");
+	req->referer = rz_str_dup("http://example.invalid/");
+	rz_socket_http_close(req);
+	rz_socket_http_close(NULL);
+	mu_end;
+}
+
+bool test_socket_proc_close_safety(void) {
+	mu_assert_eq(rz_socket_proc_close(NULL), -1, "rz_socket_proc_close(NULL) returns -1");
+
+	RzSocketProc sp_neg = { .fd0 = { -1, -1 }, .fd1 = { -1, -1 }, .pid = -1 };
+	mu_assert_eq(rz_socket_proc_close(&sp_neg), 0, "rz_socket_proc_close with pid -1 does not kill");
+
+	RzSocketProc sp_zero = { .fd0 = { -1, -1 }, .fd1 = { -1, -1 }, .pid = 0 };
+	mu_assert_eq(rz_socket_proc_close(&sp_zero), 0, "rz_socket_proc_close with pid 0 does not kill");
+
+	mu_end;
+}
+
 bool all_tests() {
 #if USE_PERTURBATOR
 	my_pid = getpid();
@@ -191,6 +257,8 @@ bool all_tests() {
 	mu_run_test(test_stop_pipe_nostop);
 	mu_run_test(test_stop_pipe_stop);
 	mu_run_test(test_stop_pipe_timeout);
+	mu_run_test(test_http_upload_and_close_bounds);
+	mu_run_test(test_socket_proc_close_safety);
 
 #if USE_PERTURBATOR
 	rz_th_lock_enter(perturbator_stop_lock);
