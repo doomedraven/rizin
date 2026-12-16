@@ -225,10 +225,6 @@ static RzPdbMsfStreamDirectory *pdb7_extract_msf_stream_directory(RzPdb *pdb) {
 		RZ_LOG_ERROR("Error stream directory size.\n");
 		goto error;
 	}
-	if (UT64_MUL_OVFCHK(pdb->super_block->block_size, pdb->super_block->block_map_addr)) {
-		RZ_LOG_ERROR("Error block map offset.\n");
-		goto error;
-	}
 	ut64 block_map_off = (ut64)pdb->super_block->block_size * pdb->super_block->block_map_addr;
 	if (block_map_off >= bufsize || block_map_off > ST64_MAX ||
 		rz_buf_seek(pdb->buf, (st64)block_map_off, RZ_BUF_SET) < 0) {
@@ -259,11 +255,6 @@ static RzPdbMsfStreamDirectory *pdb7_extract_msf_stream_directory(RzPdb *pdb) {
 		goto error_memory;
 	}
 	for (size_t i = 0; i < block_num; i++) {
-		if (UT64_MUL_OVFCHK(block_map[i], pdb->super_block->block_size)) {
-			RZ_FREE(stream_directory);
-			RZ_FREE(block_map);
-			goto error;
-		}
 		ut64 block_off = (ut64)block_map[i] * pdb->super_block->block_size;
 		if (block_off > ST64_MAX ||
 			rz_buf_seek(pdb->buf, (st64)block_off, RZ_BUF_SET) < 0 ||
@@ -436,12 +427,9 @@ RZ_API RZ_OWN RzPdb *rz_bin_pdb_parse_from_buf(RZ_NONNULL const RzBuffer *buf) {
 	bool valid =
 		pdb->super_block->block_size > 0 &&
 		pdb->super_block->num_blocks > 0 &&
-		!UT64_MUL_OVFCHK(pdb->super_block->num_blocks, pdb->super_block->block_size) &&
 		(ut64)pdb->super_block->num_blocks * pdb->super_block->block_size == bufsize &&
 		pdb->super_block->free_block_map_block < pdb->super_block->num_blocks &&
 		pdb->super_block->block_map_addr < pdb->super_block->num_blocks &&
-		!UT64_MUL_OVFCHK(pdb->super_block->block_size, pdb->super_block->block_map_addr) &&
-		(ut64)pdb->super_block->block_size * pdb->super_block->block_map_addr < bufsize &&
 		pdb->super_block->num_directory_bytes > 0 &&
 		pdb->super_block->num_directory_bytes <= bufsize;
 	if (!valid) {

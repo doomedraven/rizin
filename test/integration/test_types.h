@@ -51,7 +51,7 @@ static inline bool has_union_member_type(const RzTypeDB *typedb, RzBaseType *bty
 	rz_vector_foreach (&btype->union_data.members, memb) {
 		if (!strcmp(memb->name, name)) {
 			char *t = rz_type_as_string(typedb, memb->type);
-			bool match = t && !strcmp(type, t);
+			bool match = RZ_STR_EQ(type, t);
 			free(t);
 			if (match) {
 				return true;
@@ -66,7 +66,7 @@ static inline bool has_struct_member_type(const RzTypeDB *typedb, RzBaseType *bt
 	rz_vector_foreach (&btype->struct_data.members, memb) {
 		if (!strcmp(memb->name, name)) {
 			char *t = rz_type_as_string(typedb, memb->type);
-			bool match = t && !strcmp(type, t);
+			bool match = RZ_STR_EQ(type, t);
 			free(t);
 			if (match) {
 				return true;

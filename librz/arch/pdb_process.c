@@ -482,12 +482,12 @@ static RzType *create_rztype(RzPdbTpiType *type, RzTypeIdentifierKind kind, cons
 			if (!visited_fieldlists) { \
 				break; \
 			} \
-			rz_set_u_add(visited_fieldlists, (ut64)(uintptr_t)members); \
+			rz_set_u_add(visited_fieldlists, (ut64)(utptr)members); \
 		} \
-		if (rz_set_u_contains(visited_fieldlists, (ut64)(uintptr_t)t_members)) { \
+		if (rz_set_u_contains(visited_fieldlists, (ut64)(utptr)t_members)) { \
 			break; \
 		} \
-		rz_set_u_add(visited_fieldlists, (ut64)(uintptr_t)t_members); \
+		rz_set_u_add(visited_fieldlists, (ut64)(utptr)t_members); \
 		members = t_members; \
 		goto foreach_members; \
 	}
