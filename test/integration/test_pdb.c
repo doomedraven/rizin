@@ -1026,6 +1026,9 @@ bool test_pdb_parse_malformed_tpi_record(void) {
 bool test_pdb_dbi_truncated_module_no_leak(void) {
 	ut8 *bytes = malformed_pdb_bytes();
 	mu_assert_notnull(bytes, "build pdb bytes");
+	if (!bytes) {
+		return MU_ERR;
+	}
 	// Grow DBI stream size to cover header + 1 truncated module (64B fixed + "mod\0" + unterminated "obj")
 	const ut32 mod_info_size = 64 + 4 + 3;
 	const ut32 new_dbi_size = DBI_HEADER_SIZE + mod_info_size;
@@ -1044,6 +1047,7 @@ bool test_pdb_dbi_truncated_module_no_leak(void) {
 	mu_assert_true(dumped, "write truncated dbi pdb");
 
 	RzPdb *pdb = rz_bin_pdb_parse_from_file(path);
+	mu_assert_true(!pdb || !pdb->s_dbi, "truncated DBI module fails DBI stream parse");
 	rz_bin_pdb_free(pdb);
 	rz_file_rm(path);
 	free(path);

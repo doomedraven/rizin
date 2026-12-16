@@ -50,6 +50,9 @@ static bool download_and_write(SPDBDownloaderOpt *opt, const char *file) {
 	if (f) {
 		ok = fwrite(file_buf, sizeof(char), (size_t)len, f) == (size_t)len;
 		fclose(f);
+		if (!ok) {
+			rz_file_rm(path);
+		}
 	}
 	free(dir);
 	free(path);
