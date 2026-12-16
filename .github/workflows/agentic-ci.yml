@@ -1,0 +1,80 @@
+name: Agentic CI
+
+on:
+  push:
+    branches:
+      - agentic
+      - agentic-staging
+  workflow_dispatch:
+
+concurrency:
+  group: agentic-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 1G
+  CCACHE_NODIRECT: "1"
+  CCACHE_COMPILERCHECK: "%compiler% -v"
+  CCACHE_NOCOMPRESS: "1"
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc-debugoptimized
+            cc: gcc
+            cxx: g++
+            meson_args: --buildtype=debugoptimized -Denable_tests=true -Denable_rz_test=true
+            run_rz_test: true
+          - name: clang-asan
+            cc: clang
+            cxx: clang++
+            meson_args: --buildtype=debugoptimized -Db_sanitize=address -Denable_tests=true -Denable_rz_test=false
+            run_rz_test: false
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout rizin (agentic)
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ccache clang meson ninja-build pkg-config build-essential \
+            python3 python3-yaml curl git
+
+      - name: Cache and pre-download subprojects
+        uses: ./.github/actions/cache-subprojects
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: rizin-agentic-ccache-${{ matrix.name }}-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            rizin-agentic-ccache-${{ matrix.name }}-${{ runner.os }}-
+
+      - name: Configure and compile
+        run: |
+          ccache -z
+          CC="ccache ${{ matrix.cc }}" CXX="ccache ${{ matrix.cxx }}" \
+            meson setup build --prefix="${{ github.workspace }}/_pfx" ${{ matrix.meson_args }}
+          ninja -C build install
+          ccache -s
+
+      - name: Run unit and integration tests
+        run: |
+          meson test -C build --print-errorlogs --no-rebuild
+
+      - name: Run core rz-test suites
+        if: matrix.run_rz_test
+        working-directory: test
+        run: |
+          git clone --depth 1 https://github.com/rizinorg/rizin-testbins.git bins
+          export PATH="${{ github.workspace }}/_pfx/bin:${PATH}"
+          export LD_LIBRARY_PATH="${{ github.workspace }}/_pfx/lib/x86_64-linux-gnu:${{ github.workspace }}/_pfx/lib"
+          rz-test -i db/analysis/vars db/formats/pe/dotnet20 db/formats/pe/AStyleWhore db/cmd/cmd_afv

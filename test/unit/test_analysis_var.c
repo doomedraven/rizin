@@ -935,6 +935,7 @@ bool test_clamp_local_stack_var_size() {
 		{ 0x50, 8, "int64_t" },
 	};
 	for (size_t i = 0; i < RZ_ARRAY_SIZE(sp_cases); i++) {
+		rz_analysis_function_delete_all_vars(fcn);
 		ut8 insn[5] = { 0x48, 0x8d, 0x4c, 0x24, sp_cases[i].disp }; // lea rcx, [rsp + disp]
 		RzAnalysisOp op;
 		rz_analysis_op_init(&op);
@@ -965,6 +966,7 @@ bool test_clamp_local_stack_var_size() {
 		{ 0xf8, -8, "int64_t" },
 	};
 	for (size_t i = 0; i < RZ_ARRAY_SIZE(bp_cases); i++) {
+		rz_analysis_function_delete_all_vars(bp_fcn);
 		ut8 insn[4] = { 0x48, 0x8d, 0x55, bp_cases[i].neg_disp }; // lea rdx, [rbp - disp]
 		RzAnalysisOp op;
 		rz_analysis_op_init(&op);

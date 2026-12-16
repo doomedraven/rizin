@@ -970,6 +970,7 @@ bool test_rz_analysis_delta_jmptbl_bounds(void) {
 	RzVector tasks;
 	rz_vector_init(&tasks, sizeof(RzAnalysisTaskItem), NULL, NULL);
 	analysis->opt.jmptbl_maxcount = 512;
+	analysis->opt.jmpabove = true;
 	memset(&params, 0, sizeof(params));
 	params.jmp_address = 0x20;
 	params.jmptbl_loc = 0x38;

@@ -117,7 +117,6 @@ RZ_API void rz_absint_instance_free(RZ_OWN RZ_NULLABLE RzAbsIntInstance *inst) {
 		val_domain(inst)->val_free(*it);
 	}
 	rz_pvector_fini(&inst->val_pool);
-	void **it;
 	rz_pvector_foreach (&inst->state_pool, it) {
 		rz_absint_state_free(inst, *it);
 	}
