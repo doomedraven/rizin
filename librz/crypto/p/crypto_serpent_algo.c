@@ -49,19 +49,13 @@ static const ut8 FPTable[] = {
 };
 
 static inline void rotr(ut32 *x, int s) {
-	s &= 31;
-	if (!s) {
-		return;
-	}
-	*x = (*x >> s) | (*x << (32 - s));
+	unsigned int u = (unsigned int)s & 31U;
+	*x = (*x >> u) | (*x << ((32U - u) & 31U));
 }
 
 static inline void rotl(ut32 *x, int s) {
-	s &= 31;
-	if (!s) {
-		return;
-	}
-	*x = (*x << s) | (*x >> (32 - s));
+	unsigned int u = (unsigned int)s & 31U;
+	*x = (*x << u) | (*x >> ((32U - u) & 31U));
 }
 
 /* Apply SBox to the four least significant bits */
