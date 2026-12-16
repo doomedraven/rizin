@@ -412,6 +412,9 @@ RZ_IPI ut16 sh_assembler(RZ_NONNULL const char *buffer, ut64 pc, RZ_NULLABLE boo
 	char *mnem = NULL;
 	ut16 opcode = 0;
 	char *spaced = sh_op_space_params(buffer);
+	if (!spaced) {
+		goto bye;
+	}
 	RzList *tokens = rz_str_split_duplist(spaced, " ", true);
 	free(spaced);
 	if (!tokens) {

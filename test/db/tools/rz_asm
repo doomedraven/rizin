@@ -800,3 +800,12 @@ EXPECT=<<EOF
 0100
 EOF
 RUN
+
+NAME=rz-asm sh overlong line does not loop infinitely
+TOOL=rz-asm
+ARGS=-a sh
+FILE=nop                                                                                                                                                                                                                                                                                                 
+EXPECT=<<EOF
+0900
+EOF
+RUN
