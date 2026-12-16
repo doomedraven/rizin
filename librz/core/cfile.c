@@ -540,8 +540,8 @@ RZ_API void rz_core_file_reopen_debug(RzCore *core, const char *args) {
 	rz_config_set_i(core->config, "asm.bits", bits);
 	rz_config_set_b(core->config, "cfg.debug", true);
 	RzIntervalTree saved_meta = save_and_reset_meta(core->analysis);
-	bool reopened = rz_core_file_reopen(core, newfile, 0, 2);
-	if (!reopened) {
+	rz_core_file_reopen(core, newfile, 0, 2);
+	if (!core->file || !rz_bin_cur_object(core->bin)) {
 		restore_saved_meta(core->analysis, &saved_meta);
 	} else if (rz_config_get_i(core->config, "dbg.rebase")) {
 		__rebase_everything(core, old_sections, old_base, &saved_meta);
