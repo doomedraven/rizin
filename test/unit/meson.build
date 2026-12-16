@@ -74,6 +74,7 @@ if get_option('enable_tests')
     'diff': [rz_diff_dep, mth],
     'ebcdic': [],
     'egg': [rz_bin_dep, rz_egg_dep, rz_io_dep],
+    'egg_c_compile': [rz_bin_dep, rz_egg_dep, rz_io_dep],
     'egg_arm64': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_egg_dep, rz_io_dep, rz_reg_dep],
     'egg_export': [rz_bin_dep, rz_egg_dep, rz_io_dep],
     'egg_plugins': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_egg_dep, rz_io_dep, rz_reg_dep],
