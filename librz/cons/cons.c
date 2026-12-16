@@ -98,7 +98,6 @@ static void cons_stack_free(void *ptr) {
 static RzConsStack *cons_stack_dump(RzCons *cons, bool recreate) {
 	RzConsStack *data = RZ_NEW0(RzConsStack);
 	if (data) {
-		data->cons = cons;
 		if (cons->context->buffer) {
 			data->buf = cons->context->buffer;
 			data->buf_len = cons->context->buffer_len;

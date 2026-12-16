@@ -83,11 +83,6 @@ RZ_IPI void rz_core_visual_colors(RzCore *core) {
 		}
 		rz_cons_flush(core->cons);
 		ch = rz_cons_readchar(core->cons);
-		if (ch == -1 || ch == 4) {
-			free(body);
-			free(color);
-			return;
-		}
 		ch = rz_cons_arrow_to_hjkl(core->cons, ch);
 		switch (ch) {
 #define CASE_RGB(x, X, y) \

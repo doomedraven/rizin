@@ -301,10 +301,6 @@ static char *remove_triplets(const char *old) {
 }
 
 static bool has_same_roll_hashes(const char *hash_a, size_t len_a, const char *hash_b, size_t len_b) {
-	if (len_a < SSDEEP_ROLL_SLIDE_WINDOW_SIZE || len_a > SSDEEP_SPAMSUM_LENGTH ||
-		len_b < SSDEEP_ROLL_SLIDE_WINDOW_SIZE || len_b > SSDEEP_SPAMSUM_LENGTH) {
-		return false;
-	}
 	RollHash hash = { 0 };
 	ut32 hashes[SSDEEP_ROLL_HASHES_SIZE] = { 0 };
 
