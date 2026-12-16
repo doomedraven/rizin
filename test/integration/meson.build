@@ -10,7 +10,7 @@ if get_option('enable_tests') and cli_enabled
 
   # Map each integration test to its extra dependencies beyond rz_util_dep and lrt.
   tests = {
-    'analysis_fcn': [rz_arch_dep, rz_config_dep, rz_core_dep],
+    'analysis_fcn': [rz_arch_dep, rz_bin_dep, rz_config_dep, rz_core_dep, rz_io_dep],
     'analysis_global_var': [rz_arch_dep, rz_core_dep, rz_flag_dep, rz_type_dep],
     'analysis_graph': [rz_arch_dep, rz_core_dep],
     'analysis_il': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_il_dep, rz_io_dep, rz_reg_dep],
@@ -24,8 +24,8 @@ if get_option('enable_tests') and cli_enabled
     'dwarf': [rz_bin_dep, rz_io_dep],
     'dwarf_info': [rz_bin_dep, rz_io_dep],
     'dwarf_integration': [rz_arch_dep, rz_bin_dep, rz_core_dep, rz_type_dep],
-    'format_luac': [rz_arch_dep, rz_bin_dep, rz_core_dep, rz_io_dep],
-    'format_omf': [rz_bin_dep],
+    'format_luac': [rz_arch_dep, rz_bin_dep, rz_core_dep, rz_io_dep, rz_type_dep],
+    'format_omf': [rz_bin_dep, rz_io_dep],
     'format_pyc': [rz_arch_dep, rz_bin_dep, rz_core_dep, rz_io_dep],
     'glibc_version': [rz_core_dep, rzheap_dep],
     'interrupt_signal': [],

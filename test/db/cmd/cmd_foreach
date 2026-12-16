@@ -2,6 +2,18 @@ NAME=foreach iterator
 FILE=bins/elf/ls
 CMDS=aa ; fd @@F
 EXPECT=<<EOF
+section..text
+fcn.00004026
+fcn.0000402c
+fcn.00004032
+case.default.0x127dc
+fcn.0000403e
+fcn.00004044
+fcn.0000404a
+fcn.00004050
+fcn.00004056
+fcn.0000405c
+main
 entry0
 fcn.00005be0
 fcn.00005bf0
@@ -98,7 +110,6 @@ fcn.0000bc20
 fcn.0000bca0
 fcn.0000bd20
 fcn.0000bde0
-main
 fcn.0000c570
 fcn.0000c650
 fcn.0000c660
@@ -130,7 +141,6 @@ fcn.0000ddc0
 fcn.0000de60
 fcn.0000de70
 fcn.0000de80
-section..text
 fcn.0000deb0
 fcn.0000dfd0
 fcn.0000e050
@@ -142,7 +152,6 @@ fcn.0000e220
 fcn.0000e290
 fcn.0000e3f0
 fcn.0000e450
-fcn.00004026
 fcn.0000e4a0
 fcn.0000e510
 fcn.0000e580
@@ -152,9 +161,7 @@ fcn.0000e660
 fcn.0000e810
 fcn.0000e8c0
 fcn.0000e9a0
-fcn.0000402c
 fcn.0000ebe0
-fcn.00004032
 fcn.0000ee80
 fcn.0000eee0
 fcn.0000f0e0
@@ -184,9 +191,7 @@ fcn.00012530
 fcn.00012580
 fcn.00012630
 fcn.00012740
-case.default.0x127dc
 fcn.00013a40
-fcn.0000403e
 fcn.00013bf0
 fcn.00013c30
 fcn.00013c50
@@ -202,9 +207,7 @@ fcn.00013f40
 fcn.00013f50
 fcn.00013f70
 fcn.00013f90
-fcn.00004044
 fcn.00014020
-fcn.0000404a
 fcn.000140b0
 fcn.000140c0
 fcn.000140d0
@@ -212,7 +215,6 @@ fcn.00014170
 fcn.00014180
 fcn.000141a0
 fcn.000141b0
-fcn.00004050
 fcn.00014250
 fcn.000142f0
 fcn.00014300
@@ -225,7 +227,6 @@ fcn.000143b0
 fcn.000144f0
 fcn.00014590
 fcn.000145b0
-fcn.00004056
 fcn.000149e0
 fcn.00014a00
 fcn.00014a90
@@ -259,7 +260,6 @@ sym._obstack_begin_1
 sym._obstack_newchunk
 sym._obstack_allocated_p
 sym._obstack_free
-fcn.0000405c
 sym._obstack_memory_used
 fcn.00015ea0
 fcn.00015ef0
