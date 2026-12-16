@@ -623,7 +623,7 @@ static void luajit_build_info_cb(LuaJITProto *proto, LuaJITBinInfo *info) {
 		section_name = rz_str_newf("%s.code", proto_loc);
 		rz_return_if_fail(section_name);
 		current_offset = proto->instr_offset;
-		current_size = proto->num_istr_cnt * 4;
+		current_size = (ut64)proto->num_istr_cnt * 4;
 		luac_add_section(info->sections, section_name, current_offset, current_offset + info->baddr, current_size, true);
 		free(section_name);
 		luac_add_entry(info->entry_vec, current_offset, RZ_BIN_ENTRY_TYPE_PROGRAM);

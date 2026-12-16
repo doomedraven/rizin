@@ -561,7 +561,7 @@ RZ_IPI LuaJITProto *luajit_parse_proto(RzBuffer *buff, RzList /*<LuaJITProto *>*
 	proto->num_const = (int)U_ret;
 
 	end_len = rz_buf_uleb128_at(buff, offset, &U_ret);
-	if (check_malformed_ULEB128(end_len) || U_ret > INT_MAX || U_ret > proto->size / 4) {
+	if (check_malformed_ULEB128(end_len) || U_ret > INT_MAX / 4 || U_ret > proto->size / 4) {
 		return NULL;
 	}
 	proto->hdr_size += end_len;
@@ -603,7 +603,7 @@ RZ_IPI LuaJITProto *luajit_parse_proto(RzBuffer *buff, RzList /*<LuaJITProto *>*
 	// Proto Body
 	if (proto->num_istr_cnt > 0) {
 		proto->instr_offset = offset;
-		offset += proto->num_istr_cnt * 4; //< Instructions 4 bytes
+		offset += (ut64)proto->num_istr_cnt * 4; //< Instructions 4 bytes
 	}
 
 	if (proto->num_up_val > 0) {

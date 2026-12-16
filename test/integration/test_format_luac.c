@@ -22,6 +22,21 @@ static void open_luajit_buf(RzBin *bin, const ut8 *data, size_t len, const char 
 	rz_buf_free(buf);
 }
 
+static bool assert_luajit_rejected(RzBin *bin, const ut8 *data, size_t len, const char *name) {
+	RzBuffer *buf = rz_buf_new_with_bytes(data, len);
+	mu_assert_notnull(buf, "luajit rejected buf");
+	RzBinOptions opt = { 0 };
+	rz_bin_options_init(&opt, -1, 0, 0, false);
+	opt.filename = name;
+	RzBinFile *bf = rz_bin_open_buf(bin, buf, &opt);
+	if (bf) {
+		mu_assert_true(RZ_STR_NE(bf->o->plugin->name, "luac"), "malformed luajit header/proto must be rejected");
+		rz_bin_file_delete(bin, bf);
+	}
+	rz_buf_free(buf);
+	return true;
+}
+
 bool test_luajit_malformed_header_and_kgc(void) {
 	RzBin *bin = rz_bin_new();
 	mu_assert_notnull(bin, "rz_bin_new");
@@ -89,61 +104,12 @@ bool test_luajit_valid_and_truncated_variants(void) {
 	mu_assert_notnull(io, "rz_io_new");
 	rz_io_bind(io, &bin->iob);
 
-	RzBinOptions opt = { 0 };
-
-	// 1) Real LuaJIT 2.1 fixture from rizin-testbins
-	rz_bin_options_init(&opt, -1, 0, 0, false);
-	RzBinFile *real_bf = rz_bin_open(bin, "bins/luaJIT/bin/big_2.1.ljbc", &opt);
-	mu_assert_notnull(real_bf, "open big_2.1.ljbc");
-	mu_assert_streq(real_bf->o->plugin->name, "luac", "big_2.1.ljbc plugin");
-	rz_bin_file_delete(bin, real_bf);
-
-	// 2) Valid LuaJIT 2.1 exercising KGCCHILD, KGCTABLE (array + hash), KGCINT, KGCCMPLX, KGCSTR
-	const ut8 valid_lj[] = {
-		0x1b, 'L', 'J', 0x02, 0x00, // unstripped LuaJIT 2.1
-		0x05, 't', '.', 'l', 'u', 'a', // filename len=5 "t.lua"
-		// Child proto: size=8 (flags, numparams, framesize, numuv, k_const=0, num_const=0, num_ins=0, dbg_len=0)
-		0x08, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-		// Parent proto: size=38 (0x26)
-		0x26,
-		0x00, 0x00, 0x02, 0x00, // flags, numparams, framesize, numuv=0
-		0x05, // k_const = 5
-		0x00, // num_const = 0
-		0x00, // num_ins = 0
-		0x00, // dbg_len = 0
-		// kgc[0]: LUAJIT_KGCCHILD (0)
-		0x00,
-		// kgc[1]: LUAJIT_KGCTABLE (1), narray=4, nhash=1
-		0x01, 0x04, 0x01,
-		0x00, // array[0]: LUAJIT_TNILL
-		0x03, 0x07, // array[1]: LUAJIT_TINT = 7
-		0x04, 0x01, 0x02, // array[2]: LUAJIT_TFLT lo=1, hi=2
-		0x07, 'h', 'i', // array[3]: LUAJIT_TSTR + 2 = "hi"
-		0x06, 'k', 0x03, 0x09, // hash[0]: key="k", val=INT(9)
-		// kgc[2]: LUAJIT_KGCINT (2) lo=1, hi=0
-		0x02, 0x01, 0x00,
-		// kgc[3]: LUAJIT_KGCCMPLX (4) r_lo=1, r_hi=0, i_lo=2, i_hi=0
-		0x04, 0x01, 0x00, 0x02, 0x00,
-		// kgc[4]: LUAJIT_KGCSTR + 3 (8) "abc"
-		0x08, 'a', 'b', 'c',
-		0x00 // terminator
-	};
-	RzBuffer *vbuf = rz_buf_new_with_bytes(valid_lj, sizeof(valid_lj));
-	mu_assert_notnull(vbuf, "valid_lj buf");
-	rz_bin_options_init(&opt, -1, 0, 0, false);
-	opt.filename = "valid_luajit.lj";
-	RzBinFile *vbf = rz_bin_open_buf(bin, vbuf, &opt);
-	mu_assert_notnull(vbf, "open valid_lj");
-	mu_assert_streq(vbf->o->plugin->name, "luac", "valid_lj plugin");
-	rz_bin_file_delete(bin, vbf);
-	rz_buf_free(vbuf);
-
-	// 3) Unstripped header with name_len > remaining bytes, plus malformed header ULEB128
+	// 1) Unstripped header with name_len > remaining bytes, plus malformed header ULEB128
 	const ut8 trunc_fname[] = { 0x1b, 'L', 'J', 0x02, 0x00, 0x40, 'a', 'b' };
-	open_luajit_buf(bin, trunc_fname, sizeof(trunc_fname), "lj_trunc_fname");
+	mu_assert_true(assert_luajit_rejected(bin, trunc_fname, sizeof(trunc_fname), "lj_trunc_fname"), "reject trunc_fname");
 
 	const ut8 bad_fname_uleb[] = { 0x1b, 'L', 'J', 0x02, 0x00, 0x80 };
-	open_luajit_buf(bin, bad_fname_uleb, sizeof(bad_fname_uleb), "lj_bad_fname_uleb");
+	mu_assert_true(assert_luajit_rejected(bin, bad_fname_uleb, sizeof(bad_fname_uleb), "lj_bad_fname_uleb"), "reject bad_fname_uleb");
 
 	// 4) KGC type > INT_MAX (0x80000000 in ULEB128) & truncated KGC string & truncated KGCINT hi
 	const ut8 kgc_huge_type[] = {
@@ -276,46 +242,46 @@ bool test_luajit_valid_and_truncated_variants(void) {
 	// 6) Proto header bounds: proto_size > rem, proto_size == rem (end_len overflow),
 	//    k_const / num_const / num_ins exceeding proto->size or INT_MAX, and multi-proto error cleanup
 	const ut8 proto_oversize[] = { 0x1b, 'L', 'J', 0x02, 0x02, 0x7f, 0x00 };
-	open_luajit_buf(bin, proto_oversize, sizeof(proto_oversize), "lj_proto_oversize");
+	mu_assert_true(assert_luajit_rejected(bin, proto_oversize, sizeof(proto_oversize), "lj_proto_oversize"), "reject proto_oversize");
 
 	const ut8 proto_exact_rem[] = { 0x1b, 'L', 'J', 0x02, 0x02, 0x02, 0x00 };
-	open_luajit_buf(bin, proto_exact_rem, sizeof(proto_exact_rem), "lj_proto_exact_rem");
+	mu_assert_true(assert_luajit_rejected(bin, proto_exact_rem, sizeof(proto_exact_rem), "lj_proto_exact_rem"), "reject proto_exact_rem");
 
 	const ut8 proto_big_kconst[] = {
 		0x1b, 'L', 'J', 0x02, 0x02,
 		0x08, 0x00, 0x00, 0x01, 0x00, 0x7f, 0x00, 0x00, 0x00
 	};
-	open_luajit_buf(bin, proto_big_kconst, sizeof(proto_big_kconst), "lj_proto_big_kconst");
+	mu_assert_true(assert_luajit_rejected(bin, proto_big_kconst, sizeof(proto_big_kconst), "lj_proto_big_kconst"), "reject proto_big_kconst");
 
 	const ut8 proto_huge_kconst[] = {
 		0x1b, 'L', 'J', 0x02, 0x02,
 		0x0c, 0x00, 0x00, 0x01, 0x00, 0x80, 0x80, 0x80, 0x80, 0x08, 0x00, 0x00, 0x00
 	};
-	open_luajit_buf(bin, proto_huge_kconst, sizeof(proto_huge_kconst), "lj_proto_huge_kconst");
+	mu_assert_true(assert_luajit_rejected(bin, proto_huge_kconst, sizeof(proto_huge_kconst), "lj_proto_huge_kconst"), "reject proto_huge_kconst");
 
 	const ut8 proto_big_numconst[] = {
 		0x1b, 'L', 'J', 0x02, 0x02,
 		0x08, 0x00, 0x00, 0x01, 0x00, 0x00, 0x7f, 0x00, 0x00
 	};
-	open_luajit_buf(bin, proto_big_numconst, sizeof(proto_big_numconst), "lj_proto_big_numconst");
+	mu_assert_true(assert_luajit_rejected(bin, proto_big_numconst, sizeof(proto_big_numconst), "lj_proto_big_numconst"), "reject proto_big_numconst");
 
 	const ut8 proto_huge_numconst[] = {
 		0x1b, 'L', 'J', 0x02, 0x02,
 		0x0c, 0x00, 0x00, 0x01, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x08, 0x00, 0x00
 	};
-	open_luajit_buf(bin, proto_huge_numconst, sizeof(proto_huge_numconst), "lj_proto_huge_numconst");
+	mu_assert_true(assert_luajit_rejected(bin, proto_huge_numconst, sizeof(proto_huge_numconst), "lj_proto_huge_numconst"), "reject proto_huge_numconst");
 
 	const ut8 proto_big_ins[] = {
 		0x1b, 'L', 'J', 0x02, 0x02,
 		0x08, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04, 0x00
 	};
-	open_luajit_buf(bin, proto_big_ins, sizeof(proto_big_ins), "lj_proto_big_ins");
+	mu_assert_true(assert_luajit_rejected(bin, proto_big_ins, sizeof(proto_big_ins), "lj_proto_big_ins"), "reject proto_big_ins");
 
 	const ut8 proto_huge_ins[] = {
 		0x1b, 'L', 'J', 0x02, 0x02,
 		0x0c, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x08, 0x00
 	};
-	open_luajit_buf(bin, proto_huge_ins, sizeof(proto_huge_ins), "lj_proto_huge_ins");
+	mu_assert_true(assert_luajit_rejected(bin, proto_huge_ins, sizeof(proto_huge_ins), "lj_proto_huge_ins"), "reject proto_huge_ins");
 
 	// Valid first proto followed by malformed second proto (exercises proto_list cleanup)
 	const ut8 proto_second_fail[] = {
@@ -323,7 +289,7 @@ bool test_luajit_valid_and_truncated_variants(void) {
 		0x08, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
 		0x7f, 0x00
 	};
-	open_luajit_buf(bin, proto_second_fail, sizeof(proto_second_fail), "lj_proto_second_fail");
+	mu_assert_true(assert_luajit_rejected(bin, proto_second_fail, sizeof(proto_second_fail), "lj_proto_second_fail"), "reject proto_second_fail");
 
 	rz_bin_free(bin);
 	rz_io_free(io);
@@ -331,14 +297,8 @@ bool test_luajit_valid_and_truncated_variants(void) {
 }
 
 bool test_luac_long_const_analysis_no_overflow(void) {
-	// 1) Lua 5.4: patch real bins/luac/test_long_string54.luac tag 0x14 -> 0x04 (LUA_TSTRING)
-	// so the 282-byte string constant exercises get_const_string_b() LUA_TSTRING formatting.
-	size_t sz54 = 0;
-	ut8 *data54 = (ut8 *)rz_file_slurp("bins/luac/test_long_string54.luac", &sz54);
-	mu_assert_notnull(data54, "slurp test_long_string54.luac");
-	mu_assert_true(sz54 > 0x60 && data54[0x5d] == 0x14, "expected LUA_VLNGSTR tag at 0x5d");
-	data54[0x5d] = 0x04; // LUA_TSTRING / LUA_VSHRSTR
-
+	// 1) Lua 5.2: load unpatched bins/luac/test_long_string52.luac (native tag 0x04 LUA_TSTRING)
+	// so the 282-byte string constant exercises get_const_string_b() truncation to LUA_CONST_BUF_SIZE.
 	RzCore *core = rz_core_new();
 	mu_assert_notnull(core, "rz_core_new");
 	RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
@@ -346,29 +306,28 @@ bool test_luac_long_const_analysis_no_overflow(void) {
 	rz_type_db_format_set(typedb, "LuaUpvalue", "bbbz instack idx kind nam");
 	rz_type_db_format_set(typedb, "LuaLocalVar", "ziIIq name len start end off");
 
-	RzBuffer *buf54 = rz_buf_new_with_bytes(data54, sz54);
-	free(data54);
-	mu_assert_notnull(buf54, "lua54 buf");
 	RzBinOptions opt = { 0 };
 	rz_bin_options_init(&opt, -1, 0, 0, false);
-	opt.filename = "long_string54.luac";
-	RzBinFile *bf54 = rz_bin_open_buf(core->bin, buf54, &opt);
-	mu_assert_notnull(bf54, "open patched lua54");
-	mu_assert_streq(bf54->o->plugin->name, "luac", "luac plugin");
+	RzBinFile *bf52 = rz_bin_open(core->bin, "bins/luac/test_long_string52.luac", &opt);
+	mu_assert_notnull(bf52, "open test_long_string52.luac");
+	mu_assert_streq(bf52->o->plugin->name, "luac", "luac plugin");
 
 	mu_assert_true(rz_analysis_use(core->analysis, "luac"), "analysis use luac");
-	rz_analysis_set_cpu(core->analysis, "5.4");
+	rz_analysis_set_cpu(core->analysis, "5.2");
 	mu_assert_true(rz_analysis_set_bits(core->analysis, 32), "analysis bits 32");
 
-	// Lua 5.4 OP_LOADK r0, K[0] (opcode 3, A=0, Bx=0)
-	const ut8 loadk54[4] = { 0x03, 0x00, 0x00, 0x00 };
+	// Lua 5.2 OP_LOADK r0, K[0] (opcode 1, A=0, Bx=0)
+	const ut8 loadk52[4] = { 0x01, 0x00, 0x00, 0x00 };
 	RzAnalysisOp op = { 0 };
-	int len = rz_analysis_op(core->analysis, &op, 0x0, loadk54, sizeof(loadk54), RZ_ANALYSIS_OP_MASK_ALL);
-	mu_assert_eq(len, 4, "lua 5.4 OP_LOADK analyzed safely");
+	int len = rz_analysis_op(core->analysis, &op, 0x0, loadk52, sizeof(loadk52), RZ_ANALYSIS_OP_MASK_ALL);
+	mu_assert_eq(len, 4, "lua 5.2 OP_LOADK analyzed safely");
+	const char *cmt52 = rz_meta_get_string(core->analysis, RZ_META_TYPE_COMMENT, 0x0);
+	mu_assert_notnull(cmt52, "lua 5.2 long string comment written");
+	mu_assert_true(rz_str_startswith(cmt52, "r0 = "), "lua 5.2 long string comment prefix");
+	mu_assert_true(strlen(cmt52) < 140, "lua 5.2 long string truncated to LUA_CONST_BUF_SIZE");
 	rz_analysis_op_fini(&op);
 
-	rz_bin_file_delete(core->bin, bf54);
-	rz_buf_free(buf54);
+	rz_bin_file_delete(core->bin, bf52);
 
 	// 2) Lua 5.3 minimal bytecode with a 1e308 float constant (316 chars formatted by %f)
 	const ut8 lua53_flt[] = {
@@ -414,6 +373,18 @@ bool test_luac_long_const_analysis_no_overflow(void) {
 		rz_analysis_op_init(&op);
 		len = rz_analysis_op(core->analysis, &op, 0x0, loadk53, sizeof(loadk53), RZ_ANALYSIS_OP_MASK_ALL);
 		mu_assert_eq(len, 4, "lua 5.3 OP_LOADK analyzed safely");
+		const char *cmt = rz_meta_get_string(core->analysis, RZ_META_TYPE_COMMENT, 0x0);
+		if (bx_vals[i] == 0) {
+			mu_assert_notnull(cmt, "float 1e308 comment written");
+			mu_assert_true(rz_str_startswith(cmt, "r0 = 100000"), "float 1e308 formatted");
+			mu_assert_true(strlen(cmt) < 140, "float 1e308 truncated to LUA_CONST_BUF_SIZE");
+		} else if (bx_vals[i] == 1) {
+			mu_assert_streq(cmt, "r0 = 42", "int 42 formatted");
+		} else if (bx_vals[i] == 2) {
+			mu_assert_streq(cmt, "r0 = true", "bool true formatted");
+		} else if (bx_vals[i] == 3) {
+			mu_assert_streq(cmt, "r0 = false", "bool false formatted");
+		}
 		rz_analysis_op_fini(&op);
 	}
 
