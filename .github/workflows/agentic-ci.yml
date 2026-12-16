@@ -40,6 +40,7 @@ jobs:
             run_rz_test: false
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - name: Checkout rizin (agentic)
         uses: actions/checkout@v4
@@ -93,4 +94,4 @@ jobs:
         run: |
           export PATH="${{ github.workspace }}/_pfx/bin:${PATH}"
           export LD_LIBRARY_PATH="${{ github.workspace }}/_pfx/lib/x86_64-linux-gnu:${{ github.workspace }}/_pfx/lib"
-          rz-test -L -e db/cmd/cmd_pipe -e db/formats/pdb db/asm db/formats db/analysis db/cmd db/rzil db/json db/tools
+          rz-test -t 120 -L -e db/cmd/cmd_pipe -e db/formats/pdb db/asm db/formats db/analysis db/cmd db/rzil db/json db/tools

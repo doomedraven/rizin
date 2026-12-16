@@ -1953,12 +1953,15 @@ RZ_IPI void rz_core_visual_browse(RzCore *core, const char *input) {
 		rz_cons_clear00(core->cons);
 		rz_cons_printf(core->cons, "%s\n", browsemsg);
 		rz_cons_flush(core->cons);
-		char ch = 0;
+		int ch = 0;
 		if (input && *input) {
-			ch = *input;
+			ch = (ut8)*input;
 			input++;
 		} else {
 			ch = rz_cons_readchar(core->cons);
+		}
+		if (ch == -1 || ch == 4) {
+			return;
 		}
 		ch = rz_cons_arrow_to_hjkl(core->cons, ch);
 		switch (ch) {
