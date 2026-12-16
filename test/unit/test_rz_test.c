@@ -1038,6 +1038,8 @@ bool test_rz_test_batch_worker_helpers(void) {
 		.bin_path = "/nonexistent_rz_test_bin_dir_for_unit_test",
 		.timeout_ms = 5000,
 	};
+	char *orig_path = rz_sys_getenv("PATH");
+	rz_sys_setenv("PATH", bad_cfg.bin_path);
 	RzTestRizinWorker *bad_w = rz_test_rizin_worker_new(&bad_cfg);
 	rz_test_rizin_worker_free(bad_w);
 
@@ -1061,6 +1063,8 @@ bool test_rz_test_batch_worker_helpers(void) {
 	test.path = "db/cmd/dummy";
 	RZ_FREE(test.cmd_test->tool.value);
 	res = rz_test_run_test_with_worker(&bad_cfg, &test, &worker);
+	rz_sys_setenv("PATH", orig_path);
+	free(orig_path);
 	mu_assert_notnull(res, "fallback path returns result info");
 	mu_assert_null(worker, "worker slot cleared after worker failure");
 	mu_assert_eq(res->result, RZ_TEST_RESULT_FAILED, "fallback with missing rizin fails cleanly");
