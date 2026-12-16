@@ -2092,6 +2092,41 @@ bool test_indirect_reg_branch_resolution(void) {
 	mu_end;
 }
 
+bool test_rz_analysis_get_fcn_in(void) {
+#define FCN_ADDR_1 0x1000
+#define FCN_ADDR_2 0x1010
+#define FCN_BLK_SZ 0x20
+#define EMPTY_ADDR 0x4000
+	RzAnalysis *a = rz_analysis_new(NULL);
+	mu_assert_notnull(a, "analysis created");
+
+	mu_assert_null(rz_analysis_get_fcn_in(a, EMPTY_ADDR, 0), "empty address returns NULL");
+	mu_assert_null(rz_analysis_get_fcn_in(a, EMPTY_ADDR, RZ_ANALYSIS_FCN_TYPE_ROOT), "empty ROOT returns NULL");
+
+	RzAnalysisFunction *f1 = rz_analysis_create_function(a, "fcn1", FCN_ADDR_1, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisFunction *f2 = rz_analysis_create_function(a, "fcn2", FCN_ADDR_2, RZ_ANALYSIS_FCN_TYPE_FCN);
+	mu_assert_notnull(f1, "f1 created");
+	mu_assert_notnull(f2, "f2 created");
+
+	RzAnalysisBlock *shared = rz_analysis_create_block(a, FCN_ADDR_1, FCN_BLK_SZ);
+	mu_assert_notnull(shared, "shared block created");
+	rz_analysis_function_add_block(f1, shared);
+	rz_analysis_function_add_block(f2, shared);
+	rz_analysis_block_unref(shared);
+
+	mu_assert_ptreq(rz_analysis_get_fcn_in(a, FCN_ADDR_1 + 4, 0), f1, "non-ROOT returns first containing fcn");
+	mu_assert_ptreq(rz_analysis_get_fcn_in(a, FCN_ADDR_1, RZ_ANALYSIS_FCN_TYPE_ROOT), f1, "ROOT matches f1 entry");
+	mu_assert_ptreq(rz_analysis_get_fcn_in(a, FCN_ADDR_2, RZ_ANALYSIS_FCN_TYPE_ROOT), f2, "ROOT matches f2 entry");
+	mu_assert_null(rz_analysis_get_fcn_in(a, FCN_ADDR_1 + 4, RZ_ANALYSIS_FCN_TYPE_ROOT), "ROOT misses mid-block");
+
+	rz_analysis_free(a);
+#undef FCN_ADDR_1
+#undef FCN_ADDR_2
+#undef FCN_BLK_SZ
+#undef EMPTY_ADDR
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_rz_analysis_function_relocate);
 	mu_run_test(test_rz_analysis_function_labels);
@@ -2113,6 +2148,7 @@ int all_tests() {
 	mu_run_test(test_rz_analysis_functions_rebase_collision_and_dups);
 	mu_run_test(test_rz_core_file_reopen_empty_args);
 	mu_run_test(test_indirect_reg_branch_resolution);
+	mu_run_test(test_rz_analysis_get_fcn_in);
 	return tests_passed != tests_run;
 }
 
