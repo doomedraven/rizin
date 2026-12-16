@@ -974,8 +974,8 @@ bool test_rz_io_self_and_procpid(void) {
 #endif
 
 static bool test_rz_io_ar_malformed_sizes(void) {
-	// Malformed ar archives with negative sizes ("-1" on "//", "-60" on "/") must fail cleanly
-	// without integer wraparound heap overflow or unbounded recursion.
+	// Malformed ar archives covering negative sizes, repeated "/" headers, out-of-bounds positive
+	// sizes, and boundary/missing "//" filename lookup tables must fail cleanly.
 	static const char ar_neg_table[] =
 		"!<arch>\n"
 		"//              0           0     0     644     -1        `\n"
@@ -983,9 +983,40 @@ static bool test_rz_io_ar_malformed_sizes(void) {
 	static const char ar_neg_symtab[] =
 		"!<arch>\n"
 		"/               0           0     0     644     -60       `\n";
+	static const char ar_repeated_symtabs[] =
+		"!<arch>\n"
+		"/               0           0     0     644     0         `\n"
+		"/               0           0     0     644     0         `\n"
+		"/               0           0     0     644     0         `\n";
+	static const char ar_oob_size[] =
+		"!<arch>\n"
+		"foo.o/          0           0     0     644     999999    `\n"
+		"short";
+	static const char ar_missing_nametab[] =
+		"!<arch>\n"
+		"/0              0           0     0     644     0         `\n";
+	static const char ar_oob_nametab[] =
+		"!<arch>\n"
+		"//              0           0     0     644     4         `\n"
+		"a/\n\n"
+		"/4              0           0     0     644     0         `\n";
 
-	const char *cases[] = { ar_neg_table, ar_neg_symtab };
-	const size_t sizes[] = { sizeof(ar_neg_table) - 1, sizeof(ar_neg_symtab) - 1 };
+	const char *cases[] = {
+		ar_neg_table,
+		ar_neg_symtab,
+		ar_repeated_symtabs,
+		ar_oob_size,
+		ar_missing_nametab,
+		ar_oob_nametab,
+	};
+	const size_t sizes[] = {
+		sizeof(ar_neg_table) - 1,
+		sizeof(ar_neg_symtab) - 1,
+		sizeof(ar_repeated_symtabs) - 1,
+		sizeof(ar_oob_size) - 1,
+		sizeof(ar_missing_nametab) - 1,
+		sizeof(ar_oob_nametab) - 1,
+	};
 
 	RzIO *io = rz_io_new();
 	mu_assert_notnull(io, "rz_io_new");

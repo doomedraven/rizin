@@ -251,7 +251,7 @@ static int ar_parse_entry(RzArFp *arf, filetable *tbl, ut64 arsize) {
 				RZ_LOG_ERROR("ar: invalid ar file: two filename lookup tables (at 0x%" PFMT64x ", and 0x%" PFMT64x ")\n", tbl->offset, e_offset);
 				return -1;
 			}
-			if (e_size == UT64_MAX) {
+			if (e_size >= SZT_MAX) {
 				return -1;
 			}
 			tbl->data = (char *)malloc(e_size + 1);
