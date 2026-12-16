@@ -2657,6 +2657,41 @@ static bool test_typeclass_get_default_sized(void) {
 	mu_end;
 }
 
+static bool test_callable_cc_lifecycle(void) {
+	RzTypeDB *typedb = rz_type_db_new();
+	mu_assert_notnull(typedb, "create typedb");
+
+	RzCallable *callable = rz_type_callable_new("foo");
+	mu_assert_notnull(callable, "create callable");
+	mu_assert_true(rz_type_func_save(typedb, callable), "save callable");
+
+	mu_assert_true(rz_type_func_cc_set(typedb, "foo", "cdecl"), "set initial cc");
+	mu_assert_streq(rz_type_func_cc(typedb, "foo"), "cdecl", "initial cc");
+
+	// Overwriting cc must free previous string without leaking
+	mu_assert_true(rz_type_func_cc_set(typedb, "foo", "stdcall"), "overwrite cc");
+	mu_assert_streq(rz_type_func_cc(typedb, "foo"), "stdcall", "overwritten cc");
+
+	// Self-aliasing cc must not use-after-free
+	mu_assert_true(rz_type_func_cc_set(typedb, "foo", rz_type_func_cc(typedb, "foo")), "self-alias cc");
+	mu_assert_streq(rz_type_func_cc(typedb, "foo"), "stdcall", "self-alias cc preserved");
+
+	// Cloning must deep-copy cc independently of the original
+	RzCallable *cloned = rz_type_callable_clone(callable);
+	mu_assert_notnull(cloned, "clone callable");
+	mu_assert_streq(cloned->cc, "stdcall", "cloned cc");
+	mu_assert_true(rz_type_func_cc_set(typedb, "foo", "fastcall"), "update original cc");
+	mu_assert_streq(cloned->cc, "stdcall", "cloned cc unaffected");
+	rz_type_callable_free(cloned);
+
+	// Clearing cc to NULL must free previous string
+	mu_assert_true(rz_type_func_cc_set(typedb, "foo", NULL), "clear cc");
+	mu_assert_null(rz_type_func_cc(typedb, "foo"), "cleared cc");
+
+	rz_type_db_free(typedb);
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_c_highlight);
 	mu_run_test(test_atomic_is_void_typedef);
@@ -2708,6 +2743,7 @@ int all_tests() {
 	mu_run_test(test_type_callable_wrapper_and_standalone_parser);
 	mu_run_test(test_callable_cycle_rejection);
 	mu_run_test(test_typeclass_get_default_sized);
+	mu_run_test(test_callable_cc_lifecycle);
 	return tests_passed != tests_run;
 }
 
