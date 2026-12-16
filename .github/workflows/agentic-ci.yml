@@ -50,6 +50,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             ccache clang meson ninja-build pkg-config build-essential \
             python3 python3-yaml curl git
+          if [ "${{ matrix.cc }}" = "clang" ]; then
+            clang_rt="$(clang -print-file-name=libclang_rt.asan-x86_64.so)"
+            if [ -f "${clang_rt}" ]; then
+              dirname "${clang_rt}" | sudo tee /etc/ld.so.conf.d/clang-asan.conf
+              sudo ldconfig
+            fi
+          fi
 
       - name: Cache and pre-download subprojects
         uses: ./.github/actions/cache-subprojects
