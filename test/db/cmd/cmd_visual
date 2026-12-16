@@ -317,3 +317,30 @@ EOF
 REGEXP_FILTER_ERR=(ERROR[^\n]*)
 EXPECT_ERR=
 RUN
+
+NAME=Visual browse and colors exit cleanly on EOF and Ctrl-D
+FILE=malloc://1024
+CMDS=<<EOF
+e scr.interactive=true
+e scr.columns=80
+e scr.rows=30
+< b; V
+echo browse_eof_ok
+< b\x04q; V
+echo browse_ctrl_d_ok
+V bq
+echo browse_arg_ok
+< E; V
+echo colors_eof_ok
+< E\x04q; V
+echo colors_ctrl_d_ok
+EOF
+REGEXP_FILTER_OUT=(browse_eof_ok|browse_ctrl_d_ok|browse_arg_ok|colors_eof_ok|colors_ctrl_d_ok)
+EXPECT=<<EOF
+browse_eof_ok
+browse_ctrl_d_ok
+browse_arg_ok
+colors_eof_ok
+colors_ctrl_d_ok
+EOF
+RUN
