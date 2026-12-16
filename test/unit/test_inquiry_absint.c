@@ -1361,6 +1361,7 @@ bool all_tests() {
 	mu_run_test(test_absint_val_pool_reuse);
 	mu_run_test(test_absint_driver, 1);
 	mu_run_test(test_absint_driver, 8);
+	mu_run_test(test_absint_driver, 20);
 	return tests_passed != tests_run;
 }
 
