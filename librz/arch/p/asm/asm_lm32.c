@@ -410,6 +410,8 @@ static int rz_asm_lm32_stringify(RzAsmLm32Instruction *instr, RzStrBuf *sb_out) 
 
 static int disassemble(const RzAsm *a, RzAsmOp *op, const ut8 *buf, int len) {
 	if (len < 4) {
+		op->size = -1;
+		rz_asm_op_set_asm(op, "invalid");
 		return -1;
 	}
 	RzAsmLm32Instruction instr = { 0 };
