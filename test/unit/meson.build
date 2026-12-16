@@ -73,6 +73,7 @@ if get_option('enable_tests')
     'diff',
     'ebcdic',
     'egg',
+    'egg_export',
     'egg_plugins',
     'endian',
     'encodings',
