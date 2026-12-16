@@ -1606,15 +1606,14 @@ bool test_indirect_reg_branch_resolution(void) {
 
 		memset(img, 0x90, sizeof(img));
 		const ut8 add_imm_preserve[] = {
-			0x48, 0xc7, 0xc0, 0x70, 0x10, 0x00, 0x00, // mov rax, 0x1070
-			0x48, 0x83, 0xc0, 0x10, // add rax, 0x10 -> 0x1080
+			0x48, 0xc7, 0xc0, 0x80, 0x10, 0x00, 0x00, // mov rax, 0x1080
 			0x48, 0x83, 0xc1, 0x10, // add rcx, 0x10 (unrelated)
 			0xff, 0xe0 // jmp rax
 		};
 		memcpy(img, add_imm_preserve, sizeof(add_imm_preserve));
 		img[0x80] = 0xc3;
 		mu_assert_true(run_indirect_branch_test(img, sizeof(img), 0x1080, UT64_MAX, 2),
-			"add with imm src updates tracked reg and preserves unrelated regs");
+			"add with imm src clears only dst, preserving rax");
 	}
 
 	// 2-way movsxd reg, reg and 2x2 cmov/add overflow exits

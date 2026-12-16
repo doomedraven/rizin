@@ -1088,18 +1088,6 @@ static bool try_resolve_indirect_reg_jump(ReadAhead *ra, RzAnalysis *analysis,
 						}
 					}
 				}
-			} else if (s0 && s0->type == RZ_ANALYSIS_VAL_IMM) {
-				IntraBbRegVal *dst_cur =
-					intra_bb_find(regs, nregs, intra_bb_reg_key(dreg));
-				if (dst_cur && dst_cur->count > 0) {
-					ok = true;
-					for (ut8 a = 0; a < dst_cur->count && ok; a++) {
-						ut64 res = is_add
-							? dst_cur->vals[a] + s0->imm
-							: dst_cur->vals[a] - s0->imm;
-						ok = intra_bb_push_val(out_vals, &out_cnt, res);
-					}
-				}
 			}
 		} else if (!has_s1 && intra_bb_op_clobbers_only_dst(op_type)) {
 			ok = false;
