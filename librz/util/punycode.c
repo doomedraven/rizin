@@ -194,7 +194,8 @@ RZ_API char *rz_punycode_encode(const ut8 *src, int srclen, int *dstlen) {
 	}
 
 	len = utf32len(actualsrc);
-	if ((size_t)len > (SIZE_MAX - 16) / 11) {
+	// Each codepoint emits at most 10 base-36 varint digits for a ut32 delta plus delimiter/NUL.
+	if (len > (INT_MAX - 16) / 11) {
 		free(actualsrc);
 		return NULL;
 	}
