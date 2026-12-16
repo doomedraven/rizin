@@ -2391,6 +2391,84 @@ bool test_bin_function_ranges_print(void) {
 	mu_end;
 }
 
+static bool test_core_analysis_esil_cleanup(void) {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "create core");
+	RzCoreFile *f = rz_core_file_open(core, "hex://90909090c3", RZ_PERM_RWX, 0);
+	mu_assert_notnull(f, "open code buffer");
+	rz_config_set(core->config, "asm.arch", "x86");
+	rz_config_set_i(core->config, "asm.bits", 64);
+
+	RzAnalysisFunction *fcn = rz_analysis_create_function(core->analysis, "fcn.test", 0, RZ_ANALYSIS_FCN_TYPE_FCN);
+	mu_assert_notnull(fcn, "create function");
+	RzAnalysisBlock *bb = rz_analysis_create_block(core->analysis, 0, 5);
+	mu_assert_notnull(bb, "create basic block");
+	rz_analysis_function_add_block(fcn, bb);
+	rz_analysis_block_unref(bb);
+
+	// Normal function traversal: get_next_i() frees and NULLs IterCtx lists
+	rz_core_analysis_esil(core, 0, 5, fcn);
+
+	// Early loop break via data meta after IterCtx lists are allocated
+	rz_meta_set(core->analysis, RZ_META_TYPE_DATA, 1, 1, NULL);
+	rz_core_analysis_esil(core, 0, 4, fcn);
+
+	// Missing PC register takes out_pop_regs without leaking buf or leaving dangling ESIL hooks
+	RzReg *rreg = rz_analysis_get_reg(core->analysis);
+	mu_assert_true(rz_reg_set_profile_string(rreg, "=SP rsp\ngpr rax .64 0 0\ngpr rsp .64 8 0\n"), "set no-pc profile");
+	rz_core_analysis_esil(core, 0, 4, NULL);
+	RzAnalysisEsil *esil = rz_analysis_get_esil(core->analysis);
+	mu_assert_notnull(esil, "esil initialized");
+	mu_assert_null(esil->user, "esil->user cleared on missing PC");
+	mu_assert_null(esil->cb.hook_mem_read, "esil hook_mem_read cleared on missing PC");
+
+	rz_core_free(core);
+	mu_end;
+}
+
+static bool test_core_file_reopen_remote_debug_leaks(void) {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "create core");
+	rz_bin_plugin_add(core->bin, &mock_exec_plugin);
+
+	RzCoreFile *f = rz_core_file_open(core, "hex://90909090", RZ_PERM_R, 0);
+	mu_assert_notnull(f, "open file");
+	mu_assert_true(rz_core_bin_load(core, NULL, 0), "load bin");
+
+	RzBinFile *bf = rz_bin_cur(core->bin);
+	mu_assert_notnull(bf, "binfile");
+	mu_assert_notnull(bf->o, "binobject");
+	if (!bf->o->sections) {
+		bf->o->sections = rz_pvector_new((RzPVectorFree)rz_bin_section_free);
+		mu_assert_notnull(bf->o->sections, "create sections");
+	}
+	RzBinSection *sec = RZ_NEW0(RzBinSection);
+	mu_assert_notnull(sec, "alloc section");
+	sec->name = rz_str_dup(".text");
+	sec->vaddr = 0;
+	sec->vsize = 4;
+	sec->size = 4;
+	sec->perm = RZ_PERM_RX;
+	rz_pvector_push(bf->o->sections, sec);
+
+	RzIODesc *desc = rz_io_desc_get(core->io, f->fd);
+	mu_assert_notnull(desc, "io desc");
+	desc->referer = rz_str_dup("old_referer");
+
+	// Failing remote open exercises __save_old_sections cleanup and previous desc->referer free
+	rz_core_file_reopen_remote_debug(core, "nonexistent_proto://target", 0);
+	mu_assert_streq(desc->referer, "hex://90909090", "previous uri moved to referer");
+	mu_assert_streq(desc->uri, "nonexistent_proto://target", "uri updated");
+
+	// Successful remote open exercises __save_old_sections cleanup on success path and overwrites referer again
+	rz_core_file_reopen_remote_debug(core, "malloc://16", 0);
+	mu_assert_streq(desc->referer, "nonexistent_proto://target", "second reopen updates referer");
+	mu_assert_streq(desc->uri, "malloc://16", "second reopen updates uri");
+
+	rz_core_free(core);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_map);
 	mu_run_test(test_cfile_close);
@@ -2418,6 +2496,8 @@ bool all_tests() {
 	mu_run_test(test_bin_function_ranges_api);
 	mu_run_test(test_bin_pe64_function_ranges);
 	mu_run_test(test_bin_function_ranges_print);
+	mu_run_test(test_core_analysis_esil_cleanup);
+	mu_run_test(test_core_file_reopen_remote_debug_leaks);
 	return tests_passed != tests_run;
 }
 

@@ -453,6 +453,7 @@ RZ_API void rz_core_file_reopen_remote_debug(RzCore *core, const char *uri, ut64
 	rz_config_set_i(core->config, "asm.bits", bits);
 	rz_config_set_b(core->config, "cfg.debug", true);
 	// Set referer as the original uri so we could return to it with `oo`
+	free(desc->referer);
 	desc->referer = desc->uri;
 	desc->uri = rz_str_dup(uri);
 
@@ -533,8 +534,9 @@ RZ_API void rz_core_file_reopen_debug(RzCore *core, const char *args) {
 	char *escaped_path = rz_str_arg_escape(bin_abspath);
 	char *newfile = RZ_STR_ISEMPTY(args) ? rz_str_newf("dbg://%s", escaped_path)
 					     : rz_str_newf("dbg://%s %s", escaped_path, args);
+	free(desc->uri);
 	desc->uri = newfile;
-	desc->referer = NULL;
+	RZ_FREE(desc->referer);
 	rz_config_set_i(core->config, "asm.bits", bits);
 	rz_config_set_b(core->config, "cfg.debug", true);
 	RzIntervalTree saved_meta = save_and_reset_meta(core->analysis);
