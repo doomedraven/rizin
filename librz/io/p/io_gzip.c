@@ -169,7 +169,7 @@ static RzIODesc *__open(RzIO *io, const char *pathname, int rw, int mode) {
 		size_t len = 0;
 		ut8 *data = (ut8 *)rz_file_slurp(pathname + 7, &len);
 		if (data) {
-			if (len <= (size_t)INT_MAX) {
+			if (len > 0 && len <= (size_t)INT_MAX) {
 				int *size = (int *)&mal->size;
 				mal->buf = rz_inflate(data, (int)len, NULL, size);
 			}

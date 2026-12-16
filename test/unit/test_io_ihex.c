@@ -356,8 +356,16 @@ static bool test_rz_io_ihex_titxt_gzip_sparse_guards(void) {
 	rz_file_rm(titxt_path);
 	free(titxt_path);
 
-	// 3. gzip:// empty path must not over-read pathname + 9.
+	// 3. gzip:// empty path and 0-byte file must fail cleanly without OOB or rz_inflate assert.
 	mu_assert_null(rz_io_open_nomap(io, "gzip://", RZ_PERM_R, 0), "empty gzip URI rejected");
+	char *empty_gz_path = rz_file_temp("gzip_empty");
+	mu_assert_notnull(empty_gz_path, "temp empty gzip");
+	mu_assert_true(rz_file_dump(empty_gz_path, (const ut8 *)"", 0, false), "dump 0-byte gzip");
+	char *empty_gz_uri = rz_str_newf("gzip://%s", empty_gz_path);
+	mu_assert_null(rz_io_open_nomap(io, empty_gz_uri, RZ_PERM_R, 0), "0-byte gzip file rejected cleanly");
+	free(empty_gz_uri);
+	rz_file_rm(empty_gz_path);
+	free(empty_gz_path);
 
 	// 4. sparse:// close must free its RzBuffer cleanly without leaking.
 	RzIODesc *sp = rz_io_open_nomap(io, "sparse://64", RZ_PERM_RW, 0);
