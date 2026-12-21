@@ -867,6 +867,58 @@ bool test_delta_jmptbl_validates_all_entries(void) {
 	mu_end;
 }
 
+bool test_rz_analysis_function_get_arg_idx(void) {
+	RzAnalysis *analysis = rz_analysis_new(NULL);
+	mu_assert_notnull(analysis, "analysis");
+	mu_assert_true(rz_analysis_use(analysis, "x86"), "use x86");
+	mu_assert_true(rz_analysis_set_bits(analysis, 64), "set 64 bits");
+	rz_analysis_cc_set(analysis, "rax amd64(rdi, rsi, stack)");
+
+	RzAnalysisFunction *empty = rz_analysis_create_function(analysis, "empty_fn", 0x100, RZ_ANALYSIS_FCN_TYPE_FCN);
+	mu_assert_notnull(empty, "empty_fn");
+	rz_analysis_function_set_cc(analysis, empty, "amd64");
+	mu_assert_null(rz_analysis_function_get_arg_idx(analysis, empty, 0), "empty fn arg 0 is NULL");
+
+	RzAnalysisFunction *fcn = rz_analysis_create_function(analysis, "arg_fn", 0x200, RZ_ANALYSIS_FCN_TYPE_FCN);
+	mu_assert_notnull(fcn, "arg_fn");
+	rz_analysis_function_set_cc(analysis, fcn, "amd64");
+
+	RzAnalysisVarStorage reg_sto = {
+		.type = RZ_ANALYSIS_VAR_STORAGE_REG,
+		.reg = "rdi",
+	};
+	RzAnalysisVar *v0 = rz_analysis_function_set_var(fcn, &reg_sto, NULL, 8, "arg0");
+	mu_assert_notnull(v0, "set arg0");
+
+	RzAnalysisVarStorage stack_sto = {
+		.type = RZ_ANALYSIS_VAR_STORAGE_STACK,
+		.stack_off = 8,
+	};
+	RzAnalysisVar *v1 = rz_analysis_function_set_var(fcn, &stack_sto, NULL, 8, "arg1");
+	mu_assert_notnull(v1, "set arg1");
+
+	// Repeated rz_analysis_function_args calls must not inflate fcn->argnum
+	RzPVector *args1 = rz_analysis_function_args(analysis, fcn);
+	mu_assert_notnull(args1, "args1");
+	mu_assert_eq(rz_pvector_len(args1), 2, "args1 len");
+	mu_assert_eq(fcn->argnum, 2, "argnum after first call");
+	rz_pvector_free(args1);
+
+	RzPVector *args2 = rz_analysis_function_args(analysis, fcn);
+	mu_assert_notnull(args2, "args2");
+	mu_assert_eq(rz_pvector_len(args2), 2, "args2 len");
+	mu_assert_eq(fcn->argnum, 2, "argnum stable after second call");
+	rz_pvector_free(args2);
+
+	mu_assert_ptreq(rz_analysis_function_get_arg_idx(analysis, fcn, 0), v0, "arg index 0");
+	mu_assert_ptreq(rz_analysis_function_get_arg_idx(analysis, fcn, 1), v1, "arg index 1");
+	mu_assert_null(rz_analysis_function_get_arg_idx(analysis, fcn, 2), "arg index == len returns NULL");
+	mu_assert_null(rz_analysis_function_get_arg_idx(analysis, fcn, 99), "arg index > len returns NULL");
+
+	rz_analysis_free(analysis);
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_rz_analysis_function_relocate);
 	mu_run_test(test_rz_analysis_function_labels);
@@ -882,6 +934,7 @@ int all_tests() {
 	mu_run_test(test_analysis_function_rename);
 	mu_run_test(test_analysis_function_force_rename);
 	mu_run_test(test_rz_analysis_function_get_ret_var);
+	mu_run_test(test_rz_analysis_function_get_arg_idx);
 	mu_run_test(test_delta_jmptbl_validates_all_entries);
 	return tests_passed != tests_run;
 }
