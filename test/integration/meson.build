@@ -25,6 +25,7 @@ if get_option('enable_tests') and cli_enabled
     'bin_vfiles',
     'core_eh_lsda',
     'core_objc',
+    'core_btf',
     'cpu_platform_profiles',
     'dwarf',
     'dwarf_info',

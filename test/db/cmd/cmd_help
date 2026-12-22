@@ -62,6 +62,8 @@ EXPECT=<<EOF
 | aalg                 # Recover and analyze all Golang functions and strings
 | aalr                 # Recover Rust strings, panic locations, crates, and user main
 | aalrj                # Recover Rust strings, panic locations, crates, and user main (JSON mode)
+| aalb                 # Recover eBPF .BTF types into RzTypeDB and .BTF.ext func/line/CO-RE info
+| aalbj                # Recover eBPF .BTF types into RzTypeDB and .BTF.ext func/line/CO-RE info (JSON mode)
 | aalor                # Analyze all Objective-C references from selector usages to their implementations
 | aalos                # Recover all Objective-C selector stub names (__objc_stubs section contents)
 | aalob                # Recover Objective-C block literals and invoke/helper functions
@@ -159,6 +161,8 @@ EXPECT=<<EOF
 | aalg                 # Recover and analyze all Golang functions and strings
 | aalr                 # Recover Rust strings, panic locations, crates, and user main
 | aalrj                # Recover Rust strings, panic locations, crates, and user main (JSON mode)
+| aalb                 # Recover eBPF .BTF types into RzTypeDB and .BTF.ext func/line/CO-RE info
+| aalbj                # Recover eBPF .BTF types into RzTypeDB and .BTF.ext func/line/CO-RE info (JSON mode)
 | aalor                # Analyze all Objective-C references from selector usages to their implementations
 | aalos                # Recover all Objective-C selector stub names (__objc_stubs section contents)
 | aalob                # Recover Objective-C block literals and invoke/helper functions

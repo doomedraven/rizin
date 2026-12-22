@@ -67,6 +67,7 @@ rz_core_sources = [
   'fortune.c',
   'golang.c',
   'ceh_lsda.c',
+  'cbtf.c',
   'hack.c',
   'heap_glibc.c',
   'heap_jemalloc.c',
