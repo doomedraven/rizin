@@ -430,18 +430,20 @@ static RzPVector /*<RzBinSymbol *>*/ *mdmp_symbols(RzBinFile *bf) {
 		rz_list_foreach (list, iter, sym) {
 			rz_pvector_push(ret, sym);
 		}
-		list->length = 0;
-		list->head = list->tail = NULL;
-		rz_list_free(list);
+		if (list) {
+			list->free = NULL;
+			rz_list_free(list);
+		}
 	}
 	rz_list_foreach (obj->pe64_bins, it, pe64_bin) {
 		list = Pe64_rz_bin_mdmp_pe_get_symbols(bf->rbin, pe64_bin);
 		rz_list_foreach (list, iter, sym) {
 			rz_pvector_push(ret, sym);
 		}
-		list->length = 0;
-		list->head = list->tail = NULL;
-		rz_list_free(list);
+		if (list) {
+			list->free = NULL;
+			rz_list_free(list);
+		}
 	}
 	return ret;
 }
