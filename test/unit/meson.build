@@ -38,6 +38,7 @@ if get_option('enable_tests')
     'bin_dwarf',
     'bin_mach0',
     'bin_plugins',
+    'bin_rust',
     'bitvector',
     'bits',
     'marks',
