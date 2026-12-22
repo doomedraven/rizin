@@ -898,7 +898,7 @@ static bool test_api_hash_rzah_db(void) {
 	char *db_path = rz_file_path_join(tmp_dir, "sample.rzah");
 	char *bad_path = rz_file_path_join(tmp_dir, "corrupt.rzah");
 	mu_assert_true(write_test_rzah(db_path), "write_test_rzah failed");
-	const ut8 bad_hdr[16] = "RZAH\x02\x00\x00\x00bad!";
+	const ut8 bad_hdr[16] = { 'R', 'Z', 'A', 'H', 2, 0, 0, 0, 'b', 'a', 'd', '!' };
 	mu_assert_true(rz_file_dump(bad_path, bad_hdr, sizeof(bad_hdr), false), "write bad rzah failed");
 
 	/* 32-bit symbol lookup via explicit db_path */
