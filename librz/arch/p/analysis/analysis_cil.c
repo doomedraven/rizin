@@ -4,6 +4,7 @@
 #include <rz_analysis.h>
 #include <rz_endian.h>
 #include <cil/cil_dis.h>
+#include <cil/cil_il.h>
 
 #define CIL_SWITCH_MAX_CASES 4096u
 
@@ -414,6 +415,10 @@ static int cil_analyze_op(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr, con
 		op->type = RZ_ANALYSIS_OP_TYPE_NULL;
 	}
 
+	if (mask & RZ_ANALYSIS_OP_MASK_IL) {
+		op->il_op = rz_cil_il_lift(&cilop, addr, buf, len);
+	}
+
 	return op->size = cilop.size;
 }
 
@@ -424,4 +429,6 @@ RzAnalysisPlugin rz_analysis_plugin_cil = {
 	.arch = "cil",
 	.bits = 16 | 32 | 64,
 	.op = &cil_analyze_op,
+	.il_config = &rz_cil_il_config,
+	.get_reg_profile = &rz_cil_get_reg_profile,
 };
