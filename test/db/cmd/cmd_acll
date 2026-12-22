@@ -865,6 +865,10 @@ Delphi InitTable (72 units, 143 init/fini handlers)
 0x0040692c 0 delphi.fini.0
 0x0040695c 0 delphi.init.0
 1
+0x00462544 CCu "Delphi DFM event: TForm1.Form1.OnCreate = FormCreate"
+0x004651f4 CCu "Delphi DFM event: TForm2.Form2.OnShow = FormShow"
+0x0047c050 CCu "Delphi DFM TForm1 (6 objects, 1 events): Caption="Form1", Form1.OnCreate=FormCreate"
+0x0047c2c8 CCu "Delphi DFM TForm2 (4 objects, 1 events): Caption="Form2", Form2.OnShow=FormShow"
 EOF
 RUN
 
@@ -915,5 +919,10 @@ struct TForm3 {
 Delphi InitTable (87 units, 69 init/fini handlers)
 69
 1
+0x004bfb7c CCu "Delphi DFM event: TForm3.Button1.OnClick = Button1Click"
+0x004bfc80 CCu "Delphi DFM event: TForm3.Button2.OnClick = Button2Click"
+0x004bffc0 CCu "Delphi DFM event: TForm3.Image1.OnClick = Image1Click"
+0x0050022c CCu "Delphi DFM TForm3 (10 objects, 3 events): Caption="(_)", Image1.OnClick=Image1Click, Button1.OnClick=Button1Click, Button2.OnClick=Button2Click"
+0x00514dc0 CCu "Delphi DFM TForm4 (1 objects, 0 events): Caption="KEYGEN""
 EOF
 RUN
