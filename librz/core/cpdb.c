@@ -327,11 +327,18 @@ static bool symbol_make_function(RzPdb *pdb, const PDBSymbol *symbol, void *u) {
 	if (!rz_io_is_valid_offset(core->io, addr, RZ_PERM_X)) {
 		return true;
 	}
-	if (rz_analysis_get_function_at(core->analysis, addr)) {
-		return true;
+	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, addr);
+	if (!fcn) {
+		int depth = rz_config_get_i(core->config, "analysis.depth");
+		rz_core_analysis_fcn(core, addr, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, depth);
+		fcn = rz_analysis_get_function_at(core->analysis, addr);
 	}
-	int depth = rz_config_get_i(core->config, "analysis.depth");
-	rz_core_analysis_fcn(core, addr, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, depth);
+	if (fcn && fcn->name && rz_str_startswith(fcn->name, "sym.")) {
+		RzFlagItem *pf = rz_flag_get_at_by_spaces(core->flags, false, addr, RZ_FLAGS_FS_SYMBOLS, NULL);
+		if (pf && pf->name && rz_str_startswith(pf->name, "pdb.")) {
+			rz_analysis_function_rename(fcn, pf->name);
+		}
+	}
 	return true;
 }
 
