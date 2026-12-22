@@ -5,7 +5,7 @@
 """Incremental SQLite state store and RZAH v1 binary builder for Rizin `aah`.
 
 Uses Python stdlib only (`sqlite3`, `struct`, `hashlib`, `importlib`,
-`concurrent.futures`). Compatible with `OALabs/hashdb` algorithm modules
+`concurrent.futures`). Loads user-supplied Python algorithm modules
 (`DESCRIPTION`, `TYPE`, `TEST_1`, `hash(data: bytes) -> int`) plus optional
 `INPUT_MODE` (`"symbol"`, `"dll_symbol"`, `"dll_only"`, `"string"`) and
 `SEEDS` tuple metadata for DLL-aware, seeded, or custom algorithms.
@@ -43,7 +43,7 @@ TYPE_BITS = {
     "unsigned_long": 64,
 }
 TEST_1_INPUT = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-HASHDB_SKIP_SENTINEL = 0xFFFFFFFE
+SKIP_SENTINEL = 0xFFFFFFFE
 
 _PACK_ALGO = struct.Struct("<IIBBHIQ").pack_into
 _PACK_SYM = struct.Struct("<IIHBB").pack_into
@@ -228,7 +228,7 @@ def _inspect_algo_module(py_path, run_selftest):
     )
     if expected is not None:
         mask = (1 << bits) - 1
-        if (int(expected) & mask) == HASHDB_SKIP_SENTINEL:
+        if (int(expected) & mask) == SKIP_SENTINEL:
             return None
         got = fn(TEST_1_INPUT) & mask
         if got != (int(expected) & mask):
@@ -261,7 +261,7 @@ def _expand_seeded_algo(name, base_meta):
 
 
 def discover_algorithms(algo_dirs, run_selftest=True, strict=False):
-    """Discover OALabs/hashdb-compatible algorithm modules across directories."""
+    """Discover user-supplied Python algorithm modules across directories."""
     found = {}
     for adir in algo_dirs:
         if not adir.is_dir():
@@ -298,7 +298,7 @@ def _hash_pairs(fn, pair_items, meta, mask):
         sb = sym_name.encode("utf-8", errors="ignore")
         lb = lib_name.encode("utf-8", errors="ignore")
         val = fn(sb, dll=lb, seed=seed) if takes_seed else fn(sb, lb)
-        if val is not None and (int(val) & mask) != HASHDB_SKIP_SENTINEL:
+        if val is not None and (int(val) & mask) != SKIP_SENTINEL:
             dll_out.append((u64_to_i64(int(val) & mask), algo_id, lib_id, sym_id))
     return dll_out
 
@@ -311,7 +311,7 @@ def _hash_symbols(fn, sym_items, meta, mask):
     for sym_id, sym_name in sym_items:
         sb = sym_name.encode("utf-8", errors="ignore")
         val = fn(sb, seed=seed) if takes_seed else fn(sb)
-        if val is not None and (int(val) & mask) != HASHDB_SKIP_SENTINEL:
+        if val is not None and (int(val) & mask) != SKIP_SENTINEL:
             sym_out.append((u64_to_i64(int(val) & mask), algo_id, sym_id))
     return sym_out
 

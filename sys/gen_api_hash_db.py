@@ -392,7 +392,7 @@ def _build_rzah_parser():
         type=Path,
         action="append",
         default=[],
-        help="Directory of hashdb-compatible algorithm .py modules (repeatable)",
+        help="Directory of Python algorithm .py modules (repeatable)",
     )
     p_build.add_argument(
         "--mingw-def-dir", type=Path, help="mingw-w64 .def/.def.in directory"

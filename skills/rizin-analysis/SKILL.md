@@ -107,4 +107,4 @@ Run this workflow when a binary has sparse PE imports (`iij`), PEB-walking code,
      avga g_pVirtualAlloc pVirtualAlloc @ <slot_va>
      ```
    - For a single contiguous API-pointer table, declare one `struct` of function-pointer fields via `td` and bind it once with `avga g_api_table API_TABLE @ <table_va>`.
-4. **Offline `.rzah` builds**: build or incrementally update databases from external `hashdb`-compatible algorithm directories via `python3 sys/gen_api_hash_db.py build --state state.sqlite --corpus <sdb_or_wordlist> --algo-dir <dir> --strict -o out.rzah` (repeatable `--algo-dir`; `export-corpus` and `stats` subcommands are also supported).
+4. **Offline `.rzah` builds**: build or incrementally update databases from user-supplied Python algorithm directories via `python3 sys/gen_api_hash_db.py build --state state.sqlite --corpus <sdb_or_wordlist> --algo-dir <dir> --strict -o out.rzah` (repeatable `--algo-dir`; `export-corpus` and `stats` subcommands are also supported).
