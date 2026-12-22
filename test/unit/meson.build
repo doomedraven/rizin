@@ -44,6 +44,7 @@ if get_option('enable_tests')
     'bin_rust',
     'bin_xtr',
     'bin_script_bundles',
+    'bin_nuitka',
     'bitvector',
     'bits',
     'marks',
