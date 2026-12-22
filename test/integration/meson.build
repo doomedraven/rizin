@@ -23,6 +23,7 @@ if get_option('enable_tests') and cli_enabled
     'bin_pe_payloads',
     'bin_symbols',
     'bin_vfiles',
+    'core_eh_lsda',
     'cpu_platform_profiles',
     'dwarf',
     'dwarf_info',

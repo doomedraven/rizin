@@ -23,6 +23,8 @@ EXPECT=<<EOF
 | aaci                 # Analyze all function calls to imports
 | aaC                  # Analysis classes from RzBin
 | aad                  # Analyze data references to code
+| aaE                  # Recover C++ exception handling try/catch and cleanup landing pads (Itanium LSDA and MSVC FuncInfo)
+| aaEj                 # Recover C++ exception handling try/catch and cleanup landing pads (Itanium LSDA and MSVC FuncInfo) (JSON mode)
 | aae [<len>]          # Analyze references with ESIL
 | aaef                 # Analyze references with ESIL in all functions
 | aaf                  # Analyze all functions
@@ -116,6 +118,8 @@ EXPECT=<<EOF
 | aaci                 # Analyze all function calls to imports
 | aaC                  # Analysis classes from RzBin
 | aad                  # Analyze data references to code
+| aaE                  # Recover C++ exception handling try/catch and cleanup landing pads (Itanium LSDA and MSVC FuncInfo)
+| aaEj                 # Recover C++ exception handling try/catch and cleanup landing pads (Itanium LSDA and MSVC FuncInfo) (JSON mode)
 | aae [<len>]          # Analyze references with ESIL
 | aaef                 # Analyze references with ESIL in all functions
 | aaf                  # Analyze all functions
@@ -179,6 +183,7 @@ Usage: aa[?]   # Analysis commands
 │ aac[i]            # Analysis function calls commands
 │ aaC               # Analysis classes from RzBin
 │ aad               # Analyze data references to code
+│ aaE[j]            # Recover C++ exception handling try/catch and cleanup landing pads (Itanium LSDA and MSVC FuncInfo)
 │ aae[f]            # Analysis commands using ESIL
 │ aaf[ert]          # Analysis function commands
 │ aah[?]            # API hash resolution commands
