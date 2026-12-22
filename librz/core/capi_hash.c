@@ -247,7 +247,8 @@ static bool api_hash_dll_matches_filter(const char *dll_name, RZ_NULLABLE const 
 #define RZAH_SYM32_ENTRY_SIZE 12U
 #define RZAH_DLL32_ENTRY_SIZE 16U
 #define RZAH_SYM64_ENTRY_SIZE 16U
-#define RZAH_DLL64_ENTRY_SIZE 24U
+#define RZAH_DLL64_ENTRY_SIZE      24U
+#define RZAH_ALGO_FLAG_LOW_ENTROPY 1U
 
 struct rzah_db_t {
 	RzMmap *mmap;
@@ -427,7 +428,11 @@ static bool rzah_algo_matches(const RzahDb *db, ut16 algo_id, RZ_NULLABLE const 
 	if (!name) {
 		return false;
 	}
-	if (RZ_STR_ISNOTEMPTY(algo_filter)) {
+	if (RZ_STR_ISEMPTY(algo_filter)) {
+		if (rz_read_le16(a + 10) & RZAH_ALGO_FLAG_LOW_ENTROPY) {
+			return false;
+		}
+	} else {
 		size_t flen = strlen(algo_filter);
 		bool exact = RZ_STR_EQ(algo_filter, name);
 		bool prefixed = has_seed && strncmp(name, algo_filter, flen) == 0 && name[flen] == ':';

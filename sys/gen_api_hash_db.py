@@ -22,7 +22,7 @@ import re
 import struct
 import sys
 
-RZAH_SUBCOMMANDS = frozenset({"build", "import-legacy", "export-corpus", "stats"})
+RZAH_SUBCOMMANDS = frozenset({"build", "export-corpus", "stats"})
 
 SKIP_INCLUDES = frozenset({"func.def.in", "crt-aliases.def.in"})
 SKIP_KEYWORDS = frozenset(
@@ -426,19 +426,6 @@ def _build_rzah_parser():
         help="Parallel worker processes (default: CPU count)",
     )
 
-    p_imp = sub.add_parser(
-        "import-legacy", help="Import corpus (and optional hashes) from sc_hashes.db."
-    )
-    p_imp.add_argument(
-        "--state", type=Path, required=True, help="SQLite state database path"
-    )
-    p_imp.add_argument("legacy_db", type=Path, help="Path to legacy sc_hashes.db")
-    p_imp.add_argument(
-        "--with-hashes",
-        action="store_true",
-        help="Also import precomputed legacy hash rows",
-    )
-
     p_exp = sub.add_parser(
         "export-corpus", help="Export stored symbols as SDB text or wordlist."
     )
@@ -508,14 +495,7 @@ def _run_rzah_subcommand(argv):
     args = parser.parse_args(argv)
     con = rzah.open_state_db(args.state)
     try:
-        if args.command == "import-legacy":
-            if not args.legacy_db.is_file():
-                parser.error(f"legacy DB not found: {args.legacy_db}")
-            syms, hashes = rzah.import_legacy_scdb(
-                con, args.legacy_db, with_hashes=args.with_hashes
-            )
-            print(f"imported {syms} symbols, {hashes} hashes")
-        elif args.command == "export-corpus":
+        if args.command == "export-corpus":
             export_map, bare = rzah.export_corpus_data(con)
             rendered = format_output(export_map, args.format)
             if args.format == "wordlist" and bare:

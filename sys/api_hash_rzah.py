@@ -28,6 +28,9 @@ RZAH_HEADER_SIZE = struct.calcsize(RZAH_HEADER_FMT)
 if RZAH_HEADER_SIZE != 168:
     raise RuntimeError(f"unexpected RZAH header size: {RZAH_HEADER_SIZE}")
 RZAH_BUCKET_COUNT = 65537
+RZAH_ALGO_FLAG_LOW_ENTROPY = 1
+_LOW_ENTROPY_MAX32 = 0xFFFFFF
+_LOW_ENTROPY_MIN_ROWS = 16
 
 INPUT_MODES = {
     "symbol": 0,
@@ -41,13 +44,6 @@ TYPE_BITS = {
 }
 TEST_1_INPUT = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 HASHDB_SKIP_SENTINEL = 0xFFFFFFFE
-DLL_DEPENDENT_LEGACY = frozenset(
-    {
-        "ror13AddHash32AddDll",
-        "ror13AddHash32DllSimple",
-        "hash_ror13AddUpperDllnameHash32",
-    }
-)
 
 _PACK_ALGO = struct.Struct("<IIBBHIQ").pack_into
 _PACK_SYM = struct.Struct("<IIHBB").pack_into
@@ -55,7 +51,6 @@ _PACK_SYM32 = struct.Struct("<IHHI").pack_into
 _PACK_DLL32 = struct.Struct("<IHHII").pack_into
 _PACK_SYM64 = struct.Struct("<QHHI").pack_into
 _PACK_DLL64 = struct.Struct("<QHHIII").pack_into
-_INSERT_BATCH_SIZE = 50000
 
 SCHEMA_SQL = """
 PRAGMA application_id = 0x525A4148;
@@ -476,110 +471,6 @@ def update_hashes(con, algos, jobs=1):
     return inserted
 
 
-def _flush_batch(cur, sql, batch):
-    if not batch:
-        return 0
-    cur.executemany(sql, batch)
-    count = len(batch)
-    batch.clear()
-    return count
-
-
-def _import_legacy_algos(src, cur):
-    algo_map = {}
-    for ht_id, ht_sz, ht_name, ht_code in src.execute(
-        "SELECT hash_type, hash_size, hash_name, hash_code FROM hash_types"
-    ):
-        input_mode = 1 if ht_name in DLL_DEPENDENT_LEGACY else 0
-        row = cur.execute(
-            "SELECT algo_id FROM algorithms WHERE name=?", (ht_name,)
-        ).fetchone()
-        if row:
-            algo_map[ht_id] = (row[0], input_mode)
-            continue
-        desc = (ht_code or "").strip().splitlines()[0][:120] if ht_code else ""
-        cur.execute(
-            "INSERT INTO algorithms (name, bits, input_mode, seed, description, code_hash) "
-            "VALUES (?, ?, ?, 0, ?, 'legacy')",
-            (ht_name, 64 if ht_sz == 64 else 32, input_mode, desc),
-        )
-        aid = cur.lastrowid
-        cur.execute(
-            "INSERT INTO algo_progress (algo_id, max_sym_id, max_pair_id) VALUES (?, 0, 0)",
-            (aid,),
-        )
-        algo_map[ht_id] = (aid, input_mode)
-    return algo_map
-
-
-_LEGACY_SQLS = (
-    "INSERT OR IGNORE INTO sym_hashes (hash, algo_id, sym_id) VALUES (?, ?, ?)",
-    "INSERT OR IGNORE INTO dll_sym_hashes (hash, algo_id, lib_id, sym_id) "
-    "VALUES (?, ?, ?, ?)",
-)
-
-
-def _import_legacy_hashes(src, cur, legacy_libs, algo_map):
-    lib_ids = dict(cur.execute("SELECT name, lib_id FROM libs").fetchall())
-    sym_ids = {
-        name: sid
-        for sid, name in cur.execute("SELECT sym_id, name FROM symbols WHERE kind = 0")
-    }
-    batches = ([], [])
-    total = 0
-    for hv, ht_id, lib_key, sym_name in src.execute(
-        "SELECT hash_val, hash_type, lib_key, symbol_name FROM symbol_hashes"
-    ):
-        if isinstance(sym_name, bytes):
-            sym_name = sym_name.decode("utf-8", errors="ignore")
-        sid = sym_ids.get(sym_name)
-        info = algo_map.get(ht_id)
-        if sid is None or info is None:
-            continue
-        if info[1] == 1:
-            lid = lib_ids.get(legacy_libs.get(lib_key, "").lower())
-            if lid is not None:
-                batches[1].append((u64_to_i64(int(hv)), info[0], lid, sid))
-        else:
-            batches[0].append((u64_to_i64(int(hv)), info[0], sid))
-        if len(batches[info[1]]) >= _INSERT_BATCH_SIZE:
-            total += _flush_batch(cur, _LEGACY_SQLS[info[1]], batches[info[1]])
-    return (
-        total
-        + _flush_batch(cur, _LEGACY_SQLS[0], batches[0])
-        + _flush_batch(cur, _LEGACY_SQLS[1], batches[1])
-    )
-
-
-def import_legacy_scdb(con, legacy_path, with_hashes=False):
-    """Import corpus (and optionally precomputed hashes) from legacy sc_hashes.db."""
-    src = sqlite3.connect(f"file:{legacy_path}?mode=ro", uri=True)
-    try:
-        export_map = {}
-        legacy_libs = dict(
-            src.execute("SELECT lib_key, lib_name FROM source_libs").fetchall()
-        )
-        for lib_key, sym_name in src.execute(
-            "SELECT DISTINCT lib_key, symbol_name FROM symbol_hashes"
-        ):
-            if isinstance(sym_name, bytes):
-                sym_name = sym_name.decode("utf-8", errors="ignore")
-            lib_name = legacy_libs.get(lib_key, "")
-            if sym_name and lib_name:
-                export_map.setdefault(sym_name, set()).add(lib_name.lower())
-        ingest_export_map(con, export_map)
-        if not with_hashes:
-            return len(export_map), 0
-        cur = con.cursor()
-        algo_map = _import_legacy_algos(src, cur)
-        con.commit()
-        total_hashes = _import_legacy_hashes(src, cur, legacy_libs, algo_map)
-        con.commit()
-        return len(export_map), total_hashes
-    finally:
-        src.close()
-
-
 def export_corpus_data(con):
     """Return `(export_map, bare_strings)` from the normalized state DB."""
     export_map = {}
@@ -652,6 +543,21 @@ def _pack_dll64_entries(entries):
     return buf
 
 
+def _find_low_entropy_algos(cur):
+    low = set()
+    for table in ("sym_hashes", "dll_sym_hashes"):
+        for (aid,) in cur.execute(
+            f"SELECT h.algo_id FROM {table} h "
+            "JOIN algorithms a ON a.algo_id = h.algo_id "
+            "WHERE a.bits = 32 "
+            "GROUP BY h.algo_id "
+            "HAVING COUNT(*) >= ? AND MAX(h.hash & 0xFFFFFFFF) <= ?",
+            (_LOW_ENTROPY_MIN_ROWS, _LOW_ENTROPY_MAX32),
+        ):
+            low.add(aid)
+    return low
+
+
 def _pack_algos_blob(cur, intern):
     algos = cur.execute(
         "SELECT algo_id, name, description, bits, input_mode, seed "
@@ -659,6 +565,7 @@ def _pack_algos_blob(cur, intern):
     ).fetchall()
     if len(algos) > 0xFFFF:
         raise ValueError("RZAH v1 supports at most 65535 algorithms")
+    low_entropy = _find_low_entropy_algos(cur)
     algo_idx = {}
     algo_bits = {}
     buf = bytearray(len(algos) * 24)
@@ -672,7 +579,7 @@ def _pack_algos_blob(cur, intern):
             intern(desc or ""),
             bits,
             mode,
-            0,
+            RZAH_ALGO_FLAG_LOW_ENTROPY if aid in low_entropy else 0,
             0,
             i64_to_u64(seed),
         )
