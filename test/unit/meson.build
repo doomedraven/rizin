@@ -72,6 +72,7 @@ if get_option('enable_tests')
     'core_cmd',
     'core_eh_lsda',
     'core_swift',
+    'core_nativeaot',
     'core_plugin',
     'core_rust',
     'core_seek',

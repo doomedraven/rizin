@@ -719,6 +719,8 @@ RZ_API RzBinLanguage rz_bin_language_detect(RzBinFile *binfile) {
 	}
 
 	if (is_macho || is_elf || is_pe) {
+		bool has_managed = false;
+		bool has_hydrated = false;
 		rz_pvector_foreach (o->sections, iter) {
 			section = *iter;
 			if (!section->name) {
@@ -736,6 +738,19 @@ RZ_API RzBinLanguage rz_bin_language_detect(RzBinFile *binfile) {
 				info->lang = "pascal";
 				return RZ_BIN_LANGUAGE_PASCAL;
 			}
+			if (!section->is_segment) {
+				if (!strcmp(section->name, ".managed") || !strcmp(section->name, "__managed") ||
+					(is_macho && rz_str_endswith(section->name, ".__managed"))) {
+					has_managed = true;
+				} else if (!strcmp(section->name, "hydrated") || !strcmp(section->name, "__hydrated") ||
+					(is_macho && (rz_str_endswith(section->name, ".__hydrated") || rz_str_endswith(section->name, ".hydrated")))) {
+					has_hydrated = true;
+				}
+			}
+		}
+		if (has_managed && has_hydrated) {
+			info->lang = "csharp";
+			return RZ_BIN_LANGUAGE_CSHARP;
 		}
 	}
 	if ((is_elf || is_pe || is_macho) &&
@@ -806,6 +821,8 @@ RZ_API RzBinLanguage rz_bin_language_to_id(const char *language) {
 		return RZ_BIN_LANGUAGE_NIM;
 	} else if (!strcmp(language, "zig")) {
 		return RZ_BIN_LANGUAGE_ZIG;
+	} else if (!strcmp(language, "csharp") || !strcmp(language, "c#")) {
+		return RZ_BIN_LANGUAGE_CSHARP;
 	}
 	return RZ_BIN_LANGUAGE_UNKNOWN;
 }
@@ -845,6 +862,8 @@ RZ_API const char *rz_bin_language_to_string(RzBinLanguage language) {
 		return "nim";
 	case RZ_BIN_LANGUAGE_ZIG:
 		return "zig";
+	case RZ_BIN_LANGUAGE_CSHARP:
+		return "csharp";
 	default:
 		return NULL;
 	}

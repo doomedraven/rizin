@@ -72,6 +72,8 @@ EXPECT=<<EOF
 | aaldj                # Recover Dart/Flutter AOT snapshot metadata and library URIs (JSON mode)
 | aalN                 # Recover Nim strings, RTTI descriptors, and NimMain entry points
 | aalNj                # Recover Nim strings, RTTI descriptors, and NimMain entry points (JSON mode)
+| aaln                 # Recover .NET NativeAOT ReadyToRun metadata, eager cctors, and hydrated frozen strings
+| aalnj                # Recover .NET NativeAOT ReadyToRun metadata, eager cctors, and hydrated frozen strings (JSON mode)
 | aalor                # Analyze all Objective-C references from selector usages to their implementations
 | aalos                # Recover all Objective-C selector stub names (__objc_stubs section contents)
 | aalob                # Recover Objective-C block literals and invoke/helper functions
@@ -181,6 +183,8 @@ EXPECT=<<EOF
 | aaldj                # Recover Dart/Flutter AOT snapshot metadata and library URIs (JSON mode)
 | aalN                 # Recover Nim strings, RTTI descriptors, and NimMain entry points
 | aalNj                # Recover Nim strings, RTTI descriptors, and NimMain entry points (JSON mode)
+| aaln                 # Recover .NET NativeAOT ReadyToRun metadata, eager cctors, and hydrated frozen strings
+| aalnj                # Recover .NET NativeAOT ReadyToRun metadata, eager cctors, and hydrated frozen strings (JSON mode)
 | aalor                # Analyze all Objective-C references from selector usages to their implementations
 | aalos                # Recover all Objective-C selector stub names (__objc_stubs section contents)
 | aalob                # Recover Objective-C block literals and invoke/helper functions
