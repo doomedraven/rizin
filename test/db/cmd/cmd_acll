@@ -861,6 +861,10 @@ struct TForm1 {
 	struct TImage *Image1;
 	struct TListBox *ListBox1;
 };
+Delphi InitTable (72 units, 143 init/fini handlers)
+0x0040692c 0 delphi.fini.0
+0x0040695c 0 delphi.init.0
+1
 EOF
 RUN
 
@@ -908,5 +912,8 @@ struct TForm3 {
 	struct TLabel *Label3;
 	struct TImage *Image1;
 };
+Delphi InitTable (87 units, 69 init/fini handlers)
+69
+1
 EOF
 RUN
