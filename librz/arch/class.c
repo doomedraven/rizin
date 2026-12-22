@@ -829,6 +829,7 @@ RZ_API RzAnalysisClassErr rz_analysis_class_method_set(RzAnalysis *analysis, con
 RZ_API RzAnalysisClassErr rz_analysis_class_method_rename(RzAnalysis *analysis, const char *class_name, const char *old_meth_name, const char *new_meth_name) {
 	RzAnalysisMethod meth;
 	if (rz_analysis_class_method_get(analysis, class_name, old_meth_name, &meth) == RZ_ANALYSIS_CLASS_ERR_SUCCESS) {
+		free(meth.real_name);
 		meth.real_name = rz_str_dup(new_meth_name);
 		rz_analysis_class_method_set(analysis, class_name, &meth);
 		rz_analysis_class_method_fini(&meth);
@@ -878,6 +879,7 @@ static void rz_analysis_class_method_delete_class(RzAnalysis *analysis, const ch
 		return;
 	}
 	char *array = sdb_get(analysis->sdb_classes_attrs, key);
+	free(key);
 	if (!array) {
 		return;
 	}
@@ -1267,7 +1269,11 @@ static void rz_analysis_class_vtable_delete_class(RzAnalysis *analysis, const ch
 	}
 	char *cur;
 	sdb_aforeach(cur, array) {
-		rz_analysis_class_unset_flag(analysis, flagname_vtable(class_name, cur));
+		char *fn = flagname_vtable(class_name, cur);
+		if (fn) {
+			rz_analysis_class_unset_flag(analysis, fn);
+			free(fn);
+		}
 		sdb_aforeach_next(cur);
 	}
 	free(array);
@@ -1285,7 +1291,11 @@ RZ_API RzAnalysisClassErr rz_analysis_class_vtable_delete(RzAnalysis *analysis, 
 	}
 	RzAnalysisClassErr err = rz_analysis_class_delete_attr_raw(analysis, class_name_sanitized, RZ_ANALYSIS_CLASS_ATTR_TYPE_VTABLE, vtable_id_sanitized);
 	if (err == RZ_ANALYSIS_CLASS_ERR_SUCCESS) {
-		rz_analysis_class_unset_flag(analysis, flagname_vtable(class_name_sanitized, vtable_id_sanitized));
+		char *fn = flagname_vtable(class_name_sanitized, vtable_id_sanitized);
+		if (fn) {
+			rz_analysis_class_unset_flag(analysis, fn);
+			free(fn);
+		}
 	}
 	free(class_name_sanitized);
 	free(vtable_id_sanitized);

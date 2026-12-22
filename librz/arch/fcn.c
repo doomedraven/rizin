@@ -3299,7 +3299,7 @@ static void clear_bb_vars(RzAnalysisFunction *fcn, RzAnalysisBlock *bb, ut64 fro
 			rz_pvector_foreach (vars_clone, v) {
 				rz_analysis_var_remove_access_at((RzAnalysisVar *)*v, addr);
 			}
-			rz_pvector_clear(vars_clone);
+			rz_pvector_free(vars_clone);
 		}
 	}
 }
