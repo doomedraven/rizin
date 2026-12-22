@@ -2145,6 +2145,8 @@ typedef struct {
 
 typedef struct vtable_info_t {
 	ut64 saddr; // starting address
+	ut64 offset_to_top; // Itanium offset-to-top (signed, <= 0 for secondary vtables)
+	bool is_relative; // true for Clang/LLVM 32-bit relative C++ ABI vtables
 	RzVector /*<RVTableMethodInfo>*/ methods;
 } RVTableInfo;
 
