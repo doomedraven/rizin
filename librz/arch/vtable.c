@@ -458,7 +458,7 @@ RZ_API RzList /*<RVTableInfo *>*/ *rz_analysis_vtable_search(RVTableContext *con
 			break;
 		}
 
-		if (!vtable_section_can_contain_vtables(section)) {
+		if (!rz_bin_section_is_rodata(section)) {
 			continue;
 		}
 
