@@ -30,6 +30,7 @@ rz_core_sources = [
   'ccom_guid.c',
   'cconfig.c',
   'ccrypto.c',
+  'cdart.c',
   'cdebug.c',
   'cesil.c',
   'cfile.c',

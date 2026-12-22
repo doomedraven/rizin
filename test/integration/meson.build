@@ -27,6 +27,7 @@ if get_option('enable_tests') and cli_enabled
     'core_objc',
     'core_btf',
     'core_swift',
+    'core_dart',
     'cpu_platform_profiles',
     'dwarf',
     'dwarf_info',
