@@ -2171,7 +2171,7 @@ RZ_API void rz_analysis_rtti_msvc_recover_all(RVTableContext *vt_context, RzList
 RZ_API void rz_analysis_rtti_dlang(RZ_NONNULL RzAnalysis *analysis);
 RZ_API void rz_analysis_rtti_pascal(RZ_NONNULL RzAnalysis *analysis);
 RZ_API bool rz_analysis_rtti_iokit(RZ_NONNULL RzAnalysis *analysis);
-RZ_API void rz_analysis_rtti_swift(RzAnalysis *analysis);
+RZ_API void rz_analysis_rtti_swift(RZ_NONNULL RzAnalysis *analysis);
 RZ_API void rz_analysis_rtti_objc(RZ_NONNULL RzAnalysis *analysis);
 RZ_API void rz_analysis_rtti_rust(RZ_NONNULL RzAnalysis *analysis);
 
