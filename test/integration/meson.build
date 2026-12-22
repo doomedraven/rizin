@@ -14,6 +14,7 @@ if get_option('enable_tests') and cli_enabled
     'analysis_graph',
     'analysis_il',
     'analysis_rtti_pascal',
+    'analysis_rtti_iokit',
     'autocmplt',
     'basefind',
     'bin',
