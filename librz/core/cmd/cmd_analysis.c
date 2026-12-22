@@ -6996,6 +6996,10 @@ RZ_IPI RzCmdStatus rz_recover_all_ebpf_btf_handler(RzCore *core, int argc, const
 	return bool2status(rz_core_analysis_recover_btf(core, state));
 }
 
+RZ_IPI RzCmdStatus rz_recover_all_swift_strings_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+	return bool2status(rz_core_analysis_recover_swift_strings(core, state));
+}
+
 RZ_IPI RzCmdStatus rz_analyze_all_objc_references_handler(RzCore *core, int argc, const char **argv) {
 	return bool2status(rz_core_analysis_objc_refs(core, false));
 }

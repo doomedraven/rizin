@@ -26,6 +26,7 @@ if get_option('enable_tests') and cli_enabled
     'core_eh_lsda',
     'core_objc',
     'core_btf',
+    'core_swift',
     'cpu_platform_profiles',
     'dwarf',
     'dwarf_info',

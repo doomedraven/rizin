@@ -64,6 +64,8 @@ EXPECT=<<EOF
 | aalrj                # Recover Rust strings, panic locations, crates, and user main (JSON mode)
 | aalb                 # Recover eBPF .BTF types into RzTypeDB and .BTF.ext func/line/CO-RE info
 | aalbj                # Recover eBPF .BTF types into RzTypeDB and .BTF.ext func/line/CO-RE info (JSON mode)
+| aalS                 # Recover Swift small inline strings and builtin immortal string literals
+| aalSj                # Recover Swift small inline strings and builtin immortal string literals (JSON mode)
 | aalor                # Analyze all Objective-C references from selector usages to their implementations
 | aalos                # Recover all Objective-C selector stub names (__objc_stubs section contents)
 | aalob                # Recover Objective-C block literals and invoke/helper functions
@@ -163,6 +165,8 @@ EXPECT=<<EOF
 | aalrj                # Recover Rust strings, panic locations, crates, and user main (JSON mode)
 | aalb                 # Recover eBPF .BTF types into RzTypeDB and .BTF.ext func/line/CO-RE info
 | aalbj                # Recover eBPF .BTF types into RzTypeDB and .BTF.ext func/line/CO-RE info (JSON mode)
+| aalS                 # Recover Swift small inline strings and builtin immortal string literals
+| aalSj                # Recover Swift small inline strings and builtin immortal string literals (JSON mode)
 | aalor                # Analyze all Objective-C references from selector usages to their implementations
 | aalos                # Recover all Objective-C selector stub names (__objc_stubs section contents)
 | aalob                # Recover Objective-C block literals and invoke/helper functions
