@@ -829,6 +829,9 @@ RZ_API RzList /*<RVTableInfo *>*/ *rz_analysis_vtable_search(RVTableContext *con
 				if (rz_interrupt_is_breaked(analysis->intr)) {
 					break;
 				}
+				if (!iob->is_valid_offset(iob->io, startAddress, 0)) {
+					break;
+				}
 				if (check_backing || startAddress > backed_end) {
 					if (!vtable_is_addr_backed(analysis, startAddress, ws, &backed_end)) {
 						break;
@@ -866,6 +869,9 @@ RZ_API RzList /*<RVTableInfo *>*/ *rz_analysis_vtable_search(RVTableContext *con
 					}
 				}
 			} else if (!chunk_all_mapped) {
+				if (!iob->is_valid_offset(iob->io, startAddress, 0)) {
+					break;
+				}
 				if (check_backing || startAddress > backed_end) {
 					if (!vtable_is_addr_backed(analysis, startAddress, ws, &backed_end)) {
 						break;
@@ -946,6 +952,9 @@ RZ_API RzList /*<RVTableInfo *>*/ *rz_analysis_vtable_search(RVTableContext *con
 			bool check_backing = true;
 			while (startAddress <= endAddress) {
 				if (rz_interrupt_is_breaked(analysis->intr)) {
+					break;
+				}
+				if (!analysis->iob.is_valid_offset(analysis->iob.io, startAddress, 0)) {
 					break;
 				}
 				if (check_backing || startAddress > backed_end) {
