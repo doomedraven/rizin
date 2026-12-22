@@ -40,6 +40,7 @@ TYPE_BITS = {
     "unsigned_long": 64,
 }
 TEST_1_INPUT = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+HASHDB_SKIP_SENTINEL = 0xFFFFFFFE
 DLL_DEPENDENT_LEGACY = frozenset(
     {
         "ror13AddHash32AddDll",
@@ -232,6 +233,8 @@ def _inspect_algo_module(py_path, run_selftest):
     )
     if expected is not None:
         mask = (1 << bits) - 1
+        if (int(expected) & mask) == HASHDB_SKIP_SENTINEL:
+            return None
         got = fn(TEST_1_INPUT) & mask
         if got != (int(expected) & mask):
             raise ValueError(
@@ -276,6 +279,12 @@ def discover_algorithms(algo_dirs, run_selftest=True, strict=False):
                 continue
             try:
                 base_meta = _inspect_algo_module(py_path, run_selftest)
+                if base_meta is None:
+                    print(
+                        f"note: skipping {py_path.name} (requires custom TEST_API_DATA_1 format)",
+                        file=sys.stderr,
+                    )
+                    continue
                 for entry in _expand_seeded_algo(py_path.stem, base_meta):
                     found[entry["name"]] = entry
             except Exception as exc:  # pylint: disable=broad-exception-caught
@@ -294,7 +303,7 @@ def _hash_pairs(fn, pair_items, meta, mask):
         sb = sym_name.encode("utf-8", errors="ignore")
         lb = lib_name.encode("utf-8", errors="ignore")
         val = fn(sb, dll=lb, seed=seed) if takes_seed else fn(sb, lb)
-        if val is not None:
+        if val is not None and (int(val) & mask) != HASHDB_SKIP_SENTINEL:
             dll_out.append((u64_to_i64(int(val) & mask), algo_id, lib_id, sym_id))
     return dll_out
 
@@ -307,7 +316,7 @@ def _hash_symbols(fn, sym_items, meta, mask):
     for sym_id, sym_name in sym_items:
         sb = sym_name.encode("utf-8", errors="ignore")
         val = fn(sb, seed=seed) if takes_seed else fn(sb)
-        if val is not None:
+        if val is not None and (int(val) & mask) != HASHDB_SKIP_SENTINEL:
             sym_out.append((u64_to_i64(int(val) & mask), algo_id, sym_id))
     return sym_out
 
