@@ -508,6 +508,7 @@ arch_common_sources = [
   'platform_target_index.c',
   'reflines.c',
   'rtti.c',
+  'rtti_delphi.c',
   'rtti_dlang.c',
   'rtti_iokit.c',
   'rtti_itanium.c',
