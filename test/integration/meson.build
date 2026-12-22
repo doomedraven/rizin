@@ -18,6 +18,7 @@ if get_option('enable_tests') and cli_enabled
     'bin',
     'bin_dotnet',
     'bin_pe_memdump',
+    'bin_pe_payloads',
     'bin_symbols',
     'bin_vfiles',
     'cpu_platform_profiles',

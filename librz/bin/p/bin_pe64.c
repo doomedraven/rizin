@@ -410,6 +410,11 @@ static RzStructuredData *pe64_structure(RzBinFile *bf) {
 
 	pe_structure_add_memdump(pe64, bin);
 
+	RzStructuredData *payloads = pe_payloads_to_structure(bin->payloads);
+	if (payloads) {
+		rz_structured_data_map_add(pe64, "EMBEDDED_PAYLOADS", payloads);
+	}
+
 	return info;
 }
 
