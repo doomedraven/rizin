@@ -45,6 +45,7 @@ if get_option('enable_tests')
     'bin_xtr',
     'bin_script_bundles',
     'bin_nuitka',
+    'bin_pyinstaller',
     'bitvector',
     'bits',
     'marks',
