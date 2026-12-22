@@ -52,6 +52,7 @@ rz_core_sources = [
   'csign.c',
   'cstack_strings.c',
   'cstruct_infer.c',
+  'csnapshot.c',
   'csyscall.c',
   'ctypes.c',
   'cundo.c',
