@@ -401,6 +401,13 @@ static void add_load_config_symbols(const struct PE_(obj_t) * bin, int file_bits
 	add_load_config_table_symbols(bin, file_bits, ret, seen_vaddr, lc->guard_longjmp_targets, "guardlj");
 	rz_set_u_free(seen_vaddr);
 }
+#undef PE_GO_PCLNTAB_HDR_PREFIX_SIZE
+#undef PE_GO_PCLNTAB_1_18_WORDS
+#undef PE_GO_PCLNTAB_MIN_MAGIC_SIZE
+#undef PE_GO_PCLNTAB_SCAN_STEP
+#undef PE_GO_PCLNTAB_CHUNK_CAP
+#undef PE_GO_PCLNTAB_MAX_NFUNC
+#undef PE_GO_PCLNTAB_FTAB_ENTRY_SIZE
 
 static RzPVector /*<RzBinSymbol *>*/ *pe_symbols(RzBinFile *bf) {
 	RzPVector *ret = NULL;
