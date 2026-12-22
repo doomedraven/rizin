@@ -747,6 +747,15 @@ RZ_API RzBinLanguage rz_bin_language_detect(RzBinFile *binfile) {
 					has_hydrated = true;
 				}
 			}
+			if (strstr(section->name, "swift5_types") ||
+				strstr(section->name, "swift5_fieldmd") ||
+				strstr(section->name, "swift5_proto") ||
+				strstr(section->name, ".sw5tymd") ||
+				strstr(section->name, ".sw5flmd") ||
+				strstr(section->name, ".sw5cfty")) {
+				info->lang = "swift";
+				return language_apply_blocks_mask(RZ_BIN_LANGUAGE_SWIFT, is_blocks);
+			}
 		}
 		if (has_managed && has_hydrated) {
 			info->lang = "csharp";

@@ -80,6 +80,8 @@ EXPECT=<<EOF
 | aalobj               # Recover Objective-C block literals and invoke/helper functions (JSON mode)
 | aalz                 # Recover Zig main entry, noreturn panics, slice strings, and error names
 | aalzj                # Recover Zig main entry, noreturn panics, slice strings, and error names (JSON mode)
+| aals                 # Recover Swift 5+ reflection metadata (types, fields, vtables, protocols, conformances)
+| aalsj                # Recover Swift 5+ reflection metadata (types, fields, vtables, protocols, conformances) (JSON mode)
 | aan                  # Renames all functions based on their strings or calls
 | aanr                 # Renames all functions which does not return
 | aap                  # Analyze all preludes
@@ -191,6 +193,8 @@ EXPECT=<<EOF
 | aalobj               # Recover Objective-C block literals and invoke/helper functions (JSON mode)
 | aalz                 # Recover Zig main entry, noreturn panics, slice strings, and error names
 | aalzj                # Recover Zig main entry, noreturn panics, slice strings, and error names (JSON mode)
+| aals                 # Recover Swift 5+ reflection metadata (types, fields, vtables, protocols, conformances)
+| aalsj                # Recover Swift 5+ reflection metadata (types, fields, vtables, protocols, conformances) (JSON mode)
 | aan                  # Renames all functions based on their strings or calls
 | aanr                 # Renames all functions which does not return
 | aap                  # Analyze all preludes
