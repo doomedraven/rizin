@@ -728,3 +728,43 @@ b82a000000ebf9
 EOF
 EXPECT_ERR=
 RUN
+
+NAME=rz-asm v850 prepare ff=0b01 standalone 6-byte and non-zero trailing
+TOOL=rz-asm
+ARGS=-a v850 -c e2v3 -d
+FILE=80072b00ff7f0000
+EXPECT=<<EOF
+prepare {lp}, 0, 32767
+nop 
+EOF
+RUN
+
+NAME=rz-asm v850 prepare ff=0b10 standalone 6-byte high-bit imm16 no signed shift UB
+TOOL=rz-asm
+ARGS=-a v850 -c e2v3 -d
+FILE=800733000180
+EXPECT=<<EOF
+prepare {lp}, 0, -2147418112
+EOF
+RUN
+
+NAME=rz-asm v850 prepare ff=0b11 standalone 8-byte imm32 advances byte_size by 4
+TOOL=rz-asm
+ARGS=-a v850 -c e2v3 -d
+FILE=80073b00785634120000
+EXPECT=<<EOF
+prepare {lp}, 0, 305419896
+nop 
+EOF
+RUN
+
+NAME=rz-asm v850 truncated prepare ff=0b10 returns invalid without leak
+TOOL=rz-asm
+ARGS=-a v850 -c e2v3 -d
+FILE=80073300
+EXPECT=<<EOF
+invalid
+sldb 0[ep] r6
+
+EOF
+RUN
