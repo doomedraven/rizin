@@ -36,6 +36,7 @@ if get_option('enable_tests')
     'bin_lines',
     'bin_cf_dict',
     'bin_dwarf',
+    'bin_dotnet_apphost',
     'bin_mach0',
     'bin_plugins',
     'bin_rust',
