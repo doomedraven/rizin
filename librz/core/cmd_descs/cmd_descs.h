@@ -392,6 +392,8 @@ RZ_IPI RzCmdStatus rz_recover_all_rust_metadata_handler(RzCore *core, int argc, 
 RZ_IPI RzCmdStatus rz_analyze_all_objc_references_handler(RzCore *core, int argc, const char **argv);
 // "aalos"
 RZ_IPI RzCmdStatus rz_analyze_all_objc_stubs_handler(RzCore *core, int argc, const char **argv);
+// "aalob"
+RZ_IPI RzCmdStatus rz_analyze_all_objc_blocks_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
 // "aan"
 RZ_IPI RzCmdStatus rz_autoname_all_functions_handler(RzCore *core, int argc, const char **argv);
 // "aanr"
