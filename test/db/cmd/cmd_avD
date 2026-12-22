@@ -17,7 +17,7 @@ EXPECT=<<EOF
 |           0x00400896      mov   edi, 0x10                            ; 16
 |           0x0040089b      call  sym.imp.operator_new_unsigned_long
 |           0x004008a0      mov   rbx, rax
-|           0x004008a3      mov   esi, 0x05                            ; int64_t arg2
+|           0x004008a3      mov   esi, 0x05                            ; int32_t arg2
 |           0x004008a8      mov   rdi, rbx                             ; int64_t arg1
 |           0x004008ab      call  method.C.C_int                       ;  method.C.C_int(int64_t arg1, int32_t arg2)
 |           0x004008b0      mov   qword [var_20h], rbx

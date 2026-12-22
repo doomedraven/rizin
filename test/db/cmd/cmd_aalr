@@ -40,9 +40,9 @@ fl~explicit_panic
 fl~rust_utf8
 EOF
 EXPECT=<<EOF
-strings: 177 (data: 122, code: 55)
+strings: 192 (data: 122, code: 70)
 panic_locations: 190 (source_files: 59, user_files: 1, crates: 4)
-noreturn_panics: 15
+noreturn_panics: 19
 user_files:
   src/rust_stripped.rs
 crates:

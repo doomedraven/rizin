@@ -761,13 +761,25 @@ RZ_API RzList /*<RVTableInfo *>*/ *rz_analysis_vtable_search(RVTableContext *con
 			continue;
 		}
 
-		if (section->vsize < ws || section->vsize - ws > ST32_MAX ||
-			UT64_ADD_OVFCHK(section->vaddr, section->vsize - ws)) {
+		ut64 scan_size = section->vsize;
+		if (!vtable_section_is_named(section) && iob->io && iob->io->desc && iob->desc_size) {
+			ut64 fsz = iob->desc_size(iob->io->desc);
+			if (fsz != UT64_MAX) {
+				if (!section->size || section->paddr >= fsz) {
+					continue;
+				}
+				ut64 backed = RZ_MIN(section->size, fsz - section->paddr);
+				scan_size = RZ_MIN(scan_size, backed);
+			}
+		}
+
+		if (scan_size < ws || scan_size - ws > ST32_MAX ||
+			UT64_ADD_OVFCHK(section->vaddr, scan_size - ws)) {
 			continue;
 		}
 
 		const ut64 sec_base = section->vaddr;
-		const ut64 max_off = section->vsize - ws;
+		const ut64 max_off = scan_size - ws;
 		ut64 off = 0;
 		ut64 chunk_base = 0;
 		size_t chunk_len = 0;
@@ -871,10 +883,24 @@ RZ_API RzList /*<RVTableInfo *>*/ *rz_analysis_vtable_search(RVTableContext *con
 			if (rz_interrupt_is_breaked(analysis->intr)) {
 				break;
 			}
-			if (!vtable_section_can_contain_vtables(context, section, allow_fallback) || section->vsize < 12) {
+			if (!vtable_section_can_contain_vtables(context, section, allow_fallback)) {
 				continue;
 			}
-			ut64 last_off = section->vsize - sizeof(ut32);
+			ut64 scan_size = section->vsize;
+			if (!vtable_section_is_named(section) && iob->io && iob->io->desc && iob->desc_size) {
+				ut64 fsz = iob->desc_size(iob->io->desc);
+				if (fsz != UT64_MAX) {
+					if (!section->size || section->paddr >= fsz) {
+						continue;
+					}
+					ut64 backed = RZ_MIN(section->size, fsz - section->paddr);
+					scan_size = RZ_MIN(scan_size, backed);
+				}
+			}
+			if (scan_size < 12) {
+				continue;
+			}
+			ut64 last_off = scan_size - sizeof(ut32);
 			if (UT64_ADD_OVFCHK(section->vaddr, 8) || UT64_ADD_OVFCHK(section->vaddr, last_off)) {
 				continue;
 			}

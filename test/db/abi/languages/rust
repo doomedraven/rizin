@@ -102,7 +102,7 @@ i~^lang
 i~^stripped
 EOF
 EXPECT=<<EOF
-lang     c
+lang     rust
 stripped true
 EOF
 RUN
@@ -115,7 +115,7 @@ i~^lang
 i~^stripped
 EOF
 EXPECT=<<EOF
-lang     c
+lang     rust
 stripped true
 EOF
 RUN
