@@ -17,6 +17,7 @@ if get_option('enable_tests') and cli_enabled
     'analysis_rtti_pascal',
     'analysis_rtti_iokit',
     'analysis_rtti_mi',
+    'analysis_rtti_nortti',
     'autocmplt',
     'basefind',
     'bin',
