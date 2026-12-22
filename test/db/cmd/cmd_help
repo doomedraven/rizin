@@ -50,6 +50,10 @@ EXPECT=<<EOF
 | aahrq [<size> [<algo> [<dll> [<xor_key>]]]] # Scan address range immediates for API hashes (quiet mode)
 | aahrt [<size> [<algo> [<dll> [<xor_key>]]]] # Scan address range immediates for API hashes (table mode)
 | aah* [<algo> [<dll> [<xor_key>]]] # Output Rizin comment commands for API hashes in current function or block
+| aag                  # Scan and annotate well-known Windows COM CLSID/IID GUIDs
+| aagj                 # Scan and annotate well-known Windows COM CLSID/IID GUIDs (JSON mode)
+| aagq                 # Scan and annotate well-known Windows COM CLSID/IID GUIDs (quiet mode)
+| aagt                 # Scan and annotate well-known Windows COM CLSID/IID GUIDs (table mode)
 | aai                  # Print preformed analysis details
 | aaij                 # Print preformed analysis details (JSON mode)
 | aaj                  # Analyze all unresolved jumps
@@ -139,6 +143,10 @@ EXPECT=<<EOF
 | aahrq [<size> [<algo> [<dll> [<xor_key>]]]] # Scan address range immediates for API hashes (quiet mode)
 | aahrt [<size> [<algo> [<dll> [<xor_key>]]]] # Scan address range immediates for API hashes (table mode)
 | aah* [<algo> [<dll> [<xor_key>]]] # Output Rizin comment commands for API hashes in current function or block
+| aag                  # Scan and annotate well-known Windows COM CLSID/IID GUIDs
+| aagj                 # Scan and annotate well-known Windows COM CLSID/IID GUIDs (JSON mode)
+| aagq                 # Scan and annotate well-known Windows COM CLSID/IID GUIDs (quiet mode)
+| aagt                 # Scan and annotate well-known Windows COM CLSID/IID GUIDs (table mode)
 | aai                  # Print preformed analysis details
 | aaij                 # Print preformed analysis details (JSON mode)
 | aaj                  # Analyze all unresolved jumps
@@ -174,6 +182,7 @@ Usage: aa[?]   # Analysis commands
 │ aae[f]            # Analysis commands using ESIL
 │ aaf[ert]          # Analysis function commands
 │ aah[?]            # API hash resolution commands
+│ aag[jqt]          # Scan and annotate well-known Windows COM CLSID/IID GUIDs
 │ aai[j]            # Print preformed analysis details
 │ aaj               # Analyze all unresolved jumps
 │ aal<gr?>          # Language specific analysis commands

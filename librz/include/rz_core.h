@@ -1674,6 +1674,20 @@ RZ_API bool rz_core_snapshots_save_dir(RZ_NONNULL RzCore *core, RZ_NONNULL const
 RZ_API bool rz_core_snapshots_load_dir(RZ_NONNULL RzCore *core, RZ_NONNULL const char *dir);
 RZ_API void rz_core_snapshots_free(RZ_NULLABLE RzCoreSnapshots *snaps);
 
+/**
+ * \brief A resolved Windows COM CLSID/IID/FOLDERID GUID discovered in binary memory.
+ */
+typedef struct rz_core_com_guid_hit_t {
+	ut64 vaddr; ///< Virtual address where the 16-byte GUID resides
+	char *guid; ///< Canonical lowercase UUID string
+	char *name; ///< Resolved COM symbol name (e.g. CLSID_ShellLink)
+	char *section; ///< Section or IO map name containing the GUID
+} RzCoreComGuidHit;
+
+RZ_API void rz_core_com_guid_hit_free(RZ_NULLABLE RzCoreComGuidHit *hit);
+RZ_API RZ_OWN char *rz_core_com_guid_lookup(RZ_NONNULL RzCore *core, RZ_NONNULL const char *guid);
+RZ_API RZ_OWN RzPVector /*<RzCoreComGuidHit *>*/ *rz_core_com_guid_scan(RZ_NONNULL RzCore *core, bool annotate);
+
 #endif
 
 #ifdef __cplusplus
