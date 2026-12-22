@@ -26,7 +26,7 @@ static RzPVector /*<RzBinVirtualFile *>*/ *pe_virtual_files(RzBinFile *bf) {
 		return NULL;
 	}
 	pe_apply_base_relocs(bf);
-	struct PE_(rz_bin_pe_obj_t) *bin = (bf && bf->o) ? bf->o->bin_obj : NULL;
+	struct PE_(obj_t) *bin = (bf && bf->o) ? bf->o->bin_obj : NULL;
 	if (bin && bin->buf_patched) {
 		RzBinVirtualFile *vf = RZ_NEW0(RzBinVirtualFile);
 		if (!vf) {

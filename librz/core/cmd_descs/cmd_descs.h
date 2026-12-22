@@ -380,6 +380,10 @@ RZ_IPI RzCmdStatus rz_analyze_api_hash_list_handler(RzCore *core, int argc, cons
 RZ_IPI RzCmdStatus rz_analyze_api_hash_range_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
 // "aah*"
 RZ_IPI RzCmdStatus rz_analyze_api_hash_commands_handler(RzCore *core, int argc, const char **argv);
+// "aag"
+RZ_IPI RzCmdStatus rz_analyze_com_guids_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
+// "aagc"
+RZ_IPI RzCmdStatus rz_analyze_com_interfaces_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
 // "aai"
 RZ_IPI RzCmdStatus rz_print_analysis_details_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
 // "aaj"
@@ -388,12 +392,26 @@ RZ_IPI RzCmdStatus rz_analyze_all_unresolved_jumps_handler(RzCore *core, int arg
 RZ_IPI RzCmdStatus rz_recover_all_golang_functions_strings_handler(RzCore *core, int argc, const char **argv);
 // "aalr"
 RZ_IPI RzCmdStatus rz_recover_all_rust_metadata_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
+// "aalb"
+RZ_IPI RzCmdStatus rz_recover_all_ebpf_btf_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
+// "aalS"
+RZ_IPI RzCmdStatus rz_recover_all_swift_strings_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
+// "aald"
+RZ_IPI RzCmdStatus rz_recover_all_dart_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
+// "aalN"
+RZ_IPI RzCmdStatus rz_recover_all_nim_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
+// "aaln"
+RZ_IPI RzCmdStatus rz_recover_all_nativeaot_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
 // "aalor"
 RZ_IPI RzCmdStatus rz_analyze_all_objc_references_handler(RzCore *core, int argc, const char **argv);
 // "aalos"
 RZ_IPI RzCmdStatus rz_analyze_all_objc_stubs_handler(RzCore *core, int argc, const char **argv);
 // "aalob"
 RZ_IPI RzCmdStatus rz_analyze_all_objc_blocks_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
+// "aalz"
+RZ_IPI RzCmdStatus rz_recover_all_zig_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
+// "aals"
+RZ_IPI RzCmdStatus rz_recover_all_swift_metadata_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
 // "aan"
 RZ_IPI RzCmdStatus rz_autoname_all_functions_handler(RzCore *core, int argc, const char **argv);
 // "aanr"
@@ -907,6 +925,8 @@ RZ_IPI RzCmdStatus rz_analysis_class_graph_gml_handler(RzCore *core, int argc, c
 RZ_IPI RzCmdStatus rz_analysis_class_graph_visual_handler(RzCore *core, int argc, const char **argv);
 // "acg*"
 RZ_IPI RzCmdStatus rz_analysis_class_graph_cmd_handler(RzCore *core, int argc, const char **argv);
+// "act"
+RZ_IPI RzCmdStatus rz_analysis_class_types_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
 // "acm"
 RZ_IPI RzCmdStatus rz_analysis_class_method_add_handler(RzCore *core, int argc, const char **argv);
 // "acm-"

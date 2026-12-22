@@ -1624,6 +1624,7 @@ static bool test_vtable_api_and_edge_cases(void) {
 	mu_assert_eq(rz_analysis_vtable_info_get_size(&ctx, &info), 0, "empty vtable size");
 	RVTableMethodInfo m = { .addr = 0x1000, .vtable_offset = 0 };
 	rz_vector_push(&info.methods, &m);
+	m.vtable_offset = 8;
 	rz_vector_push(&info.methods, &m);
 	mu_assert_eq(rz_analysis_vtable_info_get_size(&ctx, &info), 16, "2-method vtable size");
 	rz_vector_fini(&info.methods);

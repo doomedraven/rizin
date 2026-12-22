@@ -291,6 +291,7 @@ static const RzCmdDescArg analyze_api_hash_annotate_args[4];
 static const RzCmdDescArg analyze_api_hash_function_args[4];
 static const RzCmdDescArg analyze_api_hash_range_args[5];
 static const RzCmdDescArg analyze_api_hash_commands_args[4];
+static const RzCmdDescArg analyze_com_interfaces_args[2];
 static const RzCmdDescArg analyze_xrefs_section_bytes_args[2];
 static const RzCmdDescArg analyze_function_linked_offsets_args[2];
 static const RzCmdDescArg print_commands_after_traps_args[2];
@@ -437,6 +438,7 @@ static const RzCmdDescArg analysis_class_graph_dot_args[2];
 static const RzCmdDescArg analysis_class_graph_gml_args[2];
 static const RzCmdDescArg analysis_class_graph_visual_args[2];
 static const RzCmdDescArg analysis_class_graph_cmd_args[2];
+static const RzCmdDescArg analysis_class_types_args[2];
 static const RzCmdDescArg analysis_class_method_add_args[5];
 static const RzCmdDescArg analysis_class_method_del_args[3];
 static const RzCmdDescArg analysis_class_method_rename_args[4];
@@ -4496,6 +4498,32 @@ static const RzCmdDescHelp analyze_api_hash_commands_help = {
 	.args = analyze_api_hash_commands_args,
 };
 
+static const RzCmdDescHelp aag_help = {
+	.summary = "Scan Windows COM GUIDs and recover COM interface vtables",
+};
+static const RzCmdDescArg analyze_com_guids_args[] = {
+	{ 0 },
+};
+static const RzCmdDescHelp analyze_com_guids_help = {
+	.summary = "Scan and annotate well-known Windows COM CLSID/IID GUIDs",
+	.args = analyze_com_guids_args,
+};
+
+static const RzCmdDescArg analyze_com_interfaces_args[] = {
+	{
+		.name = "iface_name",
+		.type = RZ_CMD_ARG_TYPE_STRING,
+		.flags = RZ_CMD_ARG_FLAG_LAST,
+		.optional = true,
+
+	},
+	{ 0 },
+};
+static const RzCmdDescHelp analyze_com_interfaces_help = {
+	.summary = "Recover Windows COM interface vtable structs, class hierarchy, and call-site annotations",
+	.args = analyze_com_interfaces_args,
+};
+
 static const RzCmdDescArg print_analysis_details_args[] = {
 	{ 0 },
 };
@@ -4531,6 +4559,46 @@ static const RzCmdDescHelp recover_all_rust_metadata_help = {
 	.args = recover_all_rust_metadata_args,
 };
 
+static const RzCmdDescArg recover_all_ebpf_btf_args[] = {
+	{ 0 },
+};
+static const RzCmdDescHelp recover_all_ebpf_btf_help = {
+	.summary = "Recover eBPF .BTF types into RzTypeDB and .BTF.ext func/line/CO-RE info",
+	.args = recover_all_ebpf_btf_args,
+};
+
+static const RzCmdDescArg recover_all_swift_strings_args[] = {
+	{ 0 },
+};
+static const RzCmdDescHelp recover_all_swift_strings_help = {
+	.summary = "Recover Swift small inline strings and builtin immortal string literals",
+	.args = recover_all_swift_strings_args,
+};
+
+static const RzCmdDescArg recover_all_dart_args[] = {
+	{ 0 },
+};
+static const RzCmdDescHelp recover_all_dart_help = {
+	.summary = "Recover Dart/Flutter AOT snapshot metadata and library URIs",
+	.args = recover_all_dart_args,
+};
+
+static const RzCmdDescArg recover_all_nim_args[] = {
+	{ 0 },
+};
+static const RzCmdDescHelp recover_all_nim_help = {
+	.summary = "Recover Nim strings, RTTI descriptors, and NimMain entry points",
+	.args = recover_all_nim_args,
+};
+
+static const RzCmdDescArg recover_all_nativeaot_args[] = {
+	{ 0 },
+};
+static const RzCmdDescHelp recover_all_nativeaot_help = {
+	.summary = "Recover .NET NativeAOT ReadyToRun metadata, eager cctors, and hydrated frozen strings",
+	.args = recover_all_nativeaot_args,
+};
+
 static const RzCmdDescArg analyze_all_objc_references_args[] = {
 	{ 0 },
 };
@@ -4553,6 +4621,22 @@ static const RzCmdDescArg analyze_all_objc_blocks_args[] = {
 static const RzCmdDescHelp analyze_all_objc_blocks_help = {
 	.summary = "Recover Objective-C block literals and invoke/helper functions",
 	.args = analyze_all_objc_blocks_args,
+};
+
+static const RzCmdDescArg recover_all_zig_args[] = {
+	{ 0 },
+};
+static const RzCmdDescHelp recover_all_zig_help = {
+	.summary = "Recover Zig main entry, noreturn panics, slice strings, and error names",
+	.args = recover_all_zig_args,
+};
+
+static const RzCmdDescArg recover_all_swift_metadata_args[] = {
+	{ 0 },
+};
+static const RzCmdDescHelp recover_all_swift_metadata_help = {
+	.summary = "Recover Swift 5+ reflection metadata (types, fields, vtables, protocols, conformances)",
+	.args = recover_all_swift_metadata_args,
 };
 
 static const RzCmdDescHelp aan_help = {
@@ -8182,6 +8266,21 @@ static const RzCmdDescArg analysis_class_graph_cmd_args[] = {
 static const RzCmdDescHelp analysis_class_graph_cmd_help = {
 	.summary = "Print inheritance graph as Rizin graph commands",
 	.args = analysis_class_graph_cmd_args,
+};
+
+static const RzCmdDescArg analysis_class_types_args[] = {
+	{
+		.name = "class_name",
+		.type = RZ_CMD_ARG_TYPE_STRING,
+		.flags = RZ_CMD_ARG_FLAG_LAST,
+		.optional = true,
+
+	},
+	{ 0 },
+};
+static const RzCmdDescHelp analysis_class_types_help = {
+	.summary = "Synthesize class/vtable structs into RzTypeDB and type method this/self arguments",
+	.args = analysis_class_types_args,
 };
 
 static const RzCmdDescHelp acm_help = {
@@ -24026,6 +24125,11 @@ RZ_IPI void rzshell_cmddescs_init(RzCore *core) {
 	RzCmdDesc *analyze_api_hash_commands_cd = rz_cmd_desc_argv_new(core->rcmd, aah_cd, "aah*", rz_analyze_api_hash_commands_handler, &analyze_api_hash_commands_help);
 	rz_warn_if_fail(analyze_api_hash_commands_cd);
 
+	RzCmdDesc *aag_cd = rz_cmd_desc_group_state_new(core->rcmd, aa_cd, "aag", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON | RZ_OUTPUT_MODE_QUIET | RZ_OUTPUT_MODE_TABLE, rz_analyze_com_guids_handler, &analyze_com_guids_help, &aag_help);
+	rz_warn_if_fail(aag_cd);
+	RzCmdDesc *analyze_com_interfaces_cd = rz_cmd_desc_argv_state_new(core->rcmd, aag_cd, "aagc", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON, rz_analyze_com_interfaces_handler, &analyze_com_interfaces_help);
+	rz_warn_if_fail(analyze_com_interfaces_cd);
+
 	RzCmdDesc *print_analysis_details_cd = rz_cmd_desc_argv_state_new(core->rcmd, aa_cd, "aai", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON, rz_print_analysis_details_handler, &print_analysis_details_help);
 	rz_warn_if_fail(print_analysis_details_cd);
 
@@ -24040,6 +24144,21 @@ RZ_IPI void rzshell_cmddescs_init(RzCore *core) {
 	RzCmdDesc *recover_all_rust_metadata_cd = rz_cmd_desc_argv_state_new(core->rcmd, aal_cd, "aalr", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON, rz_recover_all_rust_metadata_handler, &recover_all_rust_metadata_help);
 	rz_warn_if_fail(recover_all_rust_metadata_cd);
 
+	RzCmdDesc *recover_all_ebpf_btf_cd = rz_cmd_desc_argv_state_new(core->rcmd, aal_cd, "aalb", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON, rz_recover_all_ebpf_btf_handler, &recover_all_ebpf_btf_help);
+	rz_warn_if_fail(recover_all_ebpf_btf_cd);
+
+	RzCmdDesc *recover_all_swift_strings_cd = rz_cmd_desc_argv_state_new(core->rcmd, aal_cd, "aalS", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON, rz_recover_all_swift_strings_handler, &recover_all_swift_strings_help);
+	rz_warn_if_fail(recover_all_swift_strings_cd);
+
+	RzCmdDesc *recover_all_dart_cd = rz_cmd_desc_argv_state_new(core->rcmd, aal_cd, "aald", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON, rz_recover_all_dart_handler, &recover_all_dart_help);
+	rz_warn_if_fail(recover_all_dart_cd);
+
+	RzCmdDesc *recover_all_nim_cd = rz_cmd_desc_argv_state_new(core->rcmd, aal_cd, "aalN", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON, rz_recover_all_nim_handler, &recover_all_nim_help);
+	rz_warn_if_fail(recover_all_nim_cd);
+
+	RzCmdDesc *recover_all_nativeaot_cd = rz_cmd_desc_argv_state_new(core->rcmd, aal_cd, "aaln", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON, rz_recover_all_nativeaot_handler, &recover_all_nativeaot_help);
+	rz_warn_if_fail(recover_all_nativeaot_cd);
+
 	RzCmdDesc *analyze_all_objc_references_cd = rz_cmd_desc_argv_new(core->rcmd, aal_cd, "aalor", rz_analyze_all_objc_references_handler, &analyze_all_objc_references_help);
 	rz_warn_if_fail(analyze_all_objc_references_cd);
 
@@ -24048,6 +24167,12 @@ RZ_IPI void rzshell_cmddescs_init(RzCore *core) {
 
 	RzCmdDesc *analyze_all_objc_blocks_cd = rz_cmd_desc_argv_state_new(core->rcmd, aal_cd, "aalob", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON, rz_analyze_all_objc_blocks_handler, &analyze_all_objc_blocks_help);
 	rz_warn_if_fail(analyze_all_objc_blocks_cd);
+
+	RzCmdDesc *recover_all_zig_cd = rz_cmd_desc_argv_state_new(core->rcmd, aal_cd, "aalz", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON, rz_recover_all_zig_handler, &recover_all_zig_help);
+	rz_warn_if_fail(recover_all_zig_cd);
+
+	RzCmdDesc *recover_all_swift_metadata_cd = rz_cmd_desc_argv_state_new(core->rcmd, aal_cd, "aals", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON, rz_recover_all_swift_metadata_handler, &recover_all_swift_metadata_help);
+	rz_warn_if_fail(recover_all_swift_metadata_cd);
 
 	RzCmdDesc *aan_cd = rz_cmd_desc_group_new(core->rcmd, aa_cd, "aan", rz_autoname_all_functions_handler, &autoname_all_functions_help, &aan_help);
 	rz_warn_if_fail(aan_cd);
@@ -24799,6 +24924,9 @@ RZ_IPI void rzshell_cmddescs_init(RzCore *core) {
 
 	RzCmdDesc *analysis_class_graph_cmd_cd = rz_cmd_desc_argv_new(core->rcmd, acg_cd, "acg*", rz_analysis_class_graph_cmd_handler, &analysis_class_graph_cmd_help);
 	rz_warn_if_fail(analysis_class_graph_cmd_cd);
+
+	RzCmdDesc *analysis_class_types_cd = rz_cmd_desc_argv_state_new(core->rcmd, ac_cd, "act", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON, rz_analysis_class_types_handler, &analysis_class_types_help);
+	rz_warn_if_fail(analysis_class_types_cd);
 
 	RzCmdDesc *acm_cd = rz_cmd_desc_group_new(core->rcmd, ac_cd, "acm", rz_analysis_class_method_add_handler, &analysis_class_method_add_help, &acm_help);
 	rz_warn_if_fail(acm_cd);

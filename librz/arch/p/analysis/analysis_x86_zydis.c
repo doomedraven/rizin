@@ -2068,13 +2068,13 @@ static RzAnalysisValue *create_src_dst(RzReg *reg, X86ZYDISContext *zydx, int x,
 	default:
 		break;
 	}
-	return val;
 	if (INSOP(x).actions & ZYDIS_OPERAND_ACTION_MASK_READ) {
 		val->access |= RZ_ANALYSIS_ACC_R;
 	}
 	if (INSOP(x).actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) {
 		val->access |= RZ_ANALYSIS_ACC_W;
 	}
+	return val;
 }
 
 static void op_fillval(RzAnalysis *a, RzAnalysisOp *op, int mode, X86ZYDISContext *zydx) {

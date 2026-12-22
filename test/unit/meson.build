@@ -19,14 +19,14 @@ if get_option('enable_tests')
     'agraph': [rz_arch_dep, rz_cons_dep, rz_core_dep],
     'analysis_block': [rz_arch_dep],
     'analysis_cc': [rz_arch_dep],
-    'analysis_class_graph': [rz_arch_dep, rz_core_dep],
+    'analysis_class_graph': all_unit_deps,
     'analysis_coverage': [rz_arch_dep, rz_core_dep, rz_io_dep],
-    'analysis_function': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_io_dep, rz_type_dep],
+    'analysis_function': all_unit_deps,
     'analysis_h8300': [rz_arch_dep, rz_debug_dep, rz_io_dep, rz_reg_dep],
     'analysis_hints': [rz_arch_dep],
     'analysis_meta': [rz_arch_dep],
     'analysis_prelude': [rz_arch_dep, rz_search_dep],
-    'analysis_var': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_type_dep],
+    'analysis_var': all_unit_deps,
     'analysis_xrefs': [rz_arch_dep],
     'annotated_code': [rz_cons_dep, rz_core_dep],
     'base16': [],
@@ -61,15 +61,15 @@ if get_option('enable_tests')
     'cons_rgb': [rz_cons_dep],
     'contrbtree': [],
     'core_addr': [rz_arch_dep, rz_core_dep, rz_flag_dep],
-    'core_analysis_stats': [rz_arch_dep, rz_core_dep, rz_flag_dep],
-    'core_bin': [rz_arch_dep, rz_bin_dep, rz_config_dep, rz_core_dep, rz_flag_dep, rz_io_dep],
-    'core_cmd': [rz_arch_dep, rz_config_dep, rz_cons_dep, rz_core_dep, rz_reg_dep, rz_type_dep],
+    'core_analysis_stats': all_unit_deps,
+    'core_bin': all_unit_deps,
+    'core_cmd': all_unit_deps,
     'core_plugin': [rz_core_dep],
     'core_seek': [rz_core_dep, rz_flag_dep],
     'core_task': [rz_config_dep, rz_cons_dep, rz_core_dep],
-    'crypto': [rz_crypto_dep],
+    'crypto': all_unit_deps,
     'debruijn': [],
-    'debug': [rz_cons_dep, rz_debug_dep, rz_io_dep, rz_reg_dep, dependency('rzgdb')],
+    'debug': all_unit_deps + [dependency('rzgdb')],
     'debug_session': [rz_debug_dep, rz_reg_dep],
     'diff': [rz_diff_dep, mth],
     'ebcdic': [],
@@ -115,7 +115,7 @@ if get_option('enable_tests')
     'mem': [],
     'ovf': [],
     'parse': [rz_arch_dep, rz_flag_dep],
-    'pdb': [rz_bin_dep],
+    'pdb': all_unit_deps,
     'pf': [rz_type_dep],
     'pj': [],
     'rbtree': [],
@@ -124,7 +124,7 @@ if get_option('enable_tests')
     'rop': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_io_dep],
     'rop_constraint': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_reg_dep],
     'run': [rz_socket_dep],
-    'rz_test': [rz_diff_dep],
+    'rz_test': all_unit_deps,
     'sdb_array': [],
     'sdb_diff': [],
     'sdb_sdb': [],
@@ -190,13 +190,13 @@ if get_option('enable_tests')
 
   if not use_system_capstone
     tests += {
-      'analysis_op': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_flag_dep, rz_io_dep],
+      'analysis_op': all_unit_deps,
       'analysis_m68k': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_il_dep, rz_io_dep, rz_reg_dep],
     }
   endif
 
   if get_option('use_gpl')
-    tests += ['io_qnx']
+    tests += {'io_qnx': all_unit_deps + [dependency('rzqnx')]}
   endif
 
   unit_test_env = environment()

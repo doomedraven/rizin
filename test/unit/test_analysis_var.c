@@ -947,6 +947,7 @@ bool test_clamp_local_stack_var_size() {
 		mu_assert_notnull(var, "sp lea var created");
 		char *tstr = rz_type_as_string(analysis->typedb, var->type);
 		mu_assert_streq_free(tstr, sp_cases[i].expected_type, "sp lea var type clamped to frame");
+		rz_analysis_var_delete(var);
 	}
 
 	// x86-64 BP-relative `lea rdx, [rbp - disp]` with bp_off = 0 -> stack_off = -1, -2, -5, -8
@@ -977,6 +978,7 @@ bool test_clamp_local_stack_var_size() {
 		mu_assert_notnull(var, "bp lea var created");
 		char *tstr = rz_type_as_string(analysis->typedb, var->type);
 		mu_assert_streq_free(tstr, bp_cases[i].expected_type, "bp lea var type clamped to frame");
+		rz_analysis_var_delete(var);
 	}
 
 	// Explicit memory access width (mov rax, [rbp - 4]) must NOT be clamped

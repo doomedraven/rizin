@@ -91,12 +91,12 @@ RZ_IPI bool PE_(bin_pe_init_relocs)(RZ_NONNULL PeObj *bin, RZ_BORROW RZ_NONNULL 
 	return true;
 }
 
-static bool pe_reloc_rva_to_paddr(RZ_NONNULL const RzBinPEObj *bin, ut64 rva, ut64 width, ut64 buf_size, RZ_NONNULL ut64 *paddr_out) {
+static bool pe_reloc_rva_to_paddr(RZ_NONNULL const PeObj *bin, ut64 rva, ut64 width, ut64 buf_size, RZ_NONNULL ut64 *paddr_out) {
 	if (!bin->sections) {
 		return false;
 	}
 	for (size_t i = 0; !bin->sections[i].last; i++) {
-		const struct rz_bin_pe_section_t *sec = &bin->sections[i];
+		const struct pe_section_t *sec = &bin->sections[i];
 		if (rva < sec->vaddr) {
 			continue;
 		}
@@ -129,7 +129,7 @@ static bool pe_reloc_rva_to_paddr(RZ_NONNULL const RzBinPEObj *bin, ut64 rva, ut
  * \param orig_buf Underlying file buffer backing the sparse overlay.
  * \return true if at least one relocation was applied and `bin->buf_patched` is populated, false otherwise.
  */
-bool PE_(bin_pe_patch_relocs)(RZ_NONNULL RzBinPEObj *bin, ut64 delta, RZ_NONNULL RzBuffer *orig_buf) {
+bool PE_(bin_pe_patch_relocs)(RZ_NONNULL PeObj *bin, ut64 delta, RZ_NONNULL RzBuffer *orig_buf) {
 	rz_return_val_if_fail(bin && orig_buf, false);
 	if (!delta || !PE_(bin_pe_has_base_relocs)(bin)) {
 		return false;
@@ -146,7 +146,7 @@ bool PE_(bin_pe_patch_relocs)(RZ_NONNULL RzBinPEObj *bin, ut64 delta, RZ_NONNULL
 	bool any_patched = false;
 	const size_t n = rz_vector_len(bin->relocs);
 	for (size_t i = 0; i < n; i++) {
-		const RzBinPeRelocEnt *ent = rz_vector_index_ptr(bin->relocs, i);
+		const PeRelocEnt *ent = rz_vector_index_ptr(bin->relocs, i);
 		ut8 type = PE_RELOC_ENT_TYPE(ent->raw_val);
 		if (type == PE_IMAGE_REL_BASED_ABSOLUTE) {
 			continue;
@@ -194,7 +194,7 @@ bool PE_(bin_pe_patch_relocs)(RZ_NONNULL RzBinPEObj *bin, ut64 delta, RZ_NONNULL
 			if (i + 1 >= n) {
 				break;
 			}
-			const RzBinPeRelocEnt *param_ent = rz_vector_index_ptr(bin->relocs, i + 1);
+			const PeRelocEnt *param_ent = rz_vector_index_ptr(bin->relocs, i + 1);
 			if (param_ent->page_rva != ent->page_rva) {
 				break;
 			}

@@ -24,6 +24,7 @@ crypto_plugins_list = [
   'xchacha20',
   'xor',
   'xsalsa20',
+  'xxtea',
   'sm4_ecb'
 ]
 
@@ -62,6 +63,7 @@ rz_crypto_sources = [
   'p/crypto_xchacha20.c',
   'p/crypto_xor.c',
   'p/crypto_xsalsa20.c',
+  'p/crypto_xxtea.c',
   'p/crypto_sm4_ecb.c'
 ]
 

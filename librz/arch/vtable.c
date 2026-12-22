@@ -871,7 +871,7 @@ RZ_API RzList /*<RVTableInfo *>*/ *rz_analysis_vtable_search(RVTableContext *con
 			if (rz_interrupt_is_breaked(analysis->intr)) {
 				break;
 			}
-			if (!vtable_section_can_contain_vtables(section) || section->vsize < 12) {
+			if (!vtable_section_can_contain_vtables(context, section, allow_fallback) || section->vsize < 12) {
 				continue;
 			}
 			ut64 last_off = section->vsize - sizeof(ut32);

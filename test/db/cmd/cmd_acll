@@ -836,6 +836,10 @@ acvl TInterfacedObject
 CC. @ 0x4011a8
 CC. @ 0x461f10
 tsc TForm1
+CC. @ 0x465264
+fl~delphi.init.0,delphi.fini.0
+CCl~PACKAGEINFO~?
+CCl~Delphi DFM
 EOF
 EXPECT=<<EOF
 188
@@ -885,6 +889,10 @@ acvl TMultiReadExclusiveWriteSynchronizer
 CC. @ 0x4183ec
 CC. @ 0x4bf7f8
 tsc TForm3
+CC. @ 0x4c0280
+fl~delphi.init.,delphi.fini.~?
+CCl~PACKAGEINFO~?
+CCl~Delphi DFM
 EOF
 EXPECT=<<EOF
 243

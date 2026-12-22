@@ -1385,7 +1385,28 @@ static bool is_go_pclntab(ut8 *magic) {
  * randomize the pclntab magic while preserving the pcHeader layout and
  * subtable offsets. Match the header structurally against .text vaddr.
  */
-static bool is_obfuscated_go_pclntab_1_18(RZ_NONNULL RzBuffer *b, ut64 header_offset, RZ_NONNULL const ut8 *buf, ut32 avail, ut8 ptrsize, ut64 text_vaddr) {
+static bool pe_verify_go_1_18_ftab_bounds(RZ_NONNULL RzBuffer *b, ut64 ftab_paddr, ut64 nfunc, ut8 quantum, ut64 text_vsize) {
+	ut64 off = ftab_paddr;
+	ut32 first_pc = 0;
+	if (!rz_buf_read_le32_offset(b, &off, &first_pc)) {
+		return false;
+	}
+	if (first_pc >= text_vsize || (first_pc % quantum) != 0) {
+		return false;
+	}
+	ut64 end_off = nfunc * 2 * GO_PCLNTAB_FTAB_ENTRY_SIZE;
+	if (UT64_ADD_OVFCHK(ftab_paddr, end_off)) {
+		return false;
+	}
+	off = ftab_paddr + end_off;
+	ut32 end_pc = 0;
+	if (!rz_buf_read_le32_offset(b, &off, &end_pc)) {
+		return false;
+	}
+	return end_pc > first_pc && end_pc <= text_vsize;
+}
+
+static bool is_obfuscated_go_pclntab_1_18(RZ_NONNULL RzBuffer *b, ut64 header_offset, RZ_NONNULL const ut8 *buf, ut32 avail, ut8 ptrsize, ut64 text_vaddr, ut64 text_vsize) {
 	ut32 hdr_size = GO_PCLNTAB_HEADER_SIZE(ptrsize);
 	if (avail < hdr_size || buf[GO_PCLNTAB_PADDING_OFFSET] || buf[GO_PCLNTAB_PADDING_OFFSET + 1] ||
 		!is_go_pc_quantum(buf[GO_PCLNTAB_QUANTUM_OFFSET]) || buf[GO_PCLNTAB_PTRSIZE_OFFSET] != ptrsize) {
@@ -1407,21 +1428,39 @@ static bool is_obfuscated_go_pclntab_1_18(RZ_NONNULL RzBuffer *b, ut64 header_of
 		words[k] = word;
 	}
 	ut64 nfunc = words[0];
+	ut64 nfile = words[1];
 	ut64 text_start = words[2];
 	ut64 funcname_off = words[3];
 	ut64 cu_off = words[4];
 	ut64 filetab_off = words[5];
 	ut64 pctab_off = words[6];
 	ut64 pcln_off = words[7];
-	if (nfunc == 0 || nfunc > GO_PCLNTAB_MAX_FUNCTIONS || text_start != text_vaddr) {
+	if (nfunc == 0 || nfunc > GO_PCLNTAB_MAX_FUNCTIONS || nfile > GO_PCLNTAB_MAX_FUNCTIONS) {
+		return false;
+	}
+	if (!text_vsize || UT64_ADD_OVFCHK(text_vaddr, text_vsize)) {
+		return false;
+	}
+	ut8 quantum = buf[GO_PCLNTAB_QUANTUM_OFFSET];
+	if (text_start != 0 &&
+		(text_start < text_vaddr || text_start >= text_vaddr + text_vsize || (text_start % quantum) != 0)) {
 		return false;
 	}
 	if (funcname_off < hdr_size || funcname_off > cu_off || cu_off > filetab_off ||
-		filetab_off > pctab_off || pctab_off > pcln_off || pcln_off >= avail) {
+		filetab_off > pctab_off || pctab_off > pcln_off || funcname_off >= pcln_off || pcln_off >= avail) {
 		return false;
 	}
 	ut64 ftab_size = ((nfunc * 2) + 1) * GO_PCLNTAB_FTAB_ENTRY_SIZE;
-	return ftab_size <= (ut64)avail - pcln_off;
+	if (ftab_size > (ut64)avail - pcln_off) {
+		return false;
+	}
+	if (text_start != 0) {
+		return true;
+	}
+	if (UT64_ADD_OVFCHK(header_offset, pcln_off)) {
+		return false;
+	}
+	return pe_verify_go_1_18_ftab_bounds(b, header_offset + pcln_off, nfunc, quantum, text_vsize);
 }
 
 /**
@@ -1440,9 +1479,11 @@ static ut64 find_go_pclntab(RZ_NONNULL const PeObj *bin, RZ_BORROW RZ_NONNULL Rz
 	}
 	ut64 ba = PE_(bin_pe_get_image_base)(bin);
 	ut64 text_vaddr = 0;
+	ut64 text_vsize = 0;
 	for (int i = 0; !sections[i].last; i++) {
 		if (!text_vaddr && RZ_STR_EQ((char *)sections[i].name, ".text")) {
 			text_vaddr = ba + sections[i].vaddr;
+			text_vsize = sections[i].vsize ? sections[i].vsize : sections[i].size;
 		}
 		if (!strstr((char *)sections[i].name, "data")) {
 			continue;
@@ -1504,7 +1545,7 @@ static ut64 find_go_pclntab(RZ_NONNULL const PeObj *bin, RZ_BORROW RZ_NONNULL Rz
 					break;
 				}
 				ut64 pos = base + rel;
-				if (is_obfuscated_go_pclntab_1_18(buf, offset + pos, chunk + rel, section_size - (ut32)pos, expected_ptrsize, text_vaddr)) {
+				if (is_obfuscated_go_pclntab_1_18(buf, offset + pos, chunk + rel, section_size - (ut32)pos, expected_ptrsize, text_vaddr, text_vsize)) {
 					if (size) {
 						*size = section_size - (ut32)pos;
 					}
