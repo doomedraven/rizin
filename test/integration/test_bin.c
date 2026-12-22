@@ -2130,6 +2130,95 @@ bool test_rz_bin_pe_load_config_tables(void) {
 	mu_end;
 }
 
+static bool bin_has_lib(RzBinObject *o, const char *name) {
+	const RzPVector *libs = rz_bin_object_get_libs(o);
+	if (!libs) {
+		return false;
+	}
+	void **it;
+	rz_pvector_foreach (libs, it) {
+		if (RZ_STR_EQ((const char *)*it, name)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool test_rz_bin_pe_delay_import_truncated(void) {
+	RzBin *bin = rz_bin_new();
+	RzIO *io = rz_io_new();
+	rz_io_bind(io, &bin->iob);
+
+	// 1. Real multi-DLL delay-import PE (descriptors at 0x1e8c, 0x1eac, 0x1ecc; DLL strings at 0x1910..0x1930):
+	//    Zero out the regular IMAGE_DIRECTORY_ENTRY_IMPORT (located past 0x1fec) in memory so
+	//    PE_(bin_pe_init_imports) reaches the delay-import loop even on slices truncated at 0x1e94/0x1eac.
+	size_t multi_sz = 0;
+	ut8 *multi_data = (ut8 *)rz_file_slurp("bins/pe/delayimports_multilib32.exe", &multi_sz);
+	mu_assert_notnull(multi_data, "slurp bins/pe/delayimports_multilib32.exe");
+	mu_assert_true(multi_sz > 0x1ecc, "delayimports_multilib32.exe size covers delay table");
+	ut32 pe_off = rz_read_le32(multi_data + 0x3c);
+	memset(multi_data + pe_off + 24 + 96 + 8, 0, 8); // clear regular IMPORT data directory
+
+	RzBinOptions opt = { 0 };
+	rz_bin_options_init(&opt, -1, 0, 0, false);
+	opt.filename = "bins/pe/delayimports_multilib32.exe";
+
+	RzBuffer *buf = rz_buf_new_with_bytes(multi_data, multi_sz);
+	mu_assert_notnull(buf, "full multi delay-import buf");
+	RzBinFile *bf = rz_bin_open_buf(bin, buf, &opt);
+	mu_assert_notnull(bf, "open full multi delay-import PE");
+	mu_assert_notnull(bf->o, "full multi delay-import obj");
+	mu_assert_true(bin_has_lib(bf->o, "hid.dll"), "full PE includes delay-imported hid.dll");
+	mu_assert_true(bin_has_lib(bf->o, "wlanapi.dll"), "full PE includes delay-imported wlanapi.dll");
+	rz_bin_file_delete(bin, bf);
+	rz_buf_free(buf);
+
+	// Truncated mid-descriptor (0x1e94): short read returns -1 and discards incomplete delay-import table.
+	buf = rz_buf_new_with_bytes(multi_data, 0x1e94);
+	mu_assert_notnull(buf, "mid-descriptor truncated buf");
+	bf = rz_bin_open_buf(bin, buf, &opt);
+	mu_assert_notnull(bf, "open mid-descriptor truncated PE cleanly");
+	mu_assert_notnull(bf->o, "mid-descriptor truncated obj");
+	mu_assert_false(bin_has_lib(bf->o, "hid.dll"), "mid-descriptor truncation rejects incomplete delay-import table");
+	rz_bin_file_delete(bin, bf);
+	rz_buf_free(buf);
+
+	// Truncated right after descriptor 1 (0x1eac): off == 0x1eac >= rz_buf_size breaks cleanly keeping hid.dll.
+	buf = rz_buf_new_with_bytes(multi_data, 0x1eac);
+	mu_assert_notnull(buf, "boundary truncated buf");
+	bf = rz_bin_open_buf(bin, buf, &opt);
+	mu_assert_notnull(bf, "open boundary truncated PE cleanly");
+	mu_assert_notnull(bf->o, "boundary truncated obj");
+	mu_assert_true(bin_has_lib(bf->o, "hid.dll"), "boundary truncation at 0x1eac keeps parsed descriptor 1 (hid.dll)");
+	mu_assert_false(bin_has_lib(bf->o, "wlanapi.dll"), "boundary truncation at 0x1eac excludes truncated descriptor 2");
+	rz_bin_file_delete(bin, bf);
+	rz_buf_free(buf);
+	free(multi_data);
+
+	// 2. Single-DLL delayimports.exe truncated inside descriptor 1 (0x308) and at descriptor 2 (0x320)
+	size_t pe_sz = 0;
+	ut8 *pe_data = (ut8 *)rz_file_slurp("bins/pe/delayimports.exe", &pe_sz);
+	mu_assert_notnull(pe_data, "slurp bins/pe/delayimports.exe");
+	mu_assert_true(pe_sz > 0x320, "delayimports.exe size covers delay table at 0x300");
+
+	const size_t trunc_sizes[] = { 0x308, 0x320 };
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(trunc_sizes); i++) {
+		buf = rz_buf_new_with_bytes(pe_data, trunc_sizes[i]);
+		mu_assert_notnull(buf, "truncated pe buffer");
+		rz_bin_options_init(&opt, -1, 0, 0, false);
+		opt.filename = "bins/pe/delayimports.exe";
+		bf = rz_bin_open_buf(bin, buf, &opt);
+		mu_assert_notnull(bf, "open truncated delay-import PE cleanly");
+		rz_bin_file_delete(bin, bf);
+		rz_buf_free(buf);
+	}
+	free(pe_data);
+
+	rz_bin_free(bin);
+	rz_io_free(io);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_rz_bin);
 	mu_run_test(test_rz_bin_reloc_storage);
@@ -2154,6 +2243,7 @@ bool all_tests() {
 	mu_run_test(test_rz_bin_mdt_null_mbn_structure);
 	mu_run_test(test_rz_bin_pe_delphi_without_packageinfo);
 	mu_run_test(test_rz_bin_pe_load_config_tables);
+	mu_run_test(test_rz_bin_pe_delay_import_truncated);
 	return tests_passed != tests_run;
 }
 
