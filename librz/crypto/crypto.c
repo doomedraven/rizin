@@ -33,6 +33,8 @@ static const struct {
 	{ "sm4-ecb", RZ_CRYPTO_SM4_ECB },
 	{ "chacha20", RZ_CRYPTO_CHACHA20 },
 	{ "xchacha20", RZ_CRYPTO_XCHACHA20 },
+	{ "salsa20", RZ_CRYPTO_SALSA20 },
+	{ "xsalsa20", RZ_CRYPTO_XSALSA20 },
 };
 
 static const struct {

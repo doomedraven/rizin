@@ -104,6 +104,8 @@ RZ_API RZ_BORROW const RzCryptoPlugin *rz_crypto_plugin_by_index(RZ_NONNULL RzCr
 #define RZ_CRYPTO_SM4_ECB   1ULL << 13
 #define RZ_CRYPTO_CHACHA20  1ULL << 14
 #define RZ_CRYPTO_XCHACHA20 1ULL << 15
+#define RZ_CRYPTO_SALSA20   1ULL << 16
+#define RZ_CRYPTO_XSALSA20  1ULL << 17
 #define RZ_CRYPTO_ALL       UT64_MAX
 
 #define RZ_CODEC_NONE     0ULL
