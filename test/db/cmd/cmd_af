@@ -782,3 +782,25 @@ vars (1):
   var int32_t var_8h (stack - 0x8)
 EOF
 RUN
+
+NAME=afts infers struct fields from register accesses in C and JSON
+FILE=malloc://0x100
+CMDS=<<EOF
+e asm.arch=x86
+e asm.bits=64
+wx 8b0748894708c3 @ 0x0
+af @ 0x0
+afts rdi DemoCtx @ 0x0
+aftsj rdi DemoCtx @ 0x0~{.name}
+aftsj rdi DemoCtx @ 0x0~{.size}
+EOF
+EXPECT=<<EOF
+struct DemoCtx { // size: 0x10
+	uint32_t field_0x0; // +0x0 (r:1 w:0)
+	uint64_t field_0x8; // +0x8 (r:0 w:1)
+};
+DemoCtx
+16
+EOF
+EXPECT_ERR=
+RUN

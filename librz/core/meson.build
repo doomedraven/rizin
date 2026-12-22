@@ -50,6 +50,7 @@ rz_core_sources = [
   'csearch.c',
   'csign.c',
   'cstack_strings.c',
+  'cstruct_infer.c',
   'csyscall.c',
   'ctypes.c',
   'cvfile.c',
