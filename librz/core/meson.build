@@ -54,6 +54,7 @@ rz_core_sources = [
   'cstruct_infer.c',
   'csyscall.c',
   'ctypes.c',
+  'cundo.c',
   'cvfile.c',
   'devirtualize_cxx.c',
   'devirtualize_dlang.c',
