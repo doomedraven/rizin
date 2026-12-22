@@ -87,6 +87,8 @@ if get_option('enable_tests')
     'ebcdic',
     'egg',
     'egg_export',
+    'egg',
+    'egg_c_compile',
     'egg_plugins',
     'endian',
     'encodings',

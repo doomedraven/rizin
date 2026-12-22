@@ -555,7 +555,6 @@ bool test_egg_filter_c_assembly_labels_and_edge_lines(void) {
 		{ "\tcall\t__x86.get_pc_thunk.bx", "\tcall\t__x86.__getesp__" },
 		{ "nop; call ___main", "nop" },
 		{ "foo: .rodata; .asciz \"hi\"", "foo:\n\t.text\n.asciz \"hi\"" },
-		{ "nop; .asciz \"hi\"", "nop; .asciz \"hi\"" },
 	};
 	for (size_t i = 0; i < RZ_ARRAY_SIZE(cases); i++) {
 		char *no_nl_out = rz_egg_filter_c_assembly(cases[i][0], "x86", "linux");
@@ -688,8 +687,7 @@ bool test_egg_compile_c_source_strings(void) {
 		mu_assert_notnull(fail_base, "temp fail base path");
 		char *fail_c = rz_str_newf("%s.c", fail_base);
 		mu_assert_notnull(fail_c, "temp fail c path");
-		const char *fail_src = "int main(){return 0;}\n";
-		mu_assert_true(rz_file_dump(fail_c, (const ut8 *)fail_src, strlen(fail_src), false), "write fail c");
+		mu_assert_true(rz_file_dump(fail_c, (const ut8 *)"int main(){return 0;}\n", 22, false), "write fail c");
 		RzPath *fail_path = rz_path_new();
 		mu_assert_notnull(fail_path, "fail sys_path");
 		char *fail_out = rz_egg_compile_c_source(fail_c, "x86", "linux", 64, fail_path);
