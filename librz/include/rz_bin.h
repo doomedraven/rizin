@@ -346,6 +346,8 @@ typedef struct rz_bin_object_t {
 	RzVector /*<RzInterval>*/ *function_ranges; ///< Function ranges reported by the bin plugin (lazily populated by rz_bin_file_get_function_ranges()).
 	bool function_ranges_is_vaddr; ///< True if function_ranges use virtual addresses, false for physical addresses.
 	RzBinTrycatchIndex *trycatch_index;
+	RzVector /*<RzInterval>*/ *function_ranges; ///< Cached function ranges reported by the bin plugin
+	bool function_ranges_is_vaddr; ///< True if cached function_ranges use virtual addresses, false for physical addresses
 	RzPVector /*<RzBinResource *>*/ *resources;
 	/**
 	 * \brief Acceleration structure for fast access of the symbol for a given import.
@@ -1059,6 +1061,8 @@ RZ_API RZ_BORROW RzPVector /*<RzBinTrycatch *>*/ *rz_bin_file_get_trycatch(RZ_NO
 RZ_API const RzVector /*<RzInterval>*/ *rz_bin_file_get_function_ranges(
 	RZ_NONNULL RzBinFile *bf, RZ_NULLABLE RZ_OUT bool *is_vaddr);
 RZ_API bool rz_bin_file_trycatch_foreach_at(RZ_NONNULL RzBinFile *bf, ut64 addr, bool exact_from, RZ_NONNULL RzBinTrycatchCb cb, RZ_NULLABLE void *user);
+RZ_API RZ_BORROW const RzVector /*<RzInterval>*/ *rz_bin_file_get_function_ranges(
+	RZ_NONNULL RzBinFile *bf, RZ_NULLABLE RZ_OUT bool *is_vaddr);
 
 RZ_API RZ_BORROW const RzPVector /*<RzBinAddr *>*/ *rz_bin_object_get_entries(RZ_NONNULL RzBinObject *obj);
 RZ_API const RzPVector /*<RzBinField *>*/ *rz_bin_object_get_fields(RZ_NONNULL RzBinObject *obj);
