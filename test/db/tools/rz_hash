@@ -357,6 +357,7 @@ __ed__ base36         LGPL-3     abcSup                         Base36 encoder/d
 __ed__ base64         LGPL-3     rakholiyajenish.07             Base64 encoder/decoder
 ED____ des-ecb        LGPL-3     deroad                         DES symmetric-key block cipher (ECB block mode)
 ED____ sm4-ecb        LGPL-3     0xSh4dy                        ShangMi 4 symmetric-key block cipher (ECB block mode)
+ED____ xxtea          LGPL-3     doomedraven                    XXTEA (Corrected Block TEA) symmetric-key block cipher
 ED____ xor            LGPL-3     pancake                        XOR symmetric-key block cipher
 __ed__ punycode       LGPL-3     pancake                        Punycode encoder/decoder
 ED____ xchacha20      LGPL-3     doomedraven                    XChaCha20 extended-nonce stream cipher (draft-irtf-cfrg-xchacha)
@@ -1805,5 +1806,17 @@ EOF
 EXPECT=<<EOF
 601ec313775789a5b7a7f504bbf3d228f443e3ca4d62b59aca84e990cacaf5c52b0930daa23de94ce87017ba2d84988ddfc9c58db67aada613c2dd08457941a6
 6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710
+EOF
+RUN
+
+NAME=rz-hash -qqE/-D xxtea
+FILE==
+CMDS=<<EOF
+!rz-hash -qqE xxtea -K 000102030405060708090a0b0c0d0e0f -s "Hello XXTEA Rizin!!!" | rz-ax -S
+!rz-hash -D xxtea -K 000102030405060708090a0b0c0d0e0f -x 3e7b0fb83631fc3a54c3060726141d32071aca88
+EOF
+EXPECT=<<EOF
+3e7b0fb83631fc3a54c3060726141d32071aca88
+0x00000000-0x00000014 xxtea: Hello XXTEA Rizin!!!
 EOF
 RUN

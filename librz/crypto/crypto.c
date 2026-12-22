@@ -36,6 +36,7 @@ static const struct {
 	{ "xchacha20", RZ_CRYPTO_XCHACHA20 },
 	{ "salsa20", RZ_CRYPTO_SALSA20 },
 	{ "xsalsa20", RZ_CRYPTO_XSALSA20 },
+	{ "xxtea", RZ_CRYPTO_XXTEA },
 };
 
 static const struct {
