@@ -40,6 +40,7 @@ if get_option('enable_tests')
     'bin_mach0',
     'bin_plugins',
     'bin_rust',
+    'bin_xtr',
     'bitvector',
     'bits',
     'marks',
