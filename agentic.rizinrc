@@ -1,0 +1,61 @@
+# Load pre-open via: rizin -N -I /path/to/agentic.rizinrc <file>
+# Installed at <prefix>/share/rizin/rizinrc (RZ_GLOBAL_RC, loaded even with -N)
+# and re-sourced via `. <path>` after `-p` / `Po` project loads.
+
+# Non-interactive plain ASCII output (eliminates ANSI/box-drawing bloat in pipes)
+e scr.color=0
+e scr.utf8=false
+e scr.interactive=false
+e scr.prompt=false
+e scr.html=false
+e scr.null=false
+e scr.pager=
+e scr.columns=240
+e scr.last=false
+e scr.histsave=false
+e scr.pf.short=true
+e cfg.fortunes=false
+e cfg.seek.silent=true
+e log.colors=false
+
+# Compact disassembly (preserves addresses, mnemonics, symbols, xrefs, and comments)
+e asm.lines=false
+e asm.lines.fcn=false
+e asm.lines.bb=false
+e asm.lines.out=false
+e asm.bytes=false
+e asm.marks=false
+e asm.tabs=0
+e asm.tabs.off=0
+e asm.cmt.col=1
+e asm.cmt.off=false
+e asm.var.summary=2
+e asm.xrefs.max=5
+e asm.xrefs.fold=5
+e asm.flags.limit=3
+e asm.flags.inline=true
+e asm.hints=false
+e asm.noisy=false
+e asm.emu=false
+
+# Compact hexdump and explicit unallocated-byte markers
+e hex.compact=true
+e hex.header=false
+e io.unalloc=true
+e io.unalloc.ch=?
+
+# Bounded search output
+e search.show_progress=false
+e search.maxhits=500
+
+# Deterministic analysis, relocations, RzIL step cap (PR #7082), in-band _sj diagnostics (PR #7132), and compressed projects
+e cfg.cmd.diagnostics=true
+e io.cache=true
+e bin.relocs=true
+e prj.compress=true
+e rzil.step.max=200000
+e analysis.depth=10
+e analysis.timeout=60
+e analysis.hasnext=true
+e analysis.strings=true
+e analysis.calls=true
