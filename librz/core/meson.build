@@ -61,6 +61,7 @@ rz_core_sources = [
   'ctypes.c',
   'cundo.c',
   'cvfile.c',
+  'czig.c',
   'devirtualize_cxx.c',
   'devirtualize_dlang.c',
   'devirtualize_objc.c',

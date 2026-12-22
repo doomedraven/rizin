@@ -29,6 +29,7 @@ if get_option('enable_tests') and cli_enabled
     'core_swift',
     'core_dart',
     'core_nim',
+    'core_zig',
     'cpu_platform_profiles',
     'dwarf',
     'dwarf_info',
