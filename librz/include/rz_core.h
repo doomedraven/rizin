@@ -620,6 +620,43 @@ typedef struct rz_core_dart_info_t {
 RZ_API void rz_core_dart_info_free(RZ_NULLABLE RzCoreDartInfo *info);
 RZ_API RZ_OWN RzCoreDartInfo *rz_core_dart_parse(RZ_NONNULL RzCore *core);
 RZ_API bool rz_core_analysis_recover_dart(RZ_NONNULL RzCore *core, RZ_NULLABLE RzCmdStateOutput *state);
+
+/**
+ * \brief Recovered Nim string literal (Nim 1.x NimStringDesc or Nim 2.x NimStrPayload).
+ */
+typedef struct rz_core_nim_string_t {
+	ut64 vaddr; ///< Virtual address of the string header struct
+	ut64 str_vaddr; ///< Virtual address of the UTF-8 character data
+	ut32 len; ///< Byte length of the string
+	bool is_v2; ///< true for Nim 2.x NimStrPayload, false for Nim 1.x NimStringDesc
+	char *value; ///< NUL-terminated UTF-8 string value
+} RzCoreNimString;
+
+/**
+ * \brief Recovered Nim RTTI type descriptor (TNimType / TNimTypeV2).
+ */
+typedef struct rz_core_nim_type_t {
+	ut64 vaddr; ///< Virtual address of the RTTI descriptor
+	char *name; ///< Symbol or decoded type name
+	ut64 size; ///< Byte size of the Nim type (if known)
+	ut8 kind; ///< TNimKind enum value (Nim 1.x) or 0 if Nim 2.x
+	bool is_v2; ///< true for TNimTypeV2 (Nim 2.x)
+} RzCoreNimType;
+
+/**
+ * \brief Summary of Nim metadata recovered from a binary.
+ */
+typedef struct rz_core_nim_info_t {
+	ut64 nim_main; ///< Address of NimMain (UT64_MAX if not found)
+	ut64 nim_main_module; ///< Address of NimMainModule (UT64_MAX if not found)
+	ut8 nim_version; ///< Detected Nim string ABI major version (1 or 2, 0 if unknown)
+	RzPVector /*<RzCoreNimString *>*/ *strings; ///< Recovered Nim string literals
+	RzPVector /*<RzCoreNimType *>*/ *types; ///< Recovered TNimType/TNimTypeV2 descriptors
+} RzCoreNimInfo;
+
+RZ_API void rz_core_nim_info_free(RZ_NULLABLE RzCoreNimInfo *info);
+RZ_API RZ_OWN RzCoreNimInfo *rz_core_nim_parse(RZ_NONNULL RzCore *core);
+RZ_API bool rz_core_analysis_recover_nim(RZ_NONNULL RzCore *core, RZ_NULLABLE RzCmdStateOutput *state);
 RZ_API void rz_core_analysis_cc_init_by_path(RzCore *core, RZ_NULLABLE const char *path, RZ_NULLABLE const char *homepath);
 RZ_API void rz_core_analysis_cc_init(RzCore *core);
 RZ_API void rz_core_analysis_paths(RzCore *core, ut64 from, ut64 to, bool followCalls, int followDepth, bool is_json);

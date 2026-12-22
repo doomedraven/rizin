@@ -7017,6 +7017,10 @@ RZ_IPI RzCmdStatus rz_recover_all_dart_handler(RzCore *core, int argc, const cha
 	return bool2status(rz_core_analysis_recover_dart(core, state));
 }
 
+RZ_IPI RzCmdStatus rz_recover_all_nim_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+	return bool2status(rz_core_analysis_recover_nim(core, state));
+}
+
 RZ_IPI RzCmdStatus rz_autoname_all_functions_handler(RzCore *core, int argc, const char **argv) {
 	rz_core_analysis_autoname_all_fcns(core);
 	return RZ_CMD_STATUS_OK;
