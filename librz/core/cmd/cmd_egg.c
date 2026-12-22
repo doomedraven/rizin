@@ -125,6 +125,15 @@ static RzCmdStatus rz_core_egg_compile_file(RzCore *core, const char *file) {
 	return RZ_CMD_STATUS_OK;
 }
 
+static void print_egg_config_options(RzCons *cons, RzEgg *egg) {
+	for (size_t i = 0; RzEggConfigOptions[i]; i++) {
+		const char *p = RzEggConfigOptions[i];
+		char *val = rz_egg_option_get(egg, p);
+		rz_cons_printf(cons, "%s : %s\n", p, rz_str_get(val));
+		free(val);
+	}
+}
+
 RZ_IPI RzCmdStatus rz_egg_compile_handler(RzCore *core, int argc, const char **argv) {
 	if (argc > 1) {
 		return rz_core_egg_compile_file(core, argv[1]);
