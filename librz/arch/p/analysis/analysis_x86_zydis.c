@@ -2069,6 +2069,12 @@ static RzAnalysisValue *create_src_dst(RzReg *reg, X86ZYDISContext *zydx, int x,
 		break;
 	}
 	return val;
+	if (INSOP(x).actions & ZYDIS_OPERAND_ACTION_MASK_READ) {
+		val->access |= RZ_ANALYSIS_ACC_R;
+	}
+	if (INSOP(x).actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) {
+		val->access |= RZ_ANALYSIS_ACC_W;
+	}
 }
 
 static void op_fillval(RzAnalysis *a, RzAnalysisOp *op, int mode, X86ZYDISContext *zydx) {
@@ -2097,6 +2103,16 @@ static void op_fillval(RzAnalysis *a, RzAnalysisOp *op, int mode, X86ZYDISContex
 		op->src[0] = create_src_dst(a->reg, zydx, 1, a->bits);
 		op->src[1] = create_src_dst(a->reg, zydx, 2, a->bits);
 		op->src[2] = create_src_dst(a->reg, zydx, 3, a->bits);
+		if (zydx->zydecode->mnemonic == X86_INS_ADC || zydx->zydecode->mnemonic == X86_INS_SBB) {
+			if (!op->src[1]) {
+				op->src[1] = rz_analysis_value_new();
+			}
+			if (op->src[1]) {
+				op->src[1]->type = RZ_ANALYSIS_VAL_REG;
+				op->src[1]->access = RZ_ANALYSIS_ACC_R;
+				op->src[1]->reg = rz_reg_get(a->reg, "cf", RZ_REG_TYPE_FLG);
+			}
+		}
 		break;
 	case RZ_ANALYSIS_OP_TYPE_UPUSH:
 		if ((op->type & RZ_ANALYSIS_OP_TYPE_REG)) {
@@ -2480,6 +2496,11 @@ static void anop(RzAnalysis *a, RzAnalysisOp *op, const ut8 *buf, int len, X86ZY
 		op->type = RZ_ANALYSIS_OP_TYPE_CMP;
 		op->family = RZ_ANALYSIS_OP_FAMILY_SSE;
 		break;
+	case X86_INS_MOVBE:
+		op->type = RZ_ANALYSIS_OP_TYPE_REV;
+		op0_memimmhandle(op, zydx, regsz, a->bits);
+		op1_memimmhandle(op, zydx, regsz, a->bits);
+		break;
 	case X86_INS_MOVSS:
 	case X86_INS_MOV:
 	case X86_INS_MOVAPS:
@@ -2490,7 +2511,6 @@ static void anop(RzAnalysis *a, RzAnalysisOp *op, const ut8 *buf, int len, X86ZY
 	case X86_INS_MOVHPS:
 	case X86_INS_MOVLPD:
 	case X86_INS_MOVLPS:
-	case X86_INS_MOVBE:
 	case X86_INS_MOVSB:
 	case X86_INS_MOVSD:
 	case X86_INS_MOVSQ:
@@ -2501,6 +2521,9 @@ static void anop(RzAnalysis *a, RzAnalysisOp *op, const ut8 *buf, int len, X86ZY
 	case X86_INS_MOVQ:
 	case X86_INS_MOVDQ2Q: {
 		op->type = RZ_ANALYSIS_OP_TYPE_MOV;
+		if (zydx->zydecode->mnemonic == X86_INS_MOVSX || zydx->zydecode->mnemonic == X86_INS_MOVSXD) {
+			op->sign = true;
+		}
 		op0_memimmhandle(op, zydx, regsz, a->bits);
 		op1_memimmhandle(op, zydx, regsz, a->bits);
 	} break;
