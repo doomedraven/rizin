@@ -185,6 +185,10 @@ if get_option('enable_tests')
     tests += ['analysis_op', 'analysis_m68k']
   endif
 
+  if get_option('use_gpl')
+    tests += ['io_qnx']
+  endif
+
   unit_test_env = environment()
   if test_env_common_path != []
     unit_test_env.prepend('PATH', test_env_common_path)
@@ -218,7 +222,7 @@ if get_option('enable_tests')
         rz_mark_dep,
         rzheap_dep,
         lrt,
-      ] + (test in ['unum', 'json'] ? [mth] : []) + (test == 'debug' ? [dependency('rzgdb')] : []),
+      ] + (test in ['unum', 'json'] ? [mth] : []) + (test == 'debug' ? [dependency('rzgdb')] : []) + (test == 'io_qnx' ? [dependency('rzqnx')] : []),
       install: false,
       install_rpath: rpath_exe,
       implicit_include_directories: false,
