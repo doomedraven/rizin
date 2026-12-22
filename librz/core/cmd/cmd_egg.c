@@ -244,7 +244,7 @@ RZ_IPI RzCmdStatus rz_egg_syscall_handler(RzCore *core, int argc, const char **a
 	if (buf) {
 		showBuffer(core->cons, buf);
 	}
-	egg->lang.nsyscalls = 0;
+	rz_egg_lang_free(egg);
 	return RZ_CMD_STATUS_OK;
 }
 
