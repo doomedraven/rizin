@@ -539,11 +539,7 @@ RZ_API RzList /*<RVTableInfo *>*/ *rz_analysis_vtable_search(RVTableContext *con
 			break;
 		}
 
-/**
- * \brief Check if a section has a standard read-only vtable section name.
- */
-static bool vtable_section_is_named(const RzBinSection *section) {
-	if (section->is_segment || RZ_STR_ISEMPTY(section->name)) {
+		if (!vtable_section_can_contain_vtables(context, section, allow_fallback)) {
 			continue;
 		}
 
