@@ -43,6 +43,7 @@ if get_option('enable_tests')
     'bin_plugins',
     'bin_rust',
     'bin_xtr',
+    'bin_script_bundles',
     'bitvector',
     'bits',
     'marks',
