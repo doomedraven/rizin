@@ -56,6 +56,8 @@ EXPECT=<<EOF
 | aagj                 # Scan and annotate well-known Windows COM CLSID/IID GUIDs (JSON mode)
 | aagq                 # Scan and annotate well-known Windows COM CLSID/IID GUIDs (quiet mode)
 | aagt                 # Scan and annotate well-known Windows COM CLSID/IID GUIDs (table mode)
+| aagc [<iface_name>]  # Recover Windows COM interface vtable structs, class hierarchy, and call-site annotations
+| aagcj [<iface_name>] # Recover Windows COM interface vtable structs, class hierarchy, and call-site annotations (JSON mode)
 | aai                  # Print preformed analysis details
 | aaij                 # Print preformed analysis details (JSON mode)
 | aaj                  # Analyze all unresolved jumps
@@ -163,6 +165,8 @@ EXPECT=<<EOF
 | aagj                 # Scan and annotate well-known Windows COM CLSID/IID GUIDs (JSON mode)
 | aagq                 # Scan and annotate well-known Windows COM CLSID/IID GUIDs (quiet mode)
 | aagt                 # Scan and annotate well-known Windows COM CLSID/IID GUIDs (table mode)
+| aagc [<iface_name>]  # Recover Windows COM interface vtable structs, class hierarchy, and call-site annotations
+| aagcj [<iface_name>] # Recover Windows COM interface vtable structs, class hierarchy, and call-site annotations (JSON mode)
 | aai                  # Print preformed analysis details
 | aaij                 # Print preformed analysis details (JSON mode)
 | aaj                  # Analyze all unresolved jumps
