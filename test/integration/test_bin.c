@@ -1962,6 +1962,63 @@ bool test_rz_bin_elf_eh_frame_function_ranges(void) {
 	mu_end;
 }
 
+bool test_rz_bin_mdt_null_mbn_structure(void) {
+	// Minimal ELF32 MDT file with 2 segments:
+	//   seg 0: QCOM_MDT_TYPE_LAYOUT (0x07000000), p_filesz=0, p_memsz=4 (passes rz_bin_mdt_check_buffer)
+	//   seg 1: QCOM_MDT_TYPE_SIGNATURE (0x02000000), p_filesz=0, p_memsz=4 (< 40B MBN header)
+	// load_mbn_obj_data() leaves part->obj.mbn == NULL; rz_bin_mdt_structure() must not dereference NULL.
+	ut8 raw[52 + 2 * 32] = { 0 };
+	raw[0] = 0x7f;
+	raw[1] = 'E';
+	raw[2] = 'L';
+	raw[3] = 'F';
+	raw[4] = 1; // ELFCLASS32
+	raw[5] = 1; // ELFDATA2LSB
+	raw[6] = 1; // EV_CURRENT
+	rz_write_le16(raw + 16, 2); // ET_EXEC
+	rz_write_le16(raw + 18, 40); // EM_ARM
+	rz_write_le32(raw + 20, 1); // EV_CURRENT
+	rz_write_le32(raw + 28, 52); // e_phoff
+	rz_write_le16(raw + 40, 52); // e_ehsize
+	rz_write_le16(raw + 42, 32); // e_phentsize
+	rz_write_le16(raw + 44, 2); // e_phnum
+
+	ut8 *ph0 = raw + 52;
+	rz_write_le32(ph0 + 0, 1); // PT_LOAD
+	rz_write_le32(ph0 + 16, 0); // p_filesz = 0
+	rz_write_le32(ph0 + 20, 4); // p_memsz = 4
+	rz_write_le32(ph0 + 24, 0x07000000); // QCOM_MDT_TYPE_LAYOUT
+
+	ut8 *ph1 = raw + 52 + 32;
+	rz_write_le32(ph1 + 0, 1); // PT_LOAD
+	rz_write_le32(ph1 + 16, 0); // p_filesz = 0
+	rz_write_le32(ph1 + 20, 4); // p_memsz = 4 (< sizeof(SblHeader) -> MBN parse fails)
+	rz_write_le32(ph1 + 24, 0x02000000); // QCOM_MDT_TYPE_SIGNATURE
+
+	RzBin *bin = rz_bin_new();
+	RzIO *io = rz_io_new();
+	rz_io_bind(io, &bin->iob);
+	rz_bin_force_plugin(bin, "mdt");
+	RzBuffer *buf = rz_buf_new_with_bytes(raw, sizeof(raw));
+	mu_assert_notnull(buf, "mdt buf");
+	RzBinOptions opt = { 0 };
+	rz_bin_options_init(&opt, -1, 0, 0, false);
+	opt.filename = "synthetic_null_mbn.mdt";
+	RzBinFile *bf = rz_bin_open_buf(bin, buf, &opt);
+	mu_assert_notnull(bf, "open synthetic mdt");
+	mu_assert_notnull(bf->o, "synthetic mdt object");
+	mu_assert_streq(bf->o->plugin->name, "mdt", "loaded by mdt plugin");
+	mu_assert_notnull(bf->o->plugin->bin_structure, "mdt plugin implements bin_structure");
+	RzStructuredData *sd = bf->o->plugin->bin_structure(bf);
+	mu_assert_notnull(sd, "mdt structure succeeds with NULL part->obj.mbn");
+	rz_structured_data_free(sd);
+	rz_bin_file_delete(bin, bf);
+	rz_buf_free(buf);
+	rz_bin_free(bin);
+	rz_io_free(io);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_rz_bin);
 	mu_run_test(test_rz_bin_reloc_storage);
@@ -1983,6 +2040,7 @@ bool all_tests() {
 	mu_run_test(test_rz_bin_pyc_cache_and_destroy);
 	mu_run_test(test_rz_bin_file_set_obj_event);
 	mu_run_test(test_rz_bin_elf_eh_frame_function_ranges);
+	mu_run_test(test_rz_bin_mdt_null_mbn_structure);
 	return tests_passed != tests_run;
 }
 
