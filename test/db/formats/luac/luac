@@ -520,7 +520,7 @@ luac-info:
       locals: 2
       upvalues: 0
       constants:
-        - "Account"
+        - "balance"
 
 2
 EOF
