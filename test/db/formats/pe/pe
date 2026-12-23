@@ -1725,7 +1725,6 @@ EXPECT=<<EOF
 machine        AMD 64
 EOF
 RUN
-
 NAME=pe32 base relocation patching on -B rebase (positive delta)
 FILE=bins/pe/cpp-msvc-x86.exe
 ARGS=-B 0x20000000
@@ -1813,5 +1812,12 @@ oml~vfile
 EOF
 EXPECT=<<EOF
 baddr    0x20000000
+EOF
+RUN
+NAME=EFI bootloader preserves zero ImageBase
+FILE=bins/efi/haiku_loader_amd64.efi
+CMDS=iI~baddr
+EXPECT=<<EOF
+baddr    0x00000000
 EOF
 RUN
