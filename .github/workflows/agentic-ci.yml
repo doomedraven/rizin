@@ -21,10 +21,12 @@ concurrency:
 
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
-  CCACHE_MAXSIZE: 1G
-  CCACHE_NODIRECT: "1"
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_MAXSIZE: 2G
+  CCACHE_COMPRESS: "1"
+  CCACHE_COMPRESSLEVEL: "1"
+  CCACHE_SLOPPINESS: "pch_defines,time_macros"
   CCACHE_COMPILERCHECK: "%compiler% -v"
-  CCACHE_NOCOMPRESS: "1"
 
 jobs:
   changes:
@@ -70,6 +72,9 @@ jobs:
               - '**.c'
               - '**.h'
               - '**.inc'
+              - '**.in'
+              - '!test/**'
+              - '!subprojects/**'
             python:
               - '**.py'
               - '!skills/**'
@@ -97,6 +102,7 @@ jobs:
             cc: gcc
             cxx: g++
             cflags: "-DRZ_ASSERT_STDOUT=1"
+            ldflags: "-fuse-ld=lld"
             asan: false
             asan_options: ""
             meson_args: --buildtype=debugoptimized -Denable_tests=true -Denable_rz_test=true --werror
@@ -104,7 +110,8 @@ jobs:
           - name: clang-asan-ubsan
             cc: clang
             cxx: clang++
-            cflags: "-DASAN=1 -DRZ_ASSERT_STDOUT=1 -fno-sanitize=function"
+            cflags: "-DASAN=1 -DRZ_ASSERT_STDOUT=1 -fno-sanitize=function -gline-tables-only"
+            ldflags: "-fuse-ld=lld"
             asan: true
             asan_options: "detect_leaks=0,allocator_may_return_null=1"
             meson_args: --buildtype=debugoptimized -Db_lundef=false -Db_sanitize=address,undefined -Denable_tests=true -Denable_rz_test=false --werror
@@ -120,7 +127,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ccache clang meson ninja-build pkg-config build-essential \
+            ccache clang lld meson ninja-build pkg-config build-essential \
             python3 python3-yaml curl git
           if [ "${{ matrix.cc }}" = "clang" ]; then
             clang_rt="$(clang -print-file-name=libclang_rt.asan-x86_64.so)"
@@ -129,12 +136,14 @@ jobs:
               sudo ldconfig
             fi
           fi
+          mkdir -p "${CCACHE_DIR}"
 
       - name: Cache and pre-download subprojects
         uses: ./.github/actions/cache-subprojects
 
       - name: Restore ccache
-        uses: actions/cache@v6
+        id: ccache
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: rizin-agentic-ccache-${{ matrix.name }}-${{ runner.os }}-${{ github.sha }}
@@ -142,15 +151,29 @@ jobs:
             rizin-agentic-ccache-${{ matrix.name }}-${{ runner.os }}-
 
       - name: Configure and compile
+        id: compile
         run: |
           if [ "${{ matrix.asan }}" = "true" ]; then
             sudo sysctl vm.mmap_rnd_bits=28
           fi
           ccache -z
-          CC="ccache ${{ matrix.cc }}" CXX="ccache ${{ matrix.cxx }}" CFLAGS="${{ matrix.cflags }}" \
+          CC="ccache ${{ matrix.cc }}" CXX="ccache ${{ matrix.cxx }}" \
+            CFLAGS="${{ matrix.cflags }}" LDFLAGS="${{ matrix.ldflags }}" \
             meson setup build --prefix="${{ github.workspace }}/_pfx" ${{ matrix.meson_args }}
           ninja -C build install
           ccache -s
+
+      - name: Save ccache
+        if: >-
+          always() &&
+          !cancelled() &&
+          github.event_name == 'push' &&
+          steps.ccache.outputs.cache-hit != 'true' &&
+          (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure')
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: rizin-agentic-ccache-${{ matrix.name }}-${{ runner.os }}-${{ github.sha }}
 
       - name: Run unit tests
         env:
@@ -198,18 +221,34 @@ jobs:
         id: diff
         run: |
           ZERO="0000000000000000000000000000000000000000"
+          BASE=""
           if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             if git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-              git diff --unified=0 HEAD^1..HEAD -- '*.c' '*.h' '*.inc' '*.cc' '*.cpp' > pr_changes.diff
+              BASE="HEAD^1"
             fi
           elif [ "${{ github.event.before }}" != "${ZERO}" ]; then
-            git fetch --no-tags --depth=1 origin "${{ github.event.before }}"
-            git diff --unified=0 "${{ github.event.before }}..${{ github.sha }}" -- '*.c' '*.h' '*.inc' '*.cc' '*.cpp' > pr_changes.diff
+            if git fetch --no-tags --depth=1 origin "${{ github.event.before }}"; then
+              BASE="${{ github.event.before }}"
+            elif git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+              BASE="HEAD^1"
+            fi
+          fi
+          if [ -n "${BASE}" ]; then
+            git diff --unified=0 "${BASE}..HEAD" -- '*.c' '*.h' '*.inc' '*.cc' '*.cpp' > pr_changes.diff
+            git diff --name-only "${BASE}..HEAD" -- '*.c' '*.h' '*.inc' '*.cc' '*.cpp' > changed_files.txt
           fi
           if [ -s pr_changes.diff ]; then
             echo "has_diff=true" >> "$GITHUB_OUTPUT"
+            # Fail-safe: skip unbatched db/asm only when all changed C/C++ files are outside rz-asm's dependency closure.
+            NON_ASM_RE='^(librz/(bin|core|debug|diff|egg|hash|magic|search|sign|socket|demangler|bp|mark)/|binrz/(rizin|rz-bin|rz-diff|rz-find|rz-gg|rz-hash|rz-run|rz-sign|rz-ar|rz-test)/|test/)'
+            if grep -Evq "${NON_ASM_RE}" changed_files.txt; then
+              echo "needs_asm=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "needs_asm=false" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "has_diff=false" >> "$GITHUB_OUTPUT"
+            echo "needs_asm=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Install build dependencies
@@ -217,16 +256,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ccache meson ninja-build pkg-config build-essential \
+            ccache lld meson ninja-build pkg-config build-essential \
             python3 python3-yaml curl git
+          mkdir -p "${CCACHE_DIR}"
 
       - name: Cache and pre-download subprojects
         if: steps.diff.outputs.has_diff == 'true'
         uses: ./.github/actions/cache-subprojects
 
       - name: Restore ccache
+        id: ccache
         if: steps.diff.outputs.has_diff == 'true'
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: rizin-agentic-ccache-gcc-lsan-${{ runner.os }}-${{ github.sha }}
@@ -234,16 +275,31 @@ jobs:
             rizin-agentic-ccache-gcc-lsan-${{ runner.os }}-
 
       - name: Configure and compile
+        id: compile
         if: steps.diff.outputs.has_diff == 'true'
         run: |
           ccache -z
           CC="ccache gcc" CXX="ccache g++" \
             CFLAGS="-DRZ_ASSERT_STDOUT=1 -ftrivial-auto-var-init=pattern -funsigned-char -fno-omit-frame-pointer -fno-optimize-sibling-calls" \
+            LDFLAGS="-fuse-ld=lld" \
             meson setup build --prefix="${{ github.workspace }}/_pfx" \
               -Dbuildtype=debugoptimized -Db_sanitize=leak \
               -Denable_tests=true -Denable_rz_test=true --werror
           ninja -C build install
           ccache -s
+
+      - name: Save ccache
+        if: >-
+          always() &&
+          !cancelled() &&
+          github.event_name == 'push' &&
+          steps.diff.outputs.has_diff == 'true' &&
+          steps.ccache.outputs.cache-hit != 'true' &&
+          (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure')
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: rizin-agentic-ccache-gcc-lsan-${{ runner.os }}-${{ github.sha }}
 
       - name: Fetch rizin-testbins
         if: steps.diff.outputs.has_diff == 'true'
@@ -262,7 +318,13 @@ jobs:
           meson test -C build --suite unit -q --no-rebuild || true
           meson test -C build --suite integration -q --no-rebuild || true
           cd test
-          rz-test -q -t 120 -L -e db/cmd/cmd_pipe -e db/formats/pdb db/asm db/formats db/analysis db/cmd db/rzil db/json db/tools || true
+          SUITES="db/formats db/analysis db/cmd db/rzil db/json db/tools"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ steps.diff.outputs.needs_asm }}" = "true" ]; then
+            SUITES="db/asm ${SUITES}"
+          else
+            echo "Skipping db/asm under LSan (no changes in rz-asm dependency closure)"
+          fi
+          rz-test -q -t 120 -L -e db/cmd/cmd_pipe -e db/formats/pdb ${SUITES} || true
 
       - name: Archive LSan logs
         if: steps.diff.outputs.has_diff == 'true'
@@ -282,9 +344,12 @@ jobs:
 
   macos:
     needs: changes
+    # macos-15 public runners repeatedly hit a 15m02s queue timeout on routine pushes;
+    # keep macOS coverage on fork PRs and manual dispatch.
     if: >-
       github.repository == 'doomedraven/rizin' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.code == 'true')
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'))
     name: macos-clang
     runs-on: macos-15
     timeout-minutes: 45
@@ -295,13 +360,16 @@ jobs:
       - name: Install build dependencies
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: brew install ccache meson ninja pkg-config
+        run: |
+          brew install ccache meson ninja pkg-config
+          mkdir -p "${CCACHE_DIR}"
 
       - name: Cache and pre-download subprojects
         uses: ./.github/actions/cache-subprojects
 
       - name: Restore ccache
-        uses: actions/cache@v6
+        id: ccache
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: rizin-agentic-ccache-macos-clang-${{ runner.os }}-${{ github.sha }}
@@ -309,6 +377,7 @@ jobs:
             rizin-agentic-ccache-macos-clang-${{ runner.os }}-
 
       - name: Configure and compile
+        id: compile
         run: |
           ccache -z
           CC="ccache clang" CXX="ccache clang++" \
@@ -316,6 +385,18 @@ jobs:
               -Dbuildtype=release -Denable_tests=true -Denable_rz_test=false --werror
           ninja -C build install
           ccache -s
+
+      - name: Save ccache
+        if: >-
+          always() &&
+          !cancelled() &&
+          github.event_name == 'workflow_dispatch' &&
+          steps.ccache.outputs.cache-hit != 'true' &&
+          (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure')
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: rizin-agentic-ccache-macos-clang-${{ runner.os }}-${{ github.sha }}
 
       - name: Run unit tests
         run: meson test -C build --suite unit --print-errorlogs --no-rebuild
@@ -387,6 +468,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           path: rizin
+          fetch-depth: 2
       - name: Checkout rz-bindgen
         uses: actions/checkout@v7
         with:
@@ -403,7 +485,49 @@ jobs:
           working-directory: rizin
       - name: Setup rizin build
         working-directory: rizin
-        run: meson setup build
+        run: meson setup build -Denable_tests=false -Denable_rz_test=false
+      - name: Scope compile_commands.json for C-only changes
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          ZERO="0000000000000000000000000000000000000000"
+          BASE=""
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            if git -C rizin rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+              BASE="HEAD^1"
+            fi
+          elif [ "${{ github.event.before }}" != "${ZERO}" ]; then
+            if git -C rizin fetch --no-tags --depth=1 origin "${{ github.event.before }}"; then
+              BASE="${{ github.event.before }}"
+            fi
+          fi
+          if [ -z "${BASE}" ]; then
+            echo "No base SHA available; running full bindgen-linter scan"
+            exit 0
+          fi
+          git -C rizin diff --name-only "${BASE}..HEAD" > changed_files.txt
+          # Any non-test/non-subproject header or included template (.h/.inc/.in) triggers a full scan.
+          if grep -Ev '^(subprojects|test)/' changed_files.txt | grep -Eq '\.(h|inc|in)$'; then
+            echo "Header or .inc/.in changed; running full bindgen-linter scan"
+            exit 0
+          fi
+          python3 - <<'EOF'
+          import json, os, pathlib
+
+          rizin_path = os.path.abspath("rizin")
+          changed = {
+              line.strip()
+              for line in pathlib.Path("changed_files.txt").read_text(encoding="utf-8").splitlines()
+              if line.strip().endswith(".c")
+          }
+          cc_path = pathlib.Path(rizin_path) / "build" / "compile_commands.json"
+          commands = json.loads(cc_path.read_text(encoding="utf-8"))
+          filtered = [
+              cmd for cmd in commands
+              if os.path.relpath(os.path.abspath(os.path.join(cmd["directory"], cmd["file"])), rizin_path).replace(os.sep, "/") in changed
+          ]
+          cc_path.write_text(json.dumps(filtered), encoding="utf-8")
+          print(f"Scoped bindgen-linter from {len(commands)} to {len(filtered)} translation units")
+          EOF
       - name: Run rz-bindgen linter
         run: |
           python3 rz-bindgen/src/lint.py \
@@ -425,11 +549,12 @@ jobs:
       - name: Run black
         run: |
           export PATH="${HOME}/.local/bin:${PATH}"
-          find . -name "*.py" | grep -v "subprojects\|^\./skills/" | xargs black --check
+          find . -name "*.py" | grep -v "subprojects\|^\./skills/" | xargs -r black --check
       - name: Run pylint
         run: |
           export PATH="${HOME}/.local/bin:${PATH}"
-          find . -name "*.py" | grep -v "subprojects\|librz/bin/format/xnu/scripts/\|^\./skills/" | xargs -I % pylint --disable=R1737 '%'
+          # Disable R0801 (cross-file duplicate-code) to match upstream linter.yml's per-file xargs -I % semantics.
+          find . -name "*.py" -print0 | grep -zv "subprojects\|librz/bin/format/xnu/scripts/\|^\./skills/" | xargs -0 -r pylint -j 0 --disable=R1737,R0801
 
   doxygen:
     needs: changes
