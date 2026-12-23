@@ -1198,3 +1198,26 @@ EXPECT=<<EOF
        4: ]
 EOF
 RUN
+
+NAME=px and pxw reject len exceeding blocksize_max without clamping
+FILE=malloc://64
+CMDS=<<EOF
+bm 16
+px 32
+pxw 32
+px -32
+px 4
+EOF
+EXPECT=<<EOF
+- offset -   0 1  2 3  4 5  6 7  8 9  A B  C D  E F  0123456789ABCDEF
+0x00000000  0000 0000                                ....
+EOF
+EXPECT_ERR=<<EOF
+ERROR: this <len> is too big (0x20 > 0x10).
+ERROR: fail to print hexdump at 0x0
+ERROR: this <len> is too big (0x20 > 0x10).
+ERROR: fail to print dump at 0x0
+ERROR: this <len> is too big (0x20 > 0x10).
+ERROR: fail to print hexdump at 0x0
+EOF
+RUN
