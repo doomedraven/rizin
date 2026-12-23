@@ -469,7 +469,6 @@ static bool test_swift_rtti_null_guards_and_leaks(void) {
 	mu_end;
 }
 
-
 int all_tests() {
 	mu_run_test(test_swift_rtti_null_guards_and_leaks);
 	mu_run_test(test_swift5_metadata_parsing_and_rtti);

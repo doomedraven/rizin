@@ -4,12 +4,12 @@
 #include <rz_core.h>
 #include "core_private.h"
 
-#define GO_MAX_STRING_SIZE      0x4000
-#define GO_MAX_TABLE_SIZE       0x10000
-#define GO_STR_MIN_BUF_CAP      256
-#define GO_STR_MIN_FLAG_LEN     5
-#define GO_STR_MIN_CODEPOINTS   2
-#define GO_STR_UNSET_BATCH_SIZE 16
+#define GO_MAX_STRING_SIZE             0x4000
+#define GO_MAX_TABLE_SIZE              0x10000
+#define GO_STR_MIN_BUF_CAP             256
+#define GO_STR_MIN_FLAG_LEN            5
+#define GO_STR_MIN_CODEPOINTS          2
+#define GO_STR_UNSET_BATCH_SIZE        16
 #define GO_PCLNTAB_HDR_PREFIX_SIZE     8
 #define GO_PCLNTAB_HDR_MIN_SIZE        16
 #define GO_PCLNTAB_MAX_NFUNC           0x100000
