@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 doomedraven
+# SPDX-License-Identifier: LGPL-3.0-only
+
 name: Agentic CI
 
 on:
@@ -5,10 +8,15 @@ on:
     branches:
       - agentic
       - agentic-staging
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches:
+      - agentic
+      - agentic-staging
   workflow_dispatch:
 
 concurrency:
-  group: agentic-ci-${{ github.ref }}
+  group: agentic-ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:
@@ -19,7 +27,68 @@ env:
   CCACHE_NOCOMPRESS: "1"
 
 jobs:
+  changes:
+    if: github.repository == 'doomedraven/rizin'
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      yaml: ${{ steps.filter.outputs.yaml }}
+      clang_format: ${{ steps.filter.outputs.clang_format }}
+      bindgen: ${{ steps.filter.outputs.bindgen }}
+      python: ${{ steps.filter.outputs.python }}
+      doc: ${{ steps.filter.outputs.doc }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          filters: |
+            code:
+              - '**.c'
+              - '**.h'
+              - '**.in'
+              - '**.inc'
+              - '**/meson.build'
+              - 'meson_options.txt'
+              - 'subprojects/**'
+              - 'test/**'
+              - 'sys/lsan_check.py'
+              - '.github/workflows/agentic-ci.yml'
+              - '.github/actions/cache-subprojects/**'
+            yaml:
+              - 'librz/core/cmd_descs/**'
+              - 'sys/check_cmd_json_modes.py'
+              - '.github/workflows/agentic-ci.yml'
+            clang_format:
+              - '**.c'
+              - '**.h'
+              - '**.in'
+              - '**.inc'
+              - 'sys/clang-format.py'
+              - '.clang-format'
+            bindgen:
+              - '**.c'
+              - '**.h'
+              - '**.inc'
+            python:
+              - '**.py'
+              - '!skills/**'
+              - '.pylintrc'
+            doc:
+              - '**.c'
+              - '**.h'
+              - '**.inc'
+              - 'librz/**.md'
+              - 'Doxyfile'
+              - 'doc/meson.build'
+              - 'sys/doxygen.py'
+              - 'subprojects/doxygen-awesome-css.wrap'
+
   linux:
+    needs: changes
+    if: >-
+      github.repository == 'doomedraven/rizin' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.code == 'true')
     strategy:
       fail-fast: false
       matrix:
@@ -27,23 +96,25 @@ jobs:
           - name: gcc-debugoptimized
             cc: gcc
             cxx: g++
-            cflags: ""
+            cflags: "-DRZ_ASSERT_STDOUT=1"
+            asan: false
             asan_options: ""
-            meson_args: --buildtype=debugoptimized -Denable_tests=true -Denable_rz_test=true
+            meson_args: --buildtype=debugoptimized -Denable_tests=true -Denable_rz_test=true --werror
             run_rz_test: true
-          - name: clang-asan
+          - name: clang-asan-ubsan
             cc: clang
             cxx: clang++
-            cflags: "-DASAN=1 -DRZ_ASSERT_STDOUT=1"
+            cflags: "-DASAN=1 -DRZ_ASSERT_STDOUT=1 -fno-sanitize=function"
+            asan: true
             asan_options: "detect_leaks=0,allocator_may_return_null=1"
-            meson_args: --buildtype=debugoptimized -Db_lundef=false -Db_sanitize=address -Denable_tests=true -Denable_rz_test=false
+            meson_args: --buildtype=debugoptimized -Db_lundef=false -Db_sanitize=address,undefined -Denable_tests=true -Denable_rz_test=false --werror
             run_rz_test: false
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
-      - name: Checkout rizin (agentic)
-        uses: actions/checkout@v4
+      - name: Checkout rizin
+        uses: actions/checkout@v7
 
       - name: Install build dependencies
         run: |
@@ -63,7 +134,7 @@ jobs:
         uses: ./.github/actions/cache-subprojects
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: rizin-agentic-ccache-${{ matrix.name }}-${{ runner.os }}-${{ github.sha }}
@@ -72,21 +143,32 @@ jobs:
 
       - name: Configure and compile
         run: |
+          if [ "${{ matrix.asan }}" = "true" ]; then
+            sudo sysctl vm.mmap_rnd_bits=28
+          fi
           ccache -z
           CC="ccache ${{ matrix.cc }}" CXX="ccache ${{ matrix.cxx }}" CFLAGS="${{ matrix.cflags }}" \
             meson setup build --prefix="${{ github.workspace }}/_pfx" ${{ matrix.meson_args }}
           ninja -C build install
           ccache -s
 
-      - name: Fetch rizin-testbins
-        run: |
-          git clone --depth 1 https://github.com/rizinorg/rizin-testbins.git test/bins
-
-      - name: Run unit and integration tests
+      - name: Run unit tests
         env:
           ASAN_OPTIONS: ${{ matrix.asan_options }}
         run: |
-          meson test -C build --print-errorlogs --no-rebuild
+          meson test -C build --suite unit --print-errorlogs --no-rebuild
+
+      - name: Fetch rizin-testbins
+        uses: actions/checkout@v7
+        with:
+          repository: rizinorg/rizin-testbins
+          path: test/bins
+
+      - name: Run integration tests
+        env:
+          ASAN_OPTIONS: ${{ matrix.asan_options }}
+        run: |
+          meson test -C build --suite integration --print-errorlogs --no-rebuild
 
       - name: Run full rz-test suite
         if: matrix.run_rz_test
@@ -95,3 +177,280 @@ jobs:
           export PATH="${{ github.workspace }}/_pfx/bin:${PATH}"
           export LD_LIBRARY_PATH="${{ github.workspace }}/_pfx/lib/x86_64-linux-gnu:${{ github.workspace }}/_pfx/lib"
           rz-test -t 120 -L -e db/cmd/cmd_pipe -e db/formats/pdb db/asm db/formats db/analysis db/cmd db/rzil db/json db/tools
+
+  linux-lsan:
+    needs: changes
+    if: >-
+      github.repository == 'doomedraven/rizin' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.code == 'true')
+    name: gcc-lsan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LSAN_LOGS_DIR: /tmp/lsan_logs
+    steps:
+      - name: Checkout rizin
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Generate unified=0 diff
+        id: diff
+        run: |
+          ZERO="0000000000000000000000000000000000000000"
+          if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+              git diff --unified=0 HEAD^1..HEAD -- '*.c' '*.h' '*.inc' '*.cc' '*.cpp' > pr_changes.diff
+            fi
+          elif [ "${{ github.event.before }}" != "${ZERO}" ]; then
+            git fetch --no-tags --depth=1 origin "${{ github.event.before }}"
+            git diff --unified=0 "${{ github.event.before }}..${{ github.sha }}" -- '*.c' '*.h' '*.inc' '*.cc' '*.cpp' > pr_changes.diff
+          fi
+          if [ -s pr_changes.diff ]; then
+            echo "has_diff=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_diff=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install build dependencies
+        if: steps.diff.outputs.has_diff == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ccache meson ninja-build pkg-config build-essential \
+            python3 python3-yaml curl git
+
+      - name: Cache and pre-download subprojects
+        if: steps.diff.outputs.has_diff == 'true'
+        uses: ./.github/actions/cache-subprojects
+
+      - name: Restore ccache
+        if: steps.diff.outputs.has_diff == 'true'
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: rizin-agentic-ccache-gcc-lsan-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            rizin-agentic-ccache-gcc-lsan-${{ runner.os }}-
+
+      - name: Configure and compile
+        if: steps.diff.outputs.has_diff == 'true'
+        run: |
+          ccache -z
+          CC="ccache gcc" CXX="ccache g++" \
+            CFLAGS="-DRZ_ASSERT_STDOUT=1 -ftrivial-auto-var-init=pattern -funsigned-char -fno-omit-frame-pointer -fno-optimize-sibling-calls" \
+            meson setup build --prefix="${{ github.workspace }}/_pfx" \
+              -Dbuildtype=debugoptimized -Db_sanitize=leak \
+              -Denable_tests=true -Denable_rz_test=true --werror
+          ninja -C build install
+          ccache -s
+
+      - name: Fetch rizin-testbins
+        if: steps.diff.outputs.has_diff == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: rizinorg/rizin-testbins
+          path: test/bins
+
+      - name: Collect LSan logs
+        if: steps.diff.outputs.has_diff == 'true'
+        run: |
+          mkdir -p "${LSAN_LOGS_DIR}"
+          export PATH="${{ github.workspace }}/_pfx/bin:${PATH}"
+          export LD_LIBRARY_PATH="${{ github.workspace }}/_pfx/lib/x86_64-linux-gnu:${{ github.workspace }}/_pfx/lib"
+          export LSAN_OPTIONS="log_path=${LSAN_LOGS_DIR}/leaks"
+          meson test -C build --suite unit -q --no-rebuild || true
+          meson test -C build --suite integration -q --no-rebuild || true
+          cd test
+          rz-test -q -t 120 -L -e db/cmd/cmd_pipe -e db/formats/pdb db/asm db/formats db/analysis db/cmd db/rzil db/json db/tools || true
+
+      - name: Archive LSan logs
+        if: steps.diff.outputs.has_diff == 'true'
+        run: tar czf lsan_reports.tgz "${LSAN_LOGS_DIR}"
+
+      - name: Upload LSan logs
+        if: steps.diff.outputs.has_diff == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: lsan_logs
+          path: lsan_reports.tgz
+          retention-days: 7
+
+      - name: Check for new leaks
+        if: steps.diff.outputs.has_diff == 'true'
+        run: python3 sys/lsan_check.py pr_changes.diff "${LSAN_LOGS_DIR}"
+
+  macos:
+    needs: changes
+    if: >-
+      github.repository == 'doomedraven/rizin' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.code == 'true')
+    name: macos-clang
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout rizin
+        uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install ccache meson ninja pkg-config
+
+      - name: Cache and pre-download subprojects
+        uses: ./.github/actions/cache-subprojects
+
+      - name: Restore ccache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: rizin-agentic-ccache-macos-clang-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            rizin-agentic-ccache-macos-clang-${{ runner.os }}-
+
+      - name: Configure and compile
+        run: |
+          ccache -z
+          CC="ccache clang" CXX="ccache clang++" \
+            meson setup build --prefix="${{ github.workspace }}/_pfx" \
+              -Dbuildtype=release -Denable_tests=true -Denable_rz_test=false --werror
+          ninja -C build install
+          ccache -s
+
+      - name: Run unit tests
+        run: meson test -C build --suite unit --print-errorlogs --no-rebuild
+
+      - name: Fetch rizin-testbins
+        uses: actions/checkout@v7
+        with:
+          repository: rizinorg/rizin-testbins
+          path: test/bins
+
+      - name: Run integration tests
+        run: meson test -C build --suite integration --print-errorlogs --no-rebuild
+
+  clang-format:
+    needs: changes
+    if: >-
+      github.repository == 'doomedraven/rizin' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.clang_format == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install clang-format-20
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-format-20 python3-git
+          sudo update-alternatives --install /usr/bin/clang-format clang-format /usr/bin/clang-format-20 200
+      - name: Run clang-format
+        run: |
+          clang-format --version
+          python3 sys/clang-format.py --check --verbose
+
+  cmd-descs-yaml:
+    needs: changes
+    if: >-
+      github.repository == 'doomedraven/rizin' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.yaml == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends yamllint python3-yaml
+      - name: Check yamllint
+        run: |
+          yamllint -d "{rules: {line-length: {max: 120}}}" ./librz/core/cmd_descs/*.yaml
+      - name: Check sync between yaml and C/H files
+        run: |
+          ./librz/core/cmd_descs/cmd_descs_generate.py --output-dir /tmp ./librz/core/cmd_descs/*.yaml
+          diff /tmp/cmd_descs.c ./librz/core/cmd_descs/cmd_descs.c
+          diff /tmp/cmd_descs.h ./librz/core/cmd_descs/cmd_descs.h
+      - name: Check JSON output modes of new commands
+        if: github.event_name == 'pull_request'
+        run: ./sys/check_cmd_json_modes.py --base HEAD^1
+
+  bindgen-linter:
+    needs: changes
+    if: >-
+      github.repository == 'doomedraven/rizin' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.bindgen == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout rizin
+        uses: actions/checkout@v7
+        with:
+          path: rizin
+      - name: Checkout rz-bindgen
+        uses: actions/checkout@v7
+        with:
+          repository: rizinorg/rz-bindgen
+          path: rz-bindgen
+          ref: dev
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libclang-18-dev clang meson ninja-build
+      - name: Cache and pre-download subprojects
+        uses: ./rizin/.github/actions/cache-subprojects
+        with:
+          working-directory: rizin
+      - name: Setup rizin build
+        working-directory: rizin
+        run: meson setup build
+      - name: Run rz-bindgen linter
+        run: |
+          python3 rz-bindgen/src/lint.py \
+            --clang-path "/usr/lib/llvm-18/lib" \
+            --clang-args "-resource-dir=$(clang -print-resource-dir) " \
+            --rizin-path rizin
+
+  python-lint:
+    needs: changes
+    if: >-
+      github.repository == 'doomedraven/rizin' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.python == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install black and pylint
+        run: python3 -m pip install --user --break-system-packages black pylint
+      - name: Run black
+        run: |
+          export PATH="${HOME}/.local/bin:${PATH}"
+          find . -name "*.py" | grep -v "subprojects\|^\./skills/" | xargs black --check
+      - name: Run pylint
+        run: |
+          export PATH="${HOME}/.local/bin:${PATH}"
+          find . -name "*.py" | grep -v "subprojects\|librz/bin/format/xnu/scripts/\|^\./skills/" | xargs -I % pylint --disable=R1737 '%'
+
+  doxygen:
+    needs: changes
+    if: >-
+      github.repository == 'doomedraven/rizin' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.doc == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends doxygen meson ninja-build
+      - name: Cache and pre-download subprojects
+        uses: ./.github/actions/cache-subprojects
+        with:
+          skip-wraps: "capstone-v6.wrap"
+          cache-suffix: "doc"
+      - name: Build documentation
+        run: |
+          doxygen --version
+          meson setup build -Denable_doc=true -Denable_tests=false -Denable_rz_test=false -Dwerror=true
+          ninja -C build doc
