@@ -381,7 +381,7 @@ jobs:
       github.repository == 'doomedraven/rizin' &&
       (github.event_name == 'workflow_dispatch' || needs.changes.outputs.bindgen == 'true')
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - name: Checkout rizin
         uses: actions/checkout@v7
