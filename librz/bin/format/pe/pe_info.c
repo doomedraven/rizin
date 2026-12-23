@@ -640,13 +640,25 @@ struct rz_bin_pe_addr_t *PE_(rz_bin_pe_get_entrypoint)(RzBinPEObj *bin) {
 	return entry;
 }
 
+static bool pe_is_efi_subsystem(ut16 subsystem) {
+	switch (subsystem) {
+	case PE_IMAGE_SUBSYSTEM_EFI_APPLICATION:
+	case PE_IMAGE_SUBSYSTEM_EFI_BOOT_SERVICE_DRIVER:
+	case PE_IMAGE_SUBSYSTEM_EFI_RUNTIME_DRIVER:
+	case PE_IMAGE_SUBSYSTEM_EFI_ROM:
+		return true;
+	default:
+		return false;
+	}
+}
+
 ut64 PE_(rz_bin_pe_get_image_base)(RzBinPEObj *bin) {
 	ut64 imageBase = 0;
 	if (!bin || !bin->nt_headers) {
 		return 0LL;
 	}
 	imageBase = bin->nt_headers->optional_header.ImageBase;
-	if (!imageBase) {
+	if (!imageBase && !pe_is_efi_subsystem(bin->nt_headers->optional_header.Subsystem)) {
 		// this should only happens with messed up binaries
 		// XXX this value should be user defined by bin.baddr
 		// but from here we can not access config API
