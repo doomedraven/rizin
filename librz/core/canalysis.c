@@ -2338,6 +2338,7 @@ static void analysis_pe_base_reloc_xrefs(RzCore *core) {
 	}
 	const ut64 raw_ba = rz_bin_get_baddr(core->bin);
 	const ut64 ba = (raw_ba == UT64_MAX) ? 0 : raw_ba;
+	const bool is_x86 = rz_asm_is_arch(core->rasm, "x86");
 	const bool can_search_string = rz_config_get_b(core->config, "analysis.strings");
 	const RzBinRelocStorage *relocs = o->relocs;
 	for (size_t i = 0; i < relocs->relocs_count; i++) {
@@ -2360,6 +2361,13 @@ static void analysis_pe_base_reloc_xrefs(RzCore *core) {
 			continue;
 		}
 		const ut64 addr = ba + reloc->vaddr;
+		const RzIOMap *src_map = rz_io_map_get(core->io, addr);
+		if (!src_map) {
+			continue;
+		}
+		if ((src_map->perm & RZ_PERM_X) && (is_x86 || (addr % ptr_size) != 0)) {
+			continue;
+		}
 		ut8 buf[8] = { 0 };
 		if (rz_io_nread_at(core->io, addr, buf, (int)ptr_size) != (int)ptr_size) {
 			continue;
