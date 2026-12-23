@@ -787,7 +787,7 @@ ARGS=-a v850 -c e2v3 -d
 FILE=80073300
 EXPECT=<<EOF
 invalid
-sldb 0[ep] r6
+sldb 7[ep] r6
 
 EOF
 RUN
