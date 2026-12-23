@@ -17,6 +17,7 @@ if get_option('enable_tests')
   tests = {
     'addr_interval': [],
     'agraph': [rz_arch_dep, rz_cons_dep, rz_core_dep],
+    'analysis_avr': [rz_arch_dep, rz_io_dep],
     'analysis_block': [rz_arch_dep],
     'analysis_cc': [rz_arch_dep],
     'analysis_class_graph': all_unit_deps,

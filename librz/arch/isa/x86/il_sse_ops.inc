@@ -1688,40 +1688,6 @@ IL_LIFTER(psubusw) {
 }
 
 /**
- * \brief Lift scalar floating-point comparison setting EFLAGS (`UCOMISS`/`UCOMISD`/`COMISS`/`COMISD`).
- *
- * Unordered (NaN): `ZF=1, PF=1, CF=1`; equal: `ZF=1, PF=0, CF=0`;
- * less-than: `ZF=0, PF=0, CF=1`; greater-than: `ZF=0, PF=0, CF=0`; `OF=AF=SF=0`.
- */
-static RzILOpEffect *x86_il_sse_ucomi(const X86ILIns *ins, ut64 pc, RzAnalysis *analysis, RzFloatFormat fmt) {
-	if (!x86_il_check_scalar_xmm_binop(ins, analysis)) {
-		return NULL;
-	}
-	RzILOpFloat *dst = x86_il_get_scalar_floating_op(ins->operands[0], fmt, analysis->bits, pc);
-	RzILOpFloat *src = x86_il_get_scalar_floating_op(ins->operands[1], fmt, analysis->bits, pc);
-	return SEQ9(
-		SETL("_a", dst),
-		SETL("_b", src),
-		SETL("_unord", OR(IS_FNAN(VARL("_a")), IS_FNAN(VARL("_b")))),
-		SETG(EFLAGS(ZF), OR(VARL("_unord"), FEQ(VARL("_a"), VARL("_b")))),
-		SETG(EFLAGS(PF), VARL("_unord")),
-		SETG(EFLAGS(CF), OR(VARL("_unord"), FLT(VARL("_a"), VARL("_b")))),
-		SETG(EFLAGS(OF), IL_FALSE),
-		SETG(EFLAGS(AF), IL_FALSE),
-		SETG(EFLAGS(SF), IL_FALSE));
-}
-
-/** UCOMISS / COMISS: Compare low single-precision floats and set EFLAGS. */
-IL_LIFTER(ucomiss) {
-	return x86_il_sse_ucomi(ins, pc, analysis, RZ_FLOAT_IEEE754_BIN_32);
-}
-
-/** UCOMISD / COMISD: Compare low double-precision floats and set EFLAGS. */
-IL_LIFTER(ucomisd) {
-	return x86_il_sse_ucomi(ins, pc, analysis, RZ_FLOAT_IEEE754_BIN_64);
-}
-
-/**
  * \brief Lift scalar floating-point square root (`SQRTSS`, `SQRTSD`); upper bits of dest preserved.
  */
 static RzILOpEffect *x86_il_sse_scalar_sqrt(const X86ILIns *ins, ut64 pc, RzAnalysis *analysis, RzFloatFormat fmt) {
@@ -1979,5 +1945,60 @@ IL_LIFTER(cmppd) {
 #undef X86_PSHUFD_LANES
 #undef X86_XMM_BYTES
 #undef X86_XMM_BITS
+
+/* Scalar comparisons: COMISD, COMISS, UCOMISD, UCOMISS and their VEX versions */
+
+/**
+ * \brief Compare the low scalar floats of the two operands and set the EFLAGS.
+ *
+ * | result        | ZF | PF | CF |
+ * | unordered     |  1 |  1 |  1 |
+ * | first greater |  0 |  0 |  0 |
+ * | first smaller |  0 |  0 |  1 |
+ * | equal         |  1 |  0 |  0 |
+ *
+ * OF, SF and AF are cleared. The operands are unordered when one of them is a NaN.
+ *
+ * \param ins The instruction to lift.
+ * \param pc The address of the instruction.
+ * \param analysis The current RzAnalysis.
+ * \param fmt The format of the operands.
+ *
+ * \return The effect which sets the flags.
+ */
+static RZ_OWN RzILOpEffect *x86_il_scalar_compare(RZ_NONNULL const X86ILIns *ins, ut64 pc, RZ_NONNULL RzAnalysis *analysis, RzFloatFormat fmt) {
+	/* The operands are saved, so the memory is read only once. */
+	RzILOpEffect *op1 = SETL("_op1", x86_il_get_scalar_floating_op(ins->operands[0], fmt, analysis->bits, pc));
+	RzILOpEffect *op2 = SETL("_op2", x86_il_get_scalar_floating_op(ins->operands[1], fmt, analysis->bits, pc));
+	RzILOpEffect *unordered = SETL("_unordered", OR(IS_FNAN(VARL("_op1")), IS_FNAN(VARL("_op2"))));
+
+	RzILOpBool *equal = INV(OR(FORDER(VARL("_op1"), VARL("_op2")), FORDER(VARL("_op2"), VARL("_op1"))));
+	RzILOpEffect *set_flags = SEQ3(
+		SETG(EFLAGS(ZF), OR(VARL("_unordered"), equal)),
+		SETG(EFLAGS(PF), VARL("_unordered")),
+		SETG(EFLAGS(CF), OR(VARL("_unordered"), FORDER(VARL("_op1"), VARL("_op2")))));
+	RzILOpEffect *clear_flags = SEQ3(
+		SETG(EFLAGS(OF), IL_FALSE),
+		SETG(EFLAGS(SF), IL_FALSE),
+		SETG(EFLAGS(AF), IL_FALSE));
+
+	return SEQ5(op1, op2, unordered, set_flags, clear_flags);
+}
+
+/**
+ * COMISD, UCOMISD, VCOMISD, VUCOMISD
+ * Compare the low double precision floating point values and set the EFLAGS
+ */
+IL_LIFTER(comisd) {
+	return x86_il_scalar_compare(ins, pc, analysis, RZ_FLOAT_IEEE754_BIN_64);
+}
+
+/**
+ * COMISS, UCOMISS, VCOMISS, VUCOMISS
+ * Compare the low single precision floating point values and set the EFLAGS
+ */
+IL_LIFTER(comiss) {
+	return x86_il_scalar_compare(ins, pc, analysis, RZ_FLOAT_IEEE754_BIN_32);
+}
 
 #include <rz_il/rz_il_opbuilder_end.h>

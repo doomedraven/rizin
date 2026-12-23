@@ -243,9 +243,119 @@ IL_LIFTER(bsf) {
 }
 
 /**
+ * \brief What a bit test instruction does to the bit, after its copy into CF.
+ */
+typedef enum {
+	X86_BIT_TEST_KEEP, ///< BT
+	X86_BIT_TEST_COMPLEMENT, ///< BTC
+	X86_BIT_TEST_RESET, ///< BTR
+	X86_BIT_TEST_SET, ///< BTS
+} X86BitTest;
+
+/**
+ * \brief Copy a bit of the first operand into CF, then keep, complement, reset or set it.
+ *
+ * The bit offset is the second operand modulo the size of the first one, except when the
+ * first one is in memory and the offset in a register: then the offset is signed and it
+ * selects any bit of the memory from the address of the operand.
+ *
+ * \param ins The instruction to lift.
+ * \param pc The address of the instruction.
+ * \param analysis The current RzAnalysis.
+ * \param action What to do with the bit.
+ *
+ * \return The effect of the instruction.
+ */
+static RZ_OWN RzILOpEffect *x86_il_bit_test(RZ_NONNULL const X86ILIns *ins, ut64 pc, RZ_NONNULL RzAnalysis *analysis, X86BitTest action) {
+	const X86Op *dst = &ins->operands[0];
+	const X86Op *src = &ins->operands[1];
+	const ut32 width = dst->size * BITS_PER_BYTE;
+	const bool is_mem = dst->type == X86_OP_MEM;
+
+	RzILOpEffect *set_offset = NULL;
+	RzILOpPure *addr = is_mem ? x86_il_get_memaddr(dst->mem) : NULL;
+	if (src->type == X86_OP_IMM) {
+		set_offset = SETL("_offset", UN(width, src->imm.value.u & (width - 1)));
+	} else {
+		set_offset = SETL("_offset", LOGAND(x86_il_get_op(1), UN(width, width - 1)));
+		if (is_mem) {
+			/* address of the element with the bit: (offset >> log2(width)) * (width / 8) */
+			const ut8 log2_width = width == 64 ? 6 : (width == 32 ? 5 : 4);
+			RzILOpBitVector *element = SHIFTRA(x86_il_get_op(1), UN(8, log2_width));
+			RzILOpBitVector *distance = SHIFTL0(element, UN(8, log2_width - 3));
+			addr = ADD(addr, SIGNED(analysis->bits, distance));
+		}
+	}
+
+	RzILOpEffect *set_value = SETL("_value", is_mem ? LOADW(width, VARL("_addr")) : x86_il_get_op(0));
+	RzILOpEffect *set_cf = SETG(EFLAGS(CF), LSB(SHIFTR0(VARL("_value"), VARL("_offset"))));
+	RzILOpEffect *test = SEQ3(set_offset, set_value, set_cf);
+	if (is_mem) {
+		test = SEQ2(SETL("_addr", addr), test);
+	}
+
+	RzILOpBitVector *mask = SHIFTL0(UN(width, 1), VARL("_offset"));
+	RzILOpBitVector *result = NULL;
+	switch (action) {
+	default:
+		rz_warn_if_reached();
+		/* fall through */
+	case X86_BIT_TEST_KEEP:
+		rz_il_op_pure_free(mask);
+		return test;
+	case X86_BIT_TEST_COMPLEMENT:
+		result = LOGXOR(VARL("_value"), mask);
+		break;
+	case X86_BIT_TEST_RESET:
+		result = LOGAND(VARL("_value"), LOGNOT(mask));
+		break;
+	case X86_BIT_TEST_SET:
+		result = LOGOR(VARL("_value"), mask);
+		break;
+	}
+	return SEQ2(test, is_mem ? STOREW(VARL("_addr"), result) : x86_il_set_op(0, result));
+}
+
+/**
+ * BT
+ * Bit test
+ * Encoding: MR, MI
+ */
+IL_LIFTER(bt) {
+	return x86_il_bit_test(ins, pc, analysis, X86_BIT_TEST_KEEP);
+}
+
+/**
+ * BTC
+ * Bit test and complement
+ * Encoding: MR, MI
+ */
+IL_LIFTER(btc) {
+	return x86_il_bit_test(ins, pc, analysis, X86_BIT_TEST_COMPLEMENT);
+}
+
+/**
+ * BTR
+ * Bit test and reset
+ * Encoding: MR, MI
+ */
+IL_LIFTER(btr) {
+	return x86_il_bit_test(ins, pc, analysis, X86_BIT_TEST_RESET);
+}
+
+/**
+ * BTS
+ * Bit test and set
+ * Encoding: MR, MI
+ */
+IL_LIFTER(bts) {
+	return x86_il_bit_test(ins, pc, analysis, X86_BIT_TEST_SET);
+}
+
+/**
  * CBW
- * Convert byte to word (sign-extend AL into AX)
- * 98 | Valid | Valid
+ * Convert byte to word (sign extension)
+ * 66 98 | Valid | Valid
  */
 IL_LIFTER(cbw) {
 	return x86_il_set_reg(X86_REG_AX, SIGNED(16, x86_il_get_reg(X86_REG_AL)));
@@ -253,59 +363,50 @@ IL_LIFTER(cbw) {
 
 /**
  * CWDE
- * Convert word to doubleword (sign-extend AX into EAX)
+ * Convert word to doubleword (sign extension)
  * 98 | Valid | Valid
  */
 IL_LIFTER(cwde) {
-	if (analysis->bits < 32) {
-		return EMPTY();
-	}
 	return x86_il_set_reg(X86_REG_EAX, SIGNED(32, x86_il_get_reg(X86_REG_AX)));
 }
 
 /**
  * CDQE
- * Convert doubleword to quadword (sign-extend EAX into RAX)
+ * Convert doubleword to quadword (sign extension)
  * REX.W + 98 | Valid | N.E.
  */
 IL_LIFTER(cdqe) {
-	if (analysis->bits < 64) {
-		return EMPTY();
-	}
 	return x86_il_set_reg(X86_REG_RAX, SIGNED(64, x86_il_get_reg(X86_REG_EAX)));
 }
 
 /**
  * CWD
- * Convert word to doubleword (sign-extend AX into DX:AX)
- * 99 | Valid | Valid
+ * Convert word to doubleword (DX:AX)
+ * 66 99 | Valid | Valid
  */
 IL_LIFTER(cwd) {
-	return x86_il_set_reg(X86_REG_DX, ITE(MSB(x86_il_get_reg(X86_REG_AX)), U16(0xffff), U16(0)));
+	/* every bit of the destination is the sign of the source */
+	return x86_il_set_reg(X86_REG_DX, SHIFTRA(x86_il_get_reg(X86_REG_AX), U8(15)));
 }
 
 /**
  * CDQ
- * Convert doubleword to quadword (sign-extend EAX into EDX:EAX)
+ * Convert doubleword to quadword (EDX:EAX)
  * 99 | Valid | Valid
  */
 IL_LIFTER(cdq) {
-	if (analysis->bits < 32) {
-		return EMPTY();
-	}
-	return x86_il_set_reg(X86_REG_EDX, ITE(MSB(x86_il_get_reg(X86_REG_EAX)), U32(0xffffffff), U32(0)));
+	/* every bit of the destination is the sign of the source */
+	return x86_il_set_reg(X86_REG_EDX, SHIFTRA(x86_il_get_reg(X86_REG_EAX), U8(31)));
 }
 
 /**
  * CQO
- * Convert quadword to octaword (sign-extend RAX into RDX:RAX)
+ * Convert quadword to double quadword (RDX:RAX)
  * REX.W + 99 | Valid | N.E.
  */
 IL_LIFTER(cqo) {
-	if (analysis->bits < 64) {
-		return EMPTY();
-	}
-	return x86_il_set_reg(X86_REG_RDX, ITE(MSB(x86_il_get_reg(X86_REG_RAX)), U64(0xffffffffffffffffULL), U64(0)));
+	/* every bit of the destination is the sign of the source */
+	return x86_il_set_reg(X86_REG_RDX, SHIFTRA(x86_il_get_reg(X86_REG_RAX), U8(63)));
 }
 
 /**
@@ -664,68 +765,75 @@ IL_LIFTER(dec) {
 }
 
 /**
+ * \brief Lifts the unsigned and the signed divisions (DIV and IDIV)
+ *
+ * The dividend is twice as wide as the divisor (AX, DX:AX, EDX:EAX or RDX:RAX).
+ * A division by zero, or a quotient which does not fit in its register, raises #DE
+ * on the CPU; here these cases leave the registers unchanged.
+ *
+ * \param ins instruction; its only operand is the divisor
+ * \param pc address of the instruction
+ * \param analysis current RzAnalysis, for the bitness
+ * \param is_signed true for IDIV, false for DIV
+ * \return the effect, or NULL when the size of the operand is invalid
+ */
+static RZ_OWN RZ_NULLABLE RzILOpEffect *x86_il_div_helper(RZ_NONNULL RZ_BORROW const X86ILIns *ins, ut64 pc, RZ_NONNULL RZ_BORROW RzAnalysis *analysis, bool is_signed) {
+	X86Reg low = X86_REG_NONE;
+	X86Reg high = X86_REG_NONE;
+
+	switch (ins->operands[0].size) {
+	case 1:
+		/* Word/Byte operation: the remainder goes in AH */
+		low = X86_REG_AL;
+		high = X86_REG_AH;
+		break;
+	case 2:
+		/* Doubleword/Word operation */
+		low = X86_REG_AX;
+		high = X86_REG_DX;
+		break;
+	case 4:
+		/* Quadword/Doubleword operation */
+		low = X86_REG_EAX;
+		high = X86_REG_EDX;
+		break;
+	case 8:
+		/* Doublequadword/Quadword operation */
+		low = X86_REG_RAX;
+		high = X86_REG_RDX;
+		break;
+	default:
+		RZ_LOG_ERROR("RzIL: x86: %s: Invalid operand size\n", is_signed ? "IDIV" : "DIV");
+		return NULL;
+	}
+
+	const ut32 size = ins->operands[0].size * BITS_PER_BYTE;
+	const ut32 wide = size * 2;
+
+	/* The sizes of the dividend and of the divisor need to match */
+	RzILOpPure *divisor = x86_il_get_op(0);
+	RzILOpEffect *src = SETL("_src", is_signed ? SIGNED(wide, divisor) : UNSIGNED(wide, divisor));
+	RzILOpEffect *dividend = SETL("_dividend", size == 8 ? x86_il_get_reg(X86_REG_AX) : APPEND(x86_il_get_reg(high), x86_il_get_reg(low)));
+	RzILOpEffect *quotient = SETL("_quotient", is_signed ? SDIV(VARL("_dividend"), VARL("_src")) : DIV(VARL("_dividend"), VARL("_src")));
+	/* The remainder has the sign of the dividend, while the one of SMOD depends also on the sign of the divisor */
+	RzILOpPure *remainder = is_signed ? SUB(VARL("_dividend"), MUL(VARL("_quotient"), VARL("_src"))) : MOD(VARL("_dividend"), VARL("_src"));
+
+	RzILOpPure *truncated = UNSIGNED(size, VARL("_quotient"));
+	RzILOpPure *fits = EQ(is_signed ? SIGNED(wide, truncated) : UNSIGNED(wide, truncated), VARL("_quotient"));
+	RzILOpEffect *set_regs = SEQ2(
+		x86_il_set_reg(low, UNSIGNED(size, VARL("_quotient"))),
+		x86_il_set_reg(high, UNSIGNED(size, remainder)));
+
+	return SEQ2(src, BRANCH(IS_ZERO(VARL("_src")), NULL, SEQ3(dividend, quotient, BRANCH(fits, set_regs, NULL))));
+}
+
+/**
  * DIV
  * Unsigned division
  * One operand (memory address), used as the divisor
  */
 IL_LIFTER(div) {
-	RzILOpEffect *ret = NULL;
-
-	switch (ins->operands[0].size) {
-	case 1: {
-		/* Word/Byte operation */
-		RzILOpEffect *ax = SETL("_ax", x86_il_get_reg(X86_REG_AX));
-		RzILOpEffect *temp = SETL("_temp", UNSIGNED(8, DIV(VARL("_ax"), VARL("_src"))));
-
-		RzILOpPure *cond = UGT(VARL("_temp"), UN(8, 0xff));
-		RzILOpEffect *else_cond = SEQ2(x86_il_set_reg(X86_REG_AL, VARL("_temp")), x86_il_set_reg(X86_REG_AH, MOD(VARL("_ax"), VARL("_src"))));
-
-		ret = SEQ3(ax, temp, BRANCH(cond, NULL, else_cond));
-		break;
-	}
-	case 2: {
-		/* Doubleword/Word operation */
-		RzILOpEffect *dxax = SETL("_dxax", LOGOR(SHIFTL0(UNSIGNED(32, x86_il_get_reg(X86_REG_DX)), UN(8, 16)), UNSIGNED(32, x86_il_get_reg(X86_REG_AX))));
-		RzILOpEffect *temp = SETL("_temp", UNSIGNED(16, DIV(VARL("_dxax"), VARL("_src"))));
-
-		RzILOpPure *cond = UGT(VARL("_temp"), UN(16, 0xffff));
-		RzILOpEffect *else_cond = SEQ2(x86_il_set_reg(X86_REG_AX, VARL("_temp")), x86_il_set_reg(X86_REG_DX, MOD(VARL("_dxax"), VARL("_src"))));
-
-		ret = SEQ3(dxax, temp, BRANCH(cond, NULL, else_cond));
-		break;
-	}
-	case 4: {
-		/* Quadword/Doubleword operation */
-		RzILOpEffect *edxeax = SETL("_edxeax", LOGOR(SHIFTL0(UNSIGNED(64, x86_il_get_reg(X86_REG_EDX)), UN(8, 32)), UNSIGNED(64, x86_il_get_reg(X86_REG_EAX))));
-		RzILOpEffect *temp = SETL("_temp", UNSIGNED(32, DIV(VARL("_edxeax"), VARL("_src"))));
-
-		RzILOpPure *cond = UGT(VARL("_temp"), UN(32, 0xffffffffULL));
-		RzILOpEffect *else_cond = SEQ2(x86_il_set_reg(X86_REG_AX, VARL("_temp")), x86_il_set_reg(X86_REG_DX, MOD(VARL("_edxeax"), VARL("_src"))));
-
-		ret = SEQ3(edxeax, temp, BRANCH(cond, NULL, else_cond));
-		break;
-	}
-	case 8: {
-		/* Doublequadword/Quadword operation */
-		RzILOpEffect *rdxrax = SETL("_rdxrax", LOGOR(SHIFTL0(UNSIGNED(128, x86_il_get_reg(X86_REG_RDX)), UN(8, 64)), UNSIGNED(128, x86_il_get_reg(X86_REG_RAX))));
-		RzILOpEffect *temp = SETL("_temp", UNSIGNED(64, DIV(VARL("_rdxrax"), VARL("_src"))));
-
-		RzILOpPure *cond = UGT(VARL("_temp"), UN(64, 0xffffffffffffffffULL));
-		RzILOpEffect *else_cond = SEQ2(x86_il_set_reg(X86_REG_AX, VARL("_temp")), x86_il_set_reg(X86_REG_DX, MOD(VARL("_rdxrax"), VARL("_src"))));
-
-		ret = SEQ3(rdxrax, temp, BRANCH(cond, NULL, else_cond));
-		break;
-	}
-	default:
-		RZ_LOG_ERROR("RzIL: x86: DIV: Invalid operand size\n");
-		return NULL;
-	}
-
-	/* We need the divisor to be as wide as the operand, since the sizes of the dividend and the divisor need to match */
-	RzILOpEffect *op = SETL("_src", UNSIGNED(ins->operands[0].size * 2 * BITS_PER_BYTE, x86_il_get_op(0)));
-
-	/* Check if the operand is zero, return NULL if it is (to avoid divide by zero) */
-	return SEQ2(op, BRANCH(IS_ZERO(VARL("_src")), NULL, ret));
+	return x86_il_div_helper(ins, pc, analysis, false);
 }
 
 /**
@@ -755,63 +863,7 @@ void label_halt(RzILVM *vm, RzILOpEffect *op) {
  * One operand (memory address), used as the divisor
  */
 IL_LIFTER(idiv) {
-	RzILOpEffect *ret = NULL;
-
-	switch (ins->operands[0].size) {
-	case 1: {
-		/* Word/Byte operation */
-		RzILOpEffect *ax = SETL("_ax", x86_il_get_reg(X86_REG_AX));
-		RzILOpEffect *temp = SETL("_temp", UNSIGNED(8, SDIV(VARL("_ax"), VARL("_src"))));
-
-		RzILOpPure *cond = OR(SGT(VARL("_temp"), UN(8, 0x7f)), SLT(VARL("_temp"), UN(8, 0x80)));
-		RzILOpEffect *else_cond = SEQ2(x86_il_set_reg(X86_REG_AL, VARL("_temp")), x86_il_set_reg(X86_REG_AH, SMOD(VARL("_ax"), VARL("_src"))));
-
-		ret = SEQ3(ax, temp, BRANCH(cond, NULL, else_cond));
-		break;
-	}
-	case 2: {
-		/* Doubleword/Word operation */
-		RzILOpEffect *dxax = SETL("_dxax", LOGOR(SHIFTL0(UNSIGNED(32, x86_il_get_reg(X86_REG_DX)), UN(8, 16)), UNSIGNED(32, x86_il_get_reg(X86_REG_AX))));
-		RzILOpEffect *temp = SETL("_temp", UNSIGNED(16, SDIV(VARL("_dxax"), VARL("_src"))));
-
-		RzILOpPure *cond = OR(SGT(VARL("_temp"), UN(16, 0x7fff)), SLT(VARL("_temp"), UN(16, 0x8000)));
-		RzILOpEffect *else_cond = SEQ2(x86_il_set_reg(X86_REG_AX, VARL("_temp")), x86_il_set_reg(X86_REG_DX, SMOD(VARL("_dxax"), VARL("_src"))));
-
-		ret = SEQ3(dxax, temp, BRANCH(cond, NULL, else_cond));
-		break;
-	}
-	case 4: {
-		/* Quadword/Doubleword operation */
-		RzILOpEffect *edxeax = SETL("_edxeax", LOGOR(SHIFTL0(UNSIGNED(64, x86_il_get_reg(X86_REG_EDX)), UN(8, 32)), UNSIGNED(64, x86_il_get_reg(X86_REG_EAX))));
-		RzILOpEffect *temp = SETL("_temp", UNSIGNED(32, SDIV(VARL("_edxeax"), VARL("_src"))));
-
-		RzILOpPure *cond = OR(SGT(VARL("_temp"), UN(32, 0x7fffffffULL)), SLT(VARL("_temp"), UN(32, 0x80000000ULL)));
-		RzILOpEffect *else_cond = SEQ2(x86_il_set_reg(X86_REG_AX, VARL("_temp")), x86_il_set_reg(X86_REG_DX, SMOD(VARL("_edxeax"), VARL("_src"))));
-
-		ret = SEQ3(edxeax, temp, BRANCH(cond, NULL, else_cond));
-		break;
-	}
-	case 8: {
-		/* Doublequadword/Quadword operation */
-		RzILOpEffect *rdxrax = SETL("_rdxrax", LOGOR(SHIFTL0(UNSIGNED(128, x86_il_get_reg(X86_REG_EDX)), UN(8, 64)), UNSIGNED(128, x86_il_get_reg(X86_REG_EAX))));
-		RzILOpEffect *temp = SETL("_temp", UNSIGNED(64, SDIV(VARL("_rdxrax"), VARL("_src"))));
-
-		RzILOpPure *cond = OR(SGT(VARL("_temp"), UN(64, 0x7fffffffffffffffULL)), SLT(VARL("_temp"), UN(64, 0x8000000000000000ULL)));
-		RzILOpEffect *else_cond = SEQ2(x86_il_set_reg(X86_REG_AX, VARL("_temp")), x86_il_set_reg(X86_REG_DX, SMOD(VARL("_rdxrax"), VARL("_src"))));
-
-		ret = SEQ3(rdxrax, temp, BRANCH(cond, NULL, else_cond));
-		break;
-	}
-	default:
-		RZ_LOG_ERROR("RzIL: x86: IDIV: Invalid operand size\n");
-		return NULL;
-	}
-
-	/* We need the divisor to be as wide as the operand, since the sizes of the dividend and the divisor need to match */
-	RzILOpEffect *op = SETL("_src", UNSIGNED(ins->operands[0].size * 2 * BITS_PER_BYTE, x86_il_get_op(0)));
-
-	/* Check if the operand is zero, return NULL if it is (to avoid divide by zero) */
-	return SEQ2(op, BRANCH(IS_ZERO(VARL("_src")), NULL, ret));
+	return x86_il_div_helper(ins, pc, analysis, true);
 }
 
 /**
@@ -1826,12 +1878,12 @@ IL_LIFTER(pushaw) {
 	case 1: \
 		/* fall-thru */ \
 	case 2: \
-		shift = SETL("_shift", MOD(UNSIGNED(shift_size, x86_il_get_op_implicit(1, size_in_bytes)), UN(shift_size, shift_max))); \
+		shift = SETL("_shift", MOD(UNSIGNED(8, UNSIGNED(shift_size, x86_il_get_op_implicit(1, size_in_bytes))), U8(shift_max))); \
 		break; \
 	case 4: \
 		/* fall-thru */ \
 	case 8: \
-		shift = SETL("_shift", UNSIGNED(shift_size, x86_il_get_op_implicit(1, size_in_bytes))); \
+		shift = SETL("_shift", UNSIGNED(8, UNSIGNED(shift_size, x86_il_get_op_implicit(1, size_in_bytes)))); \
 		break; \
 	default: \
 		rz_warn_if_reached(); \
@@ -1849,7 +1901,7 @@ IL_LIFTER(rcl) {
 		LET("_cf_dest", APPEND(BOOL_TO_BV(VARG(EFLAGS(CF)), 1), VARL("_pre_dest")),
 			LOGOR(
 				SHIFTL0(VARLP("_cf_dest"), VARL("_shift")),
-				SHIFTR0(VARLP("_cf_dest"), SUB(UN(shift_size, shift_max), VARL("_shift"))))));
+				SHIFTR0(VARLP("_cf_dest"), SUB(U8(shift_max), VARL("_shift"))))));
 
 	RzILOpEffect *result = SETL("_dest", CAST(size, IL_FALSE, VARL("_rotated")));
 	RzILOpEffect *set_dest = x86_il_set_op(0, VARL("_dest"));
@@ -1875,7 +1927,7 @@ IL_LIFTER(rcr) {
 		LET("_cf_dest", APPEND(BOOL_TO_BV(VARG(EFLAGS(CF)), 1), VARL("_pre_dest")),
 			LOGOR(
 				SHIFTR0(VARLP("_cf_dest"), VARL("_shift")),
-				SHIFTL0(VARLP("_cf_dest"), SUB(UN(shift_size, shift_max), VARL("_shift"))))));
+				SHIFTL0(VARLP("_cf_dest"), SUB(U8(shift_max), VARL("_shift"))))));
 
 	RzILOpEffect *result = SETL("_dest", CAST(size, IL_FALSE, VARL("_rotated")));
 	RzILOpEffect *set_dest = x86_il_set_op(0, VARL("_dest"));
@@ -1896,9 +1948,11 @@ IL_LIFTER(rcr) {
 	ut8 size_in_bytes = ins->operands[0].size; \
 	ut8 size = size_in_bytes * BITS_PER_BYTE; \
 	ut8 shift_size = (size_in_bytes == 8 || (analysis->bits == 64 && ins->structure->raw.rex.W)) ? 6 : 5; \
-	ut8 shift_max = size; \
 	RzILOpEffect *pre_dest = SETL("_pre_dest", x86_il_get_op(0)); \
-	RzILOpEffect *shift = SETL("_shift", MOD(UNSIGNED(shift_size, x86_il_get_op_implicit(1, size_in_bytes)), UN(shift_size, shift_max)));
+	RzILOpPure *masked = UNSIGNED(8, UNSIGNED(shift_size, x86_il_get_op_implicit(1, size_in_bytes))); \
+	/* The masked count can be larger than the 8 and 16 bits operands */ \
+	const char *count = size_in_bytes < 4 ? "_count" : "_shift"; \
+	RzILOpEffect *shift = size_in_bytes < 4 ? SEQ2(SETL("_count", masked), SETL("_shift", MOD(VARL("_count"), U8(size)))) : SETL("_shift", masked);
 
 /**
  * ROL
@@ -1911,13 +1965,13 @@ IL_LIFTER(rol) {
 	RzILOpEffect *rotated = SETL("_rotated",
 		LOGOR(
 			SHIFTL0(VARL("_pre_dest"), VARL("_shift")),
-			SHIFTR0(VARL("_pre_dest"), SUB(UN(shift_size, shift_max), VARL("_shift")))));
+			SHIFTR0(VARL("_pre_dest"), SUB(U8(size), VARL("_shift")))));
 
 	RzILOpEffect *result = SETL("_dest", CAST(size, IL_FALSE, VARL("_rotated")));
 	RzILOpEffect *set_dest = x86_il_set_op(0, VARL("_dest"));
 
-	// if _shift == 0, CF is unaffected.
-	RzILOpEffect *set_cf = SETG(EFLAGS(CF), ITE(IS_ZERO(VARL("_shift")), VARG(EFLAGS(CF)), LSB(VARL("_rotated"))));
+	// if the masked count is 0, CF is unaffected.
+	RzILOpEffect *set_cf = SETG(EFLAGS(CF), ITE(IS_ZERO(VARL(count)), VARG(EFLAGS(CF)), LSB(VARL("_rotated"))));
 
 	// if _shift == 1, OF is set to 'CF xor MSB (after rotation)'.
 	// otherwise, OF is undefined.
@@ -1937,13 +1991,13 @@ IL_LIFTER(ror) {
 	RzILOpEffect *rotated = SETL("_rotated",
 		LOGOR(
 			SHIFTR0(VARL("_pre_dest"), VARL("_shift")),
-			SHIFTL0(VARL("_pre_dest"), SUB(UN(shift_size, shift_max), VARL("_shift")))));
+			SHIFTL0(VARL("_pre_dest"), SUB(U8(size), VARL("_shift")))));
 
 	RzILOpEffect *result = SETL("_dest", CAST(size, IL_FALSE, VARL("_rotated")));
 	RzILOpEffect *set_dest = x86_il_set_op(0, VARL("_dest"));
 
-	// if _shift == 0, CF is unaffected.
-	RzILOpEffect *set_cf = SETG(EFLAGS(CF), ITE(IS_ZERO(VARL("_shift")), VARG(EFLAGS(CF)), MSB(VARL("_rotated"))));
+	// if the masked count is 0, CF is unaffected.
+	RzILOpEffect *set_cf = SETG(EFLAGS(CF), ITE(IS_ZERO(VARL(count)), VARG(EFLAGS(CF)), MSB(VARL("_rotated"))));
 
 	// if _shift == 1, OF is set to 'CF xor MSB (before rotation)'.
 	// otherwise, OF is undefined.
@@ -2580,9 +2634,6 @@ IL_LIFTER(leave) {
 #define X86_DWORD_BYTES         4
 #define X86_QWORD_BYTES         8
 #define X86_BYTE_BIT_SHIFT      3
-#define X86_BT_SHIFT_16         4
-#define X86_BT_SHIFT_32         5
-#define X86_BT_SHIFT_64         6
 #define X86_SHXD_CNT_MASK_32    0x1f
 #define X86_SHXD_CNT_MASK_64    0x3f
 #define X86_POPCNT_M1           0x5555555555555555ULL
@@ -2641,91 +2692,6 @@ IL_LIFTER(bsr) {
 		SETL("_idx", SUB(VARL("_idx"), UN(op_bits, 1))));
 	RzILOpEffect *non_zero = SEQ4(set_zf_clear, init_idx, loop, x86_il_set_op(0, VARL("_idx")));
 	return SEQ2(set_src, BRANCH(IS_ZERO(VARL("_src")), SETG(EFLAGS(ZF), IL_TRUE), non_zero));
-}
-
-/**
- * \brief Compute updated bitvector for BTS, BTR, or BTC from locals `_val` and `_bit`
- */
-static RzILOpPure *x86_il_bt_modify(X86InsMnem mnem, ut8 op_bits) {
-	RzILOpPure *mask = SHIFTL0(UN(op_bits, 1), VARL("_bit"));
-	switch (mnem) {
-	case X86_INS_BTS:
-		return LOGOR(VARL("_val"), mask);
-	case X86_INS_BTR:
-		return LOGAND(VARL("_val"), LOGNOT(mask));
-	case X86_INS_BTC:
-		return LOGXOR(VARL("_val"), mask);
-	default:
-		rz_il_op_pure_free(mask);
-		rz_warn_if_reached();
-		return NULL;
-	}
-}
-
-/**
- * BT / BTS / BTR / BTC
- * Bit test (and optionally set, reset, or complement)
- * Encoding: MR, MI
- */
-IL_LIFTER(bt) {
-	ut8 op_bytes = ins->operands[0].size;
-	ut8 op_bits = op_bytes * BITS_PER_BYTE;
-	ut8 shift_log2;
-	switch (op_bytes) {
-	case X86_WORD_BYTES:
-		shift_log2 = X86_BT_SHIFT_16;
-		break;
-	case X86_DWORD_BYTES:
-		shift_log2 = X86_BT_SHIFT_32;
-		break;
-	case X86_QWORD_BYTES:
-		shift_log2 = X86_BT_SHIFT_64;
-		break;
-	default:
-		rz_warn_if_reached();
-		return NULL;
-	}
-
-	bool is_mem = (ins->operands[0].type == X86_OP_MEM);
-	bool is_reg_idx = (ins->operands[1].type == X86_OP_REG);
-	bool is_modify = (ins->mnem != X86_INS_BT);
-
-	if (is_mem && is_reg_idx) {
-		RzILOpEffect *set_base = SETL("_base", x86_il_get_memaddr(ins->operands[0].mem));
-		RzILOpEffect *set_off = SETL("_off", x86_il_get_op(1));
-		RzILOpPure *word_off = SHIFTRA(VARL("_off"), U8(shift_log2));
-		RzILOpPure *byte_off = SHIFTL0(SIGNED(analysis->bits, word_off), U8(shift_log2 - X86_BYTE_BIT_SHIFT));
-		RzILOpEffect *set_addr = SETL("_addr", ADD(VARL("_base"), byte_off));
-		RzILOpEffect *set_bit = SETL("_bit", LOGAND(UNSIGNED(8, VARL("_off")), U8(op_bits - 1)));
-		RzILOpEffect *set_val = SETL("_val", LOADW(op_bits, VARL("_addr")));
-		RzILOpEffect *set_cf = SETG(EFLAGS(CF), LSB(SHIFTR0(VARL("_val"), VARL("_bit"))));
-		if (!is_modify) {
-			return SEQ6(set_base, set_off, set_addr, set_bit, set_val, set_cf);
-		}
-		RzILOpEffect *store = STOREW(VARL("_addr"), x86_il_bt_modify(ins->mnem, op_bits));
-		return SEQ7(set_base, set_off, set_addr, set_bit, set_val, set_cf, store);
-	}
-
-	RzILOpPure *idx_raw = is_reg_idx ? UNSIGNED(8, x86_il_get_op(1)) : x86_il_get_op(1);
-	RzILOpEffect *set_bit = SETL("_bit", LOGAND(idx_raw, U8(op_bits - 1)));
-	RzILOpEffect *set_cf = SETG(EFLAGS(CF), LSB(SHIFTR0(VARL("_val"), VARL("_bit"))));
-
-	if (is_mem) {
-		RzILOpEffect *set_addr = SETL("_addr", x86_il_get_memaddr(ins->operands[0].mem));
-		RzILOpEffect *set_val = SETL("_val", LOADW(op_bits, VARL("_addr")));
-		if (!is_modify) {
-			return SEQ4(set_addr, set_bit, set_val, set_cf);
-		}
-		RzILOpEffect *store = STOREW(VARL("_addr"), x86_il_bt_modify(ins->mnem, op_bits));
-		return SEQ5(set_addr, set_bit, set_val, set_cf, store);
-	}
-
-	RzILOpEffect *set_val = SETL("_val", x86_il_get_op(0));
-	if (!is_modify) {
-		return SEQ3(set_val, set_bit, set_cf);
-	}
-	RzILOpEffect *write_reg = x86_il_set_op(0, x86_il_bt_modify(ins->mnem, op_bits));
-	return SEQ4(set_val, set_bit, set_cf, write_reg);
 }
 
 /**
@@ -3153,9 +3119,6 @@ IL_LIFTER(cmpxchg) {
 #undef X86_POPCNT_M1
 #undef X86_SHXD_CNT_MASK_64
 #undef X86_SHXD_CNT_MASK_32
-#undef X86_BT_SHIFT_64
-#undef X86_BT_SHIFT_32
-#undef X86_BT_SHIFT_16
 #undef X86_BYTE_BIT_SHIFT
 #undef X86_QWORD_BYTES
 #undef X86_DWORD_BYTES
