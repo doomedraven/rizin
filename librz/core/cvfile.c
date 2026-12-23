@@ -69,7 +69,8 @@ static RzIODesc *vf_open(RzIO *io, const char *pathname, int rw, int mode) {
 		RZ_LOG_ERROR("No bin file for id %" PFMT32u " from URI \"%s\"\n", bfid, pathname);
 		goto beach;
 	}
-	if (!find_vfile(bf, filename)) {
+	RzBinVirtualFile *vfile = find_vfile(bf, filename);
+	if (!vfile) {
 		RZ_LOG_ERROR("No virtual file called \"%s\" for bin file id %" PFMT32u " from URI \"%s\"\n", filename, bfid, pathname);
 		goto beach;
 	}

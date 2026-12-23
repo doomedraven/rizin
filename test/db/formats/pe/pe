@@ -1818,6 +1818,6 @@ NAME=EFI bootloader preserves zero ImageBase
 FILE=bins/efi/haiku_loader_amd64.efi
 CMDS=iI~baddr
 EXPECT=<<EOF
-baddr    0x00000000
+baddr          0x00000000
 EOF
 RUN
