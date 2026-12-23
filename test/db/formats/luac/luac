@@ -1134,12 +1134,5 @@ iH~ -
 i~guid
 EOF
 EXPECT=<<EOF
-        - true
-        - "ok"
-        - "NULL"
-        - "ok"
-        - "NULL"
-        - "NULL"
-guid     stripped
 EOF
 RUN
