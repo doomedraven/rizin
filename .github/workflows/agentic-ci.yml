@@ -152,23 +152,17 @@ jobs:
           ninja -C build install
           ccache -s
 
-      - name: Run unit tests
-        env:
-          ASAN_OPTIONS: ${{ matrix.asan_options }}
-        run: |
-          meson test -C build --suite unit --print-errorlogs --no-rebuild
-
       - name: Fetch rizin-testbins
         uses: actions/checkout@v7
         with:
           repository: rizinorg/rizin-testbins
           path: test/bins
 
-      - name: Run integration tests
+      - name: Run unit and integration tests
         env:
           ASAN_OPTIONS: ${{ matrix.asan_options }}
         run: |
-          meson test -C build --suite integration --print-errorlogs --no-rebuild
+          meson test -C build --print-errorlogs --no-rebuild
 
       - name: Run full rz-test suite
         if: matrix.run_rz_test
@@ -317,17 +311,14 @@ jobs:
           ninja -C build install
           ccache -s
 
-      - name: Run unit tests
-        run: meson test -C build --suite unit --print-errorlogs --no-rebuild
-
       - name: Fetch rizin-testbins
         uses: actions/checkout@v7
         with:
           repository: rizinorg/rizin-testbins
           path: test/bins
 
-      - name: Run integration tests
-        run: meson test -C build --suite integration --print-errorlogs --no-rebuild
+      - name: Run unit and integration tests
+        run: meson test -C build --print-errorlogs --no-rebuild
 
   clang-format:
     needs: changes
