@@ -18,6 +18,7 @@ if get_option('enable_tests') and cli_enabled
     'autocmplt': [rz_arch_dep, rz_cons_dep, rz_core_dep, rz_flag_dep, rz_type_dep],
     'basefind': [rz_core_dep, rz_io_dep],
     'bin': all_int_deps,
+    'bin_rust_integration': [rz_bin_dep, rz_io_dep],
     'bin_symbols': [rz_bin_dep, rz_io_dep],
     'bin_vfiles': [rz_bin_dep],
     'cpu_platform_profiles': [rz_arch_dep, rz_core_dep, rz_flag_dep],
