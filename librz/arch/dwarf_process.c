@@ -1077,10 +1077,6 @@ static RZ_OWN RzType *type_parse_from_offset(
 	RZ_BORROW RZ_IN RZ_NONNULL DwContext *ctx,
 	ut64 offset,
 	RZ_BORROW RZ_OUT RZ_NULLABLE ut64 *size) {
-	RzType *cached = ht_up_find(ctx->analysis->debug_info->type_by_offset, offset, NULL);
-	if (cached) {
-		return rz_type_clone(cached);
-	}
 	RzSetU *visited = ctx->type_visited;
 	RzSetU *local_visited = NULL;
 	if (!visited) {
