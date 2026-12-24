@@ -537,10 +537,12 @@ bool test_dwarf_malformed_ops_and_abbrevs(void) {
 	fb.at = DW_AT_frame_base;
 	fb.form = DW_FORM_exprloc;
 	fb.value.kind = RzBinDwarfAttr_Block;
-	fb.value.block.data = (ut8 *)fbreg_self;
-	fb.value.block.length = sizeof(fbreg_self);
+	RzBinDwarfBlock fb_blk = { 0 };
+	fb_blk.data = (ut8 *)fbreg_self;
+	fb_blk.length = sizeof(fbreg_self);
+	fb.value.block = &fb_blk;
 	rz_vector_push(&fn_die.attrs, &fb);
-	RzBinDwarfLocation *loc = rz_bin_dwarf_location_from_block(&fb.value.block, &dw, &cu, &fn_die);
+	RzBinDwarfLocation *loc = rz_bin_dwarf_location_from_block(fb.value.block, &dw, &cu, &fn_die);
 	mu_assert_notnull(loc, "self-referencing fbreg returns waiting location");
 	mu_assert_eq(loc->kind, RzBinDwarfLocationKind_EVALUATION_WAITING, "self-referencing fbreg yields EVALUATION_WAITING");
 	rz_bin_dwarf_location_free(loc);

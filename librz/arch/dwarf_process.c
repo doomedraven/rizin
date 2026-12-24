@@ -24,6 +24,7 @@ typedef struct dwarf_context_t {
 	RzBinDWARF *dw;
 	HtUP /*<ut64, String *>*/ *str_escaped;
 	RzSetU *functions_in_progress;
+	RzSetU *type_visited;
 } DwContext;
 
 static RZ_OWN RzType *type_parse_from_offset_internal(
@@ -600,6 +601,9 @@ static char *at_string_escaped(const RzBinDwarfAttr *attr, DwContext *ctx) {
 	if (!attr) {
 		return NULL;
 	}
+	if (!ctx->str_escaped) {
+		return rz_bin_dwarf_attr_string_escaped(attr, ctx->dw, ctx->unit->str_offsets_base);
+	}
 	bool found;
 	String *str = ht_up_find(ctx->str_escaped, (ut64)attr, &found);
 	if (found) {
@@ -924,6 +928,7 @@ static RZ_OWN RzType *type_parse_from_offset_internal(
 
 	RzBinDwarfDie *die = ht_up_find(ctx->dw->info->die_by_offset, offset, NULL);
 	if (!die) {
+		rz_set_u_delete(visited, offset);
 		return NULL;
 	}
 
@@ -1052,9 +1057,11 @@ static RZ_OWN RzType *type_parse_from_offset_internal(
 	RzType *copy = type ? rz_type_clone(type) : NULL;
 	if (copy && ht_up_insert(ctx->analysis->debug_info->type_by_offset, offset, copy)) {
 #if RZ_BUILD_DEBUG
-		char *tstring = rz_type_as_string(ctx->analysis->typedb, type);
-		RZ_LOG_DEBUG("Insert RzType [%s] into type_by_offset\n", tstring);
-		free(tstring);
+		if (rz_log_get_level() <= RZ_LOGLVL_DEBUG) {
+			char *tstring = rz_type_as_string(ctx->analysis->typedb, type);
+			RZ_LOG_DEBUG("Insert RzType [%s] into type_by_offset\n", tstring);
+			free(tstring);
+		}
 #endif
 	} else {
 		RZ_LOG_ERROR("Failed to insert RzType [0x%" PFMT64x "] into type_by_offset\n", offset);
@@ -1070,12 +1077,27 @@ static RZ_OWN RzType *type_parse_from_offset(
 	RZ_BORROW RZ_IN RZ_NONNULL DwContext *ctx,
 	ut64 offset,
 	RZ_BORROW RZ_OUT RZ_NULLABLE ut64 *size) {
-	RzSetU *visited = rz_set_u_new();
+	RzType *cached = ht_up_find(ctx->analysis->debug_info->type_by_offset, offset, NULL);
+	if (cached) {
+		return rz_type_clone(cached);
+	}
+	RzSetU *visited = ctx->type_visited;
+	RzSetU *local_visited = NULL;
+	if (!visited) {
+		local_visited = rz_set_u_new();
+		visited = local_visited;
+	} else {
+		ctx->type_visited = NULL;
+	}
 	if (!visited) {
 		return NULL;
 	}
 	RzType *type = type_parse_from_offset_internal(ctx, offset, size, visited);
-	rz_set_u_free(visited);
+	if (local_visited) {
+		rz_set_u_free(local_visited);
+	} else {
+		ctx->type_visited = visited;
+	}
 	if (!type) {
 		RZ_LOG_VERBOSE("DWARF Type failed at 0x%" PFMT64x "\n", offset);
 	}
@@ -1334,6 +1356,9 @@ static void function_apply_specification(DwContext *ctx, const RzBinDwarfDie *di
 }
 
 static void RzBinDwarfBlock_log(DwContext *ctx, const RzBinDwarfBlock *block, ut64 offset, const RzBinDwarfRange *range) {
+	if (rz_log_get_level() > RZ_LOGLVL_VERBOSE) {
+		return;
+	}
 	RzBinDWARFDumpOption dump_opt = {
 		.loclist_indent = "",
 		.loclist_sep = ",\t",
@@ -1826,11 +1851,13 @@ RZ_API void rz_analysis_dwarf_preprocess_info(
 		.dw = dw,
 		.str_escaped = ht_up_new(NULL, (HtUPFreeValue)String_free),
 		.functions_in_progress = rz_set_u_new(),
+		.type_visited = rz_set_u_new(),
 		.unit = NULL,
 	};
-	if (!ctx.str_escaped || !ctx.functions_in_progress) {
+	if (!ctx.str_escaped || !ctx.functions_in_progress || !ctx.type_visited) {
 		ht_up_free(ctx.str_escaped);
 		rz_set_u_free(ctx.functions_in_progress);
+		rz_set_u_free(ctx.type_visited);
 		return;
 	}
 	RzBinDwarfCompUnit *unit;
@@ -1845,9 +1872,14 @@ RZ_API void rz_analysis_dwarf_preprocess_info(
 
 			die_parse(&ctx, die);
 		}
+		if (ctx.str_escaped && ctx.str_escaped->size > 0) {
+			ht_up_free(ctx.str_escaped);
+			ctx.str_escaped = ht_up_new(NULL, (HtUPFreeValue)String_free);
+		}
 	}
 	ht_up_free(ctx.str_escaped);
 	rz_set_u_free(ctx.functions_in_progress);
+	rz_set_u_free(ctx.type_visited);
 }
 
 #define SWAP(T, a, b) \
