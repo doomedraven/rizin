@@ -28,7 +28,7 @@ static bool load_buffer(RzBinFile *bf, RzBinObject *obj, RzBuffer *b, Sdb *sdb) 
 		sdb_ns_set(sdb, "info", res->kv);
 	}
 	obj->bin_obj = res;
-	return true;
+	return res != NULL;
 }
 
 static void destroy(RzBinFile *bf) {
@@ -132,7 +132,7 @@ static RzBinInfo *info(RzBinFile *bf) {
 	ret->subsystem = rz_bin_te_get_subsystem(bf->o->bin_obj);
 	ret->type = rz_str_dup("EXEC (Executable file)");
 	ret->bits = rz_bin_te_get_bits(bf->o->bin_obj);
-	ret->big_endian = true;
+	ret->big_endian = false;
 	ret->dbg_info = RZ_BIN_DBG_STRIPPED;
 	ret->has_va = true;
 
@@ -142,11 +142,12 @@ static RzBinInfo *info(RzBinFile *bf) {
 }
 
 static bool check_buffer(RzBuffer *b) {
-	ut8 buf[2];
-	if (rz_buf_read_at(b, 0, buf, 2) == 2) {
-		return !memcmp(buf, "\x56\x5a", 2);
+	ut64 sz = b ? rz_buf_size(b) : 0;
+	if (sz == UT64_MAX || sz < sizeof(TE_image_file_header)) {
+		return false;
 	}
-	return false;
+	ut8 buf[2];
+	return rz_buf_read_at(b, 0, buf, 2) == 2 && !memcmp(buf, "\x56\x5a", 2);
 }
 
 RzBinPlugin rz_bin_plugin_te = {
