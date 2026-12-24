@@ -361,7 +361,6 @@ bool test_rz_bin_plugin_destroy_and_sections(void) {
 		{ "bins/pebble/pebble-app.bin", "pebble", false, false },
 		{ "bins/nro/appstore.nro", "nro", false, false },
 		{ "bins/fuzzed/CVE-2022-0139", "te", false, false },
-		{ "bins/fuzzed/hang_1.dms", "te", false, false },
 		{ "bins/dol/sqrxz4-gc.dol", "dol", false, false },
 		{ "bins/pef/Test1", "pef", false, false },
 		{ "bins/snes/speed_test_v51.sfc", "sfc", false, false },
@@ -401,6 +400,20 @@ bool test_rz_bin_plugin_destroy_and_sections(void) {
 		}
 		rz_bin_file_delete(bin, bf);
 	}
+
+	// bins/fuzzed/hang_1.dms is a 4-byte "VZ\x10\x00" file shorter than
+	// sizeof(TE_image_file_header): auto-detect must fall back to "any",
+	// while forcing "te" must fail cleanly without a NULL bin_obj.
+	rz_bin_options_init(&opt, 0, 0, 0, false);
+	RzBinFile *te_any = rz_bin_open(bin, "bins/fuzzed/hang_1.dms", &opt);
+	mu_assert_notnull(te_any, "hang_1.dms auto-detect");
+	mu_assert_notnull(te_any->o, "hang_1.dms bin object");
+	mu_assert_streq(te_any->o->plugin->name, "any", "truncated VZ falls back to any");
+	rz_bin_file_delete(bin, te_any);
+
+	rz_bin_options_init(&opt, 0, 0, 0, false);
+	opt.pluginname = "te";
+	mu_assert_null(rz_bin_open(bin, "bins/fuzzed/hang_1.dms", &opt), "forced te rejects truncated VZ");
 
 	// Patch NRO mod_memoffset on a copy of bins/nro/appstore.nro to trigger
 	// ut32 wraparound on mod0 + 8 < bufsz and verify mod0sz error-path cleanup.
