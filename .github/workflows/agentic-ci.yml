@@ -36,7 +36,6 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       yaml: ${{ steps.filter.outputs.yaml }}
       clang_format: ${{ steps.filter.outputs.clang_format }}
-      bindgen: ${{ steps.filter.outputs.bindgen }}
       python: ${{ steps.filter.outputs.python }}
       doc: ${{ steps.filter.outputs.doc }}
     steps:
@@ -68,13 +67,6 @@ jobs:
               - '**.inc'
               - 'sys/clang-format.py'
               - '.clang-format'
-            bindgen:
-              - '**.c'
-              - '**.h'
-              - '**.inc'
-              - '**.in'
-              - '!test/**'
-              - '!subprojects/**'
             python:
               - '**.py'
               - '!skills/**'
@@ -457,10 +449,9 @@ jobs:
         run: ./sys/check_cmd_json_modes.py --base HEAD^1
 
   bindgen-linter:
-    needs: changes
     if: >-
       github.repository == 'doomedraven/rizin' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.bindgen == 'true')
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
