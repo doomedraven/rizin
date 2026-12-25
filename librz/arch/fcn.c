@@ -512,6 +512,7 @@ typedef struct {
 	RzAnalysis *analysis;
 	ut64 addr;
 	bool jumpmid;
+	bool has_intersecting;
 	RzAnalysisBlock *ret;
 } BbGetCtx;
 
@@ -520,6 +521,7 @@ typedef struct {
  */
 static bool bbget_cb(RzAnalysisBlock *bb, void *user) {
 	BbGetCtx *ctx = user;
+	ctx->has_intersecting = true;
 	RzAnalysis *analysis = ctx->analysis;
 	ut64 addr = ctx->addr;
 	ut64 eaddr = bb->addr + bb->size;
@@ -562,15 +564,23 @@ static bool bbget_cb(RzAnalysisBlock *bb, void *user) {
 	return false;
 }
 
-static RzAnalysisBlock *bbget(RzAnalysis *analysis, ut64 addr, bool jumpmid) {
+static RzAnalysisBlock *bbget_ex(RzAnalysis *analysis, ut64 addr, bool jumpmid, RZ_NULLABLE bool *has_intersecting) {
 	BbGetCtx ctx = {
 		.analysis = analysis,
 		.addr = addr,
 		.jumpmid = jumpmid,
+		.has_intersecting = false,
 		.ret = NULL,
 	};
 	rz_analysis_blocks_foreach_in(analysis, addr, bbget_cb, &ctx);
+	if (has_intersecting) {
+		*has_intersecting = ctx.has_intersecting;
+	}
 	return ctx.ret;
+}
+
+static inline RzAnalysisBlock *bbget(RzAnalysis *analysis, ut64 addr, bool jumpmid) {
+	return bbget_ex(analysis, addr, jumpmid, NULL);
 }
 
 typedef struct {
@@ -1426,8 +1436,13 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 		return RZ_ANALYSIS_RET_END;
 	}
 
+	bool next_bb_eligible = false;
+	bool next_bb_valid = false;
+	ut64 next_bb_base = addr;
+	ut64 next_bb_addr = UT64_MAX;
 	if (!bb) {
-		RzAnalysisBlock *existing_bb = bbget(analysis, addr, can_jmpmid);
+		bool has_intersecting = true;
+		RzAnalysisBlock *existing_bb = bbget_ex(analysis, addr, can_jmpmid, &has_intersecting);
 		if (existing_bb) {
 			bool existing_in_fcn = rz_list_contains(existing_bb->fcns, fcn);
 			existing_bb = rz_analysis_block_split(existing_bb, addr);
@@ -1451,6 +1466,10 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 		item->block = bb = fcn_append_basic_block(analysis, fcn, addr);
 		// we checked before whether there is a bb at addr, so the create should have succeeded
 		rz_return_val_if_fail(bb, RZ_ANALYSIS_RET_ERROR);
+		// Only cache the forward successor bound when no existing block covers addr at all;
+		// otherwise a mid-instruction overlap could later re-align with an earlier block.
+		next_bb_eligible = !has_intersecting;
+		next_bb_base = addr;
 	}
 	// We are currently at the entrypoint of the basic block, so we may initialize
 	// its entry sp value to our current tracked sp.
@@ -1561,6 +1580,8 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 					fcn_bb_flush_size(bb, &bb_flushed_size);
 					if (rz_analysis_block_relocate(bb, bb->addr + oplen, bb->size - oplen)) {
 						bb_flushed_size = bb->size;
+						next_bb_eligible = false;
+						next_bb_valid = false;
 						fcn->addr += oplen;
 						idx = delay.un_idx;
 						goto repeat;
@@ -1578,6 +1599,8 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 				fcn_bb_flush_size(bb, &bb_flushed_size);
 				if (rz_analysis_block_relocate(bb, at + op.size, bb->size)) {
 					bb_flushed_size = bb->size;
+					next_bb_eligible = false;
+					next_bb_valid = false;
 					addr = at + op.size;
 					fcn->addr = addr;
 					goto repeat;
@@ -1590,7 +1613,15 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 		}
 		bool revisiting_branch = delay.pending && !delay.cnt;
 		if (idx > 0 && !overlapped && !revisiting_branch) {
-			bbg = bbget(analysis, at, can_jmpmid);
+			if (next_bb_eligible && !next_bb_valid) {
+				next_bb_addr = rz_analysis_block_next_addr(analysis, next_bb_base);
+				next_bb_valid = true;
+			}
+			if (next_bb_valid && at >= next_bb_base && at < next_bb_addr) {
+				bbg = NULL;
+			} else {
+				bbg = bbget(analysis, at, can_jmpmid);
+			}
 			if (bbg && bbg != bb) {
 				bb->jump = at;
 				if (can_jmpmid) {
@@ -1600,6 +1631,8 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 					fcn_bb_flush_size(bb, &bb_flushed_size);
 					RzAnalysisBlock *split = rz_analysis_block_split(bbg, at);
 					rz_analysis_block_unref(split);
+					next_bb_eligible = false;
+					next_bb_valid = false;
 				}
 				overlapped = true;
 				RZ_LOG_DEBUG("Overlapped at 0x%08" PFMT64x "\n", at);
@@ -1624,6 +1657,8 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 				rz_analysis_block_unref(bb);
 				item->block = bb = next;
 				bb_flushed_size = bb->size;
+				next_bb_eligible = false;
+				next_bb_valid = false;
 				next->sp_entry = sp;
 				newbbsize = bb->size + oplen;
 			}
@@ -1785,6 +1820,8 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 				skip_ret = skip_hp(analysis, fcn, &op, bb, addr, tmp_buf, oplen, delay.un_idx, &idx);
 				if (skip_ret == 1) {
 					bb_flushed_size = bb->size;
+					next_bb_eligible = false;
+					next_bb_valid = false;
 					goto repeat;
 				}
 				if (skip_ret == 2) {
@@ -1825,6 +1862,8 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 				skip_ret = skip_hp(analysis, fcn, &op, bb, at, tmp_buf, oplen, delay.un_idx, &idx);
 				if (skip_ret == 1) {
 					bb_flushed_size = bb->size;
+					next_bb_eligible = false;
+					next_bb_valid = false;
 					goto repeat;
 				}
 				if (skip_ret == 2) {
@@ -1853,6 +1892,8 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 					};
 					fcn_bb_flush_size(bb, &bb_flushed_size);
 					if (rz_analysis_get_jmptbl_info(analysis, fcn, bb, jmp_aop.addr, &params) || rz_analysis_get_delta_jmptbl_info(analysis, fcn, jmp_aop.addr, op.addr, &params)) {
+						next_bb_eligible = false;
+						next_bb_valid = false;
 						ret = casetbl_addr == op.ptr
 							? rz_analysis_walkthrough_jmptbl(analysis, fcn, bb, &params)
 							: rz_analysis_walkthrough_casetbl(analysis, fcn, bb, &params);
@@ -2059,6 +2100,8 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 							.tasks = tasks
 						};
 						fcn_bb_flush_size(bb, &bb_flushed_size);
+						next_bb_eligible = false;
+						next_bb_valid = false;
 						if (op.ireg) {
 							rz_analysis_walkthrough_jmptbl(analysis, fcn, bb, &params);
 						} else if (RZ_STR_EQ(analysis->arch_target->arch, "arm")) {
@@ -2191,6 +2234,8 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 			// switch statement
 			if (analysis->opt.jmptbl && analysis->lea_jmptbl_ip != op.addr) {
 				fcn_bb_flush_size(bb, &bb_flushed_size);
+				next_bb_eligible = false;
+				next_bb_valid = false;
 				RzAnalysisJmpTableParams params = {
 					.jmp_address = op.addr,
 					.entry_size = analysis->bits >> 3,
