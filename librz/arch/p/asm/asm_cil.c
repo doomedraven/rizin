@@ -6,10 +6,10 @@
 #include "cil/cil_dis.h"
 
 /**
- * \brief Returns the type RzBin knows the items of a metadata table with
+ * \brief Maps a metadata table to the type character of the RZ_ASM_GET_NAME callback
  *
  * \param table Table of a metadata token
- * \return The type, or 0 when tokens of this table have no name
+ * \return The type character to pass to RZ_ASM_GET_NAME, or 0 when tokens of this table have no name
  */
 static char cil_token_type(ut8 table) {
 	switch (table) {

@@ -633,8 +633,10 @@ static ut8 dotnet_col_width(RZ_NONNULL const RzBinDotnetObj *clr, RzBinDotnetTab
 	}
 	case COL_CODED:
 		return clr->coded_index_sizes[col->param];
+	default:
+		rz_warn_if_reached();
+		return 0;
 	}
-	return 0;
 }
 
 /**
@@ -721,6 +723,10 @@ static RZ_OWN ut32 *dotnet_build_owners(RZ_NONNULL const RzBinDotnetObj *clr, bo
 	}
 	RzBinDotnetTableId ptr = methods ? DOTNET_TABLE_METHOD_PTR : DOTNET_TABLE_FIELD_PTR;
 	ut32 list_count = clr->tables[ptr].present ? clr->tables[ptr].row_count : member_count;
+	if (list_count > member_count) {
+		// a *Ptr table has one row per member: a longer one is malformed
+		return NULL;
+	}
 	ut32 *owners = RZ_NEWS0(ut32, member_count);
 	if (!owners) {
 		return NULL;
@@ -1102,8 +1108,7 @@ RZ_IPI bool rz_bin_dotnet_read_method_header(RZ_NONNULL RzBuffer *buf, ut64 padd
 		out->is_fat = false;
 		return paddr < buf_sz && buf_sz - paddr >= out->header_size &&
 			buf_sz - paddr - out->header_size >= out->code_size;
-	}
-	if (fmt == DOTNET_METHOD_HEADER_FAT) {
+	} else if (fmt == DOTNET_METHOD_HEADER_FAT) {
 		ut64 off = paddr;
 		ut16 flags_and_size = 0;
 		if (!rz_buf_read_le16_offset(buf, &off, &flags_and_size) ||
@@ -1283,7 +1288,7 @@ RZ_IPI RZ_OWN char *rz_bin_dotnet_get_us_string(RZ_NONNULL const RzBinDotnetObj 
  * \param out The formatted GUID
  * \return false when the heap has no such GUID
  */
-RZ_IPI bool rz_bin_dotnet_get_guid(RZ_NONNULL const RzBinDotnetObj *clr, ut32 idx, RZ_NONNULL RZ_OUT char out[DOTNET_GUID_STR_LEN]) {
+RZ_IPI bool rz_bin_dotnet_get_guid(RZ_NONNULL const RzBinDotnetObj *clr, ut32 idx, RZ_NONNULL RZ_OUT char (*out)[DOTNET_GUID_STR_LEN]) {
 	rz_return_val_if_fail(clr && out, false);
 	if (!clr->guid_heap.data || idx == 0) {
 		return false;
@@ -1296,7 +1301,7 @@ RZ_IPI bool rz_bin_dotnet_get_guid(RZ_NONNULL const RzBinDotnetObj *clr, ut32 id
 	ut32 d1 = rz_read_le32(g);
 	ut16 d2 = rz_read_le16(g + DOTNET_GUID_DATA2_OFF);
 	ut16 d3 = rz_read_le16(g + DOTNET_GUID_DATA3_OFF);
-	snprintf(out, DOTNET_GUID_STR_LEN,
+	rz_strf(*out,
 		"%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
 		d1, d2, d3, g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
 	return true;
@@ -2088,16 +2093,16 @@ static RZ_OWN char *dotnet_resolve_methoddef(RZ_NONNULL const RzBinDotnetObj *cl
 }
 
 /**
- * \brief Resolves the parent name of a `MemberRef.Class` coded index
+ * \brief Returns the name of the parent of a `MemberRef`
  *
  * \param clr The CLR object
- * \param parent_coded The `MemberRefParent` coded index
- * \return The parent type or module name, or NULL
+ * \param class_ The `MemberRefParent` coded index of the row
+ * \return The name, or NULL when it cannot be resolved
  */
-static RZ_OWN char *dotnet_resolve_memberref_parent(RZ_NONNULL const RzBinDotnetObj *clr, ut32 parent_coded) {
+static RZ_OWN char *dotnet_resolve_memberref_parent(RZ_NONNULL const RzBinDotnetObj *clr, ut32 class_) {
 	RzBinDotnetTableId ptbl = DOTNET_TABLE_COUNT;
 	ut32 prid = 0;
-	if (!rz_bin_dotnet_decode_coded_index(DOTNET_CODED_MEMBER_REF_PARENT, parent_coded, &ptbl, &prid)) {
+	if (!rz_bin_dotnet_decode_coded_index(DOTNET_CODED_MEMBER_REF_PARENT, class_, &ptbl, &prid)) {
 		return NULL;
 	}
 	switch (ptbl) {
@@ -2107,21 +2112,24 @@ static RZ_OWN char *dotnet_resolve_memberref_parent(RZ_NONNULL const RzBinDotnet
 		return rz_bin_dotnet_get_typeref_fullname(clr, prid);
 	case DOTNET_TABLE_MODULE_REF: {
 		ut32 mname_idx = 0;
-		if (rz_bin_dotnet_read_module_ref(clr, prid, &mname_idx)) {
-			return rz_bin_dotnet_get_string(clr, mname_idx);
+		if (!rz_bin_dotnet_read_module_ref(clr, prid, &mname_idx)) {
+			return NULL;
 		}
-		return NULL;
+		return rz_bin_dotnet_get_string(clr, mname_idx);
 	}
 	case DOTNET_TABLE_METHOD_DEF: {
 		ut32 owner = rz_bin_dotnet_get_member_owner(clr, DOTNET_TABLE_METHOD_DEF, prid);
-		return owner ? rz_bin_dotnet_get_typedef_fullname(clr, owner) : NULL;
+		if (!owner) {
+			return NULL;
+		}
+		return rz_bin_dotnet_get_typedef_fullname(clr, owner);
 	}
 	case DOTNET_TABLE_TYPE_SPEC: {
 		ut32 sig_idx = 0;
-		if (rz_bin_dotnet_read_typespec(clr, prid, &sig_idx)) {
-			return rz_bin_dotnet_decode_typespec_sig(clr, sig_idx);
+		if (!rz_bin_dotnet_read_typespec(clr, prid, &sig_idx)) {
+			return NULL;
 		}
-		return NULL;
+		return rz_bin_dotnet_decode_typespec_sig(clr, sig_idx);
 	}
 	default:
 		return NULL;
@@ -2220,6 +2228,19 @@ RZ_IPI RZ_OWN char *rz_bin_dotnet_resolve_token(RZ_NONNULL const RzBinDotnetObj 
 	}
 }
 
+static const struct {
+	ut32 bit;
+	const char *name;
+} dotnet_clr_flag_names[] = {
+	{ DOTNET_COMIMAGE_FLAGS_ILONLY, "ILONLY" },
+	{ DOTNET_COMIMAGE_FLAGS_32BITREQUIRED, "32BITREQUIRED" },
+	{ DOTNET_COMIMAGE_FLAGS_IL_LIBRARY, "IL_LIBRARY" },
+	{ DOTNET_COMIMAGE_FLAGS_STRONGNAMESIGNED, "STRONGNAMESIGNED" },
+	{ DOTNET_COMIMAGE_FLAGS_NATIVE_ENTRYPOINT, "NATIVE_ENTRYPOINT" },
+	{ DOTNET_COMIMAGE_FLAGS_TRACKDEBUGDATA, "TRACKDEBUGDATA" },
+	{ DOTNET_COMIMAGE_FLAGS_32BITPREFERRED, "32BITPREFERRED" },
+};
+
 /**
  * \brief Adds the names of the CLI header flags
  *
@@ -2231,21 +2252,9 @@ static void dotnet_add_clr_flags(RZ_NONNULL RzStructuredData *parent, ut32 flags
 	if (!arr) {
 		return;
 	}
-	static const struct {
-		ut32 bit;
-		const char *name;
-	} flag_names[] = {
-		{ DOTNET_COMIMAGE_FLAGS_ILONLY, "ILONLY" },
-		{ DOTNET_COMIMAGE_FLAGS_32BITREQUIRED, "32BITREQUIRED" },
-		{ DOTNET_COMIMAGE_FLAGS_IL_LIBRARY, "IL_LIBRARY" },
-		{ DOTNET_COMIMAGE_FLAGS_STRONGNAMESIGNED, "STRONGNAMESIGNED" },
-		{ DOTNET_COMIMAGE_FLAGS_NATIVE_ENTRYPOINT, "NATIVE_ENTRYPOINT" },
-		{ DOTNET_COMIMAGE_FLAGS_TRACKDEBUGDATA, "TRACKDEBUGDATA" },
-		{ DOTNET_COMIMAGE_FLAGS_32BITPREFERRED, "32BITPREFERRED" },
-	};
-	for (size_t i = 0; i < RZ_ARRAY_SIZE(flag_names); i++) {
-		if (flags & flag_names[i].bit) {
-			rz_structured_data_array_add_string(arr, flag_names[i].name);
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(dotnet_clr_flag_names); i++) {
+		if (flags & dotnet_clr_flag_names[i].bit) {
+			rz_structured_data_array_add_string(arr, dotnet_clr_flag_names[i].name);
 		}
 	}
 }
@@ -2605,7 +2614,7 @@ RZ_IPI RZ_OWN RzStructuredData *rz_bin_dotnet_to_structure(RZ_NONNULL const RzBi
 				free(name);
 			}
 			char guid[DOTNET_GUID_STR_LEN];
-			if (rz_bin_dotnet_get_guid(clr, mod.mvid, guid)) {
+			if (rz_bin_dotnet_get_guid(clr, mod.mvid, &guid)) {
 				rz_structured_data_map_add_string(mm, "Mvid", guid);
 			}
 		}

@@ -253,7 +253,7 @@ RZ_IPI bool rz_bin_dotnet_read_method_eh(RZ_NONNULL RzBuffer *buf, ut64 method_p
 
 RZ_IPI RZ_OWN char *rz_bin_dotnet_get_string(RZ_NONNULL const RzBinDotnetObj *clr, ut32 idx);
 RZ_IPI RZ_OWN char *rz_bin_dotnet_get_us_string(RZ_NONNULL const RzBinDotnetObj *clr, ut32 offset);
-RZ_IPI bool rz_bin_dotnet_get_guid(RZ_NONNULL const RzBinDotnetObj *clr, ut32 idx, RZ_NONNULL RZ_OUT char out[DOTNET_GUID_STR_LEN]);
+RZ_IPI bool rz_bin_dotnet_get_guid(RZ_NONNULL const RzBinDotnetObj *clr, ut32 idx, RZ_NONNULL RZ_OUT char (*out)[DOTNET_GUID_STR_LEN]);
 RZ_IPI bool rz_bin_dotnet_get_blob(RZ_NONNULL const RzBinDotnetObj *clr, ut32 idx, RZ_NONNULL RZ_OUT ut64 *off_out, RZ_NONNULL RZ_OUT ut32 *len_out);
 RZ_IPI bool rz_bin_dotnet_get_us_blob(RZ_NONNULL const RzBinDotnetObj *clr, ut32 offset, RZ_NONNULL RZ_OUT ut64 *off_out, RZ_NONNULL RZ_OUT ut32 *len_out);
 RZ_IPI ut32 rz_bin_dotnet_get_member_owner(RZ_NONNULL const RzBinDotnetObj *clr, RzBinDotnetTableId table_id, ut32 rid);

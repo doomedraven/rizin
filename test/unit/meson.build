@@ -1,6 +1,7 @@
 if get_option('enable_tests')
   test_conf_data = configuration_data()
   test_conf_data.set10('TEST_HAVE_RISCV_CS', 'riscv_cs' in arch_plugins.get('list'))
+  test_conf_data.set10('TEST_CAPSTONE_V4', capstone_dep.version() != 'next' and capstone_dep.version().split('.')[0].to_int() < 5)
   test_conf_data.set_quoted('TEST_BUILD_TYPES_DIR', fs.as_posix(types_build_dir))
   test_conf_data.set_quoted('TEST_BUILD_DLL_DIR', fs.as_posix(dll_build_dir))
   test_conf_data.set_quoted('TEST_BUILD_API_HASH_DIR', fs.as_posix(api_hash_build_dir))
@@ -29,6 +30,7 @@ if get_option('enable_tests')
     'analysis_prelude': [rz_arch_dep, rz_search_dep],
     'analysis_var': all_unit_deps,
     'analysis_xrefs': [rz_arch_dep],
+    'assembler': [rz_arch_dep],
     'annotated_code': [rz_cons_dep, rz_core_dep],
     'base16': [],
     'base32': [],
