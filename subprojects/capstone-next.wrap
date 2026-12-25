@@ -3,4 +3,5 @@ url = https://github.com/capstone-engine/capstone.git
 revision = 0c0ead4dd2c6fea726bd6c175407a5182b18f798
 directory = capstone-next
 patch_directory = capstone-next
+diff_files = capstone-next-patches/aarch64-syntax-real.patch
 depth = 1

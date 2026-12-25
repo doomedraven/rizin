@@ -67,8 +67,9 @@ inline static const char *ARMCondCodeToString(arm_cc cc) {
 	}
 }
 #else /* CS_NEXT_VERSION >= 6 */
-static inline bool is_alias64(cs_insn *insn, aarch64_insn alias_id) {
-	return insn->is_alias && (insn->alias_id == alias_id);
+static inline bool is_zero_reg64(const cs_insn *insn) {
+	return OPCOUNT64() > 0 && ISREG64(0) &&
+		(REGID64(0) == AARCH64_REG_WZR || REGID64(0) == AARCH64_REG_XZR);
 }
 
 static inline bool is_alias32(cs_insn *insn, arm_insn alias_id) {
@@ -81,6 +82,9 @@ typedef struct analysis_arm_cs_context_t {
 	csh handle; ///< The Capstone handle used (includes CS_OPT_SYNTAX_CS_REG_ALIAS on v6+).
 #if CS_NEXT_VERSION >= 6
 	csh handle_nodisasm; ///< AArch64 handle without CS_OPT_SYNTAX_CS_REG_ALIAS for non-disasm decodes.
+#ifdef RZ_CAPSTONE_HAS_SYNTAX_REAL
+	csh handle_real; ///< AArch64 handle with CS_OPT_SYNTAX_REAL to skip alias matching when unused.
+#endif
 #endif
 	cs_insn *insn; ///< Reusable Capstone instruction buffer for cs_disasm_iter().
 	int omode; ///< Capstone mode flags.
@@ -757,25 +761,54 @@ static int cond_cs2rz_64(int cc) {
 }
 
 #if CS_NEXT_VERSION >= 6
-static bool is_system_hint(const cs_insn *insn) {
+static bool is_system_hint(const cs_insn *insn, bool big_endian) {
 	rz_return_val_if_fail(insn && insn->id == AARCH64_INS_HINT, false);
-	switch (insn->alias_id) {
+	if (insn->is_alias) {
+		switch (insn->alias_id) {
+		default:
+			return false;
+		case AARCH64_INS_ALIAS_PACIA1716:
+		case AARCH64_INS_ALIAS_PACIASP:
+		case AARCH64_INS_ALIAS_PACIAZ:
+		case AARCH64_INS_ALIAS_PACIB1716:
+		case AARCH64_INS_ALIAS_PACIBSP:
+		case AARCH64_INS_ALIAS_PACIBZ:
+		case AARCH64_INS_ALIAS_AUTIA1716:
+		case AARCH64_INS_ALIAS_AUTIASP:
+		case AARCH64_INS_ALIAS_AUTIAZ:
+		case AARCH64_INS_ALIAS_AUTIB1716:
+		case AARCH64_INS_ALIAS_AUTIBSP:
+		case AARCH64_INS_ALIAS_AUTIBZ:
+		case AARCH64_INS_ALIAS_XPACLRI:
+			return true;
+		}
+	}
+	// Under CS_OPT_SYNTAX_REAL, Capstone leaves is_alias=false and emits 0 operands
+	// for the 13 PAuth HINT encodings (0x07..0x1f), so match imm7 from the raw word.
+	if (insn->size != 4) {
+		return false;
+	}
+	ut32 word = rz_read_ble32(insn->bytes, big_endian);
+	if ((word & 0xfffff01fu) != 0xd503201fu) {
+		return false;
+	}
+	switch ((word >> 5) & 0x7fu) {
+	case 0x07: // xpaclri
+	case 0x08: // pacia1716
+	case 0x0a: // pacib1716
+	case 0x0c: // autia1716
+	case 0x0e: // autib1716
+	case 0x18: // paciaz
+	case 0x19: // paciasp
+	case 0x1a: // pacibz
+	case 0x1b: // pacibsp
+	case 0x1c: // autiaz
+	case 0x1d: // autiasp
+	case 0x1e: // autibz
+	case 0x1f: // autibsp
+		return true;
 	default:
 		return false;
-	case AARCH64_INS_ALIAS_PACIA1716:
-	case AARCH64_INS_ALIAS_PACIASP:
-	case AARCH64_INS_ALIAS_PACIAZ:
-	case AARCH64_INS_ALIAS_PACIB1716:
-	case AARCH64_INS_ALIAS_PACIBSP:
-	case AARCH64_INS_ALIAS_PACIBZ:
-	case AARCH64_INS_ALIAS_AUTIA1716:
-	case AARCH64_INS_ALIAS_AUTIASP:
-	case AARCH64_INS_ALIAS_AUTIAZ:
-	case AARCH64_INS_ALIAS_AUTIB1716:
-	case AARCH64_INS_ALIAS_AUTIBSP:
-	case AARCH64_INS_ALIAS_AUTIBZ:
-	case AARCH64_INS_ALIAS_XPACLRI:
-		return true;
 	}
 }
 #endif
@@ -909,7 +942,7 @@ static void anop64(AnalysisArmCSContext *ctx, RzAnalysisOp *op, cs_insn *insn) {
 #if CS_NEXT_VERSION < 6
 	case ARM64_INS_NOP:
 #else
-		if (is_system_hint(insn)) {
+		if (is_system_hint(insn, (ctx->omode & CS_MODE_BIG_ENDIAN) != 0)) {
 			op->type = RZ_ANALYSIS_OP_TYPE_CMP;
 			op->family = RZ_ANALYSIS_OP_FAMILY_SECURITY;
 			break;
@@ -1100,7 +1133,7 @@ static void anop64(AnalysisArmCSContext *ctx, RzAnalysisOp *op, cs_insn *insn) {
 		break;
 #if CS_NEXT_VERSION >= 6
 	case ARM64_INS_ADDS:
-		if (is_alias64(insn, AARCH64_INS_ALIAS_CMN)) {
+		if (is_zero_reg64(insn)) {
 			op->type = RZ_ANALYSIS_OP_TYPE_CMP;
 		} else {
 			op->type = RZ_ANALYSIS_OP_TYPE_ADD;
@@ -1110,7 +1143,7 @@ static void anop64(AnalysisArmCSContext *ctx, RzAnalysisOp *op, cs_insn *insn) {
 		}
 		break;
 	case ARM64_INS_SUBS:
-		if (is_alias64(insn, AARCH64_INS_ALIAS_CMP)) {
+		if (is_zero_reg64(insn)) {
 			op->type = RZ_ANALYSIS_OP_TYPE_CMP;
 		} else {
 			op->type = RZ_ANALYSIS_OP_TYPE_SUB;
@@ -1120,7 +1153,7 @@ static void anop64(AnalysisArmCSContext *ctx, RzAnalysisOp *op, cs_insn *insn) {
 		}
 		break;
 	case ARM64_INS_ANDS:
-		if (is_alias64(insn, AARCH64_INS_ALIAS_TST)) {
+		if (is_zero_reg64(insn)) {
 			op->type = RZ_ANALYSIS_OP_TYPE_CMP;
 		} else {
 			op->type = RZ_ANALYSIS_OP_TYPE_AND;
@@ -2215,6 +2248,47 @@ static bool cpu_is_mclass(RZ_NULLABLE const char *cpu) {
 	return cpu && (strstr(cpu, "cortexm") || strstr(cpu, "cortex-m"));
 }
 
+#if CS_NEXT_VERSION >= 6
+static csh arm64_get_or_open_handle(csh *slot, int mode, bool real_syntax, csh fallback) {
+	if (*slot == 0) {
+		if (cs_open(CS_ARCH_ARM64, mode, slot) == CS_ERR_OK) {
+			cs_option(*slot, CS_OPT_DETAIL, CS_OPT_ON);
+			cs_option(*slot, CS_OPT_DETAIL, CS_OPT_DETAIL_REAL);
+#ifdef RZ_CAPSTONE_HAS_SYNTAX_REAL
+			if (real_syntax) {
+				cs_option(*slot, CS_OPT_SYNTAX, CS_OPT_SYNTAX_REAL);
+			}
+#else
+			(void)real_syntax;
+#endif
+		} else {
+			*slot = 0;
+		}
+	}
+	return *slot != 0 ? *slot : fallback;
+}
+
+#ifdef RZ_CAPSTONE_HAS_SYNTAX_REAL
+static inline bool arm64_esil_needs_alias(unsigned int id) {
+	return id == AARCH64_INS_BFM || id == AARCH64_INS_UBFM ||
+		id == AARCH64_INS_SBFM || id == AARCH64_INS_CSINC;
+}
+#endif
+#endif
+
+static bool arm_cs_disasm_one(csh handle, cs_insn *insn, const ut8 *buf, int len, ut64 addr) {
+	cs_detail *detail = insn->detail;
+	memset(insn, 0, sizeof(*insn));
+	insn->detail = detail;
+	if (detail) {
+		memset(detail, 0, sizeof(*detail));
+	}
+	const uint8_t *code = buf;
+	size_t code_size = len > 0 ? (size_t)RZ_MIN(4, len) : 0;
+	uint64_t address = addr;
+	return cs_disasm_iter(handle, &code, &code_size, &address, insn);
+}
+
 static int analysis_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *buf, int len, RzAnalysisOpMask mask) {
 	AnalysisArmCSContext *ctx = (AnalysisArmCSContext *)a->plugin_data;
 
@@ -2238,6 +2312,10 @@ static int analysis_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *bu
 			ctx->insn = NULL;
 		}
 #if CS_NEXT_VERSION >= 6
+#ifdef RZ_CAPSTONE_HAS_SYNTAX_REAL
+		cs_close(&ctx->handle_real);
+		ctx->handle_real = 0;
+#endif
 		cs_close(&ctx->handle_nodisasm);
 		ctx->handle_nodisasm = 0;
 #endif
@@ -2275,31 +2353,27 @@ static int analysis_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *bu
 
 	csh decode_handle = ctx->handle;
 #if CS_NEXT_VERSION >= 6
+	bool used_real_syntax = false;
 	if (a->bits == 64 && !(mask & RZ_ANALYSIS_OP_MASK_DISASM)) {
-		if (ctx->handle_nodisasm == 0) {
-			if (cs_open(CS_ARCH_ARM64, mode, &ctx->handle_nodisasm) == CS_ERR_OK) {
-				cs_option(ctx->handle_nodisasm, CS_OPT_DETAIL, CS_OPT_ON);
-				cs_option(ctx->handle_nodisasm, CS_OPT_DETAIL, CS_OPT_DETAIL_REAL);
-			} else {
-				ctx->handle_nodisasm = 0;
-			}
+#ifdef RZ_CAPSTONE_HAS_SYNTAX_REAL
+		if (!(mask & (RZ_ANALYSIS_OP_MASK_IL | RZ_ANALYSIS_OP_MASK_OPEX))) {
+			decode_handle = arm64_get_or_open_handle(&ctx->handle_real, mode, true, ctx->handle);
+			used_real_syntax = (decode_handle == ctx->handle_real && ctx->handle_real != 0);
 		}
-		if (ctx->handle_nodisasm != 0) {
-			decode_handle = ctx->handle_nodisasm;
+#endif
+		if (!used_real_syntax) {
+			decode_handle = arm64_get_or_open_handle(&ctx->handle_nodisasm, mode, false, ctx->handle);
 		}
 	}
 #endif
 	insn = ctx->insn;
-	cs_detail *detail = insn->detail;
-	memset(insn, 0, sizeof(*insn));
-	insn->detail = detail;
-	if (detail) {
-		memset(detail, 0, sizeof(*detail));
+	n = arm_cs_disasm_one(decode_handle, insn, buf, len, addr) ? 1 : 0;
+#if CS_NEXT_VERSION >= 6 && defined(RZ_CAPSTONE_HAS_SYNTAX_REAL)
+	if (n == 1 && used_real_syntax && (mask & RZ_ANALYSIS_OP_MASK_ESIL) && arm64_esil_needs_alias(insn->id)) {
+		csh alias_handle = arm64_get_or_open_handle(&ctx->handle_nodisasm, mode, false, ctx->handle);
+		n = arm_cs_disasm_one(alias_handle, insn, buf, len, addr) ? 1 : 0;
 	}
-	const uint8_t *code = buf;
-	size_t code_size = len > 0 ? (size_t)RZ_MIN(4, len) : 0;
-	uint64_t address = addr;
-	n = cs_disasm_iter(decode_handle, &code, &code_size, &address, insn) ? 1 : 0;
+#endif
 	if (n < 1) {
 		op->type = RZ_ANALYSIS_OP_TYPE_ILL;
 		if (mask & RZ_ANALYSIS_OP_MASK_DISASM) {
@@ -3026,6 +3100,9 @@ static bool fini(void *user) {
 		ctx->insn = NULL;
 	}
 #if CS_NEXT_VERSION >= 6
+#ifdef RZ_CAPSTONE_HAS_SYNTAX_REAL
+	cs_close(&ctx->handle_real);
+#endif
 	cs_close(&ctx->handle_nodisasm);
 #endif
 	cs_close(&ctx->handle);

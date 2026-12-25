@@ -1804,10 +1804,79 @@ static bool test_arm_cs_lazy_src_dst_and_alias(void) {
 	mu_end;
 }
 
+static bool test_arm_cs_syntax_real_parity(void) {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "core");
+	rz_config_set(core->config, "asm.arch", "arm");
+	rz_config_set_i(core->config, "asm.bits", 64);
+	RzAnalysis *a = core->analysis;
+
+	const ut8 cases[][4] = {
+		{ 0x1f, 0x20, 0x03, 0xd5 }, // nop
+		{ 0xff, 0x20, 0x03, 0xd5 }, // xpaclri (hint #0x07)
+		{ 0x3f, 0x23, 0x03, 0xd5 }, // paciasp (hint #0x19)
+		{ 0xff, 0x23, 0x03, 0xd5 }, // autibsp (hint #0x1f)
+		{ 0xff, 0x24, 0x03, 0xd5 }, // pacm (hint #0x27, not in system hint list)
+		{ 0x1f, 0x25, 0x03, 0xd5 }, // chkfeat (hint #0x28, not in system hint list)
+		{ 0x1f, 0x04, 0x00, 0xb1 }, // cmn x0, #1
+		{ 0x20, 0x04, 0x00, 0xb1 }, // adds x0, x1, #1
+		{ 0x1f, 0x04, 0x00, 0x71 }, // cmp w0, #1
+		{ 0x1f, 0x04, 0x00, 0xf1 }, // cmp x0, #1
+		{ 0xff, 0x03, 0x01, 0xeb }, // cmp xzr, x1
+		{ 0x20, 0x04, 0x00, 0xf1 }, // subs x0, x1, #1
+		{ 0x1f, 0x00, 0x01, 0xea }, // tst x0, x1
+		{ 0x20, 0x00, 0x40, 0xf2 }, // ands x0, x1, #1
+		{ 0x08, 0x01, 0x1e, 0x33 }, // bfm/bfi
+		{ 0x20, 0x2c, 0x44, 0xd3 }, // ubfx x0, x1, #4, #8
+		{ 0x20, 0x2c, 0x44, 0x93 }, // sbfx x0, x1, #4, #8
+		{ 0x20, 0xf0, 0x7d, 0xd3 }, // lsl x0, x1, #3
+		{ 0x20, 0xfc, 0x43, 0xd3 }, // lsr x0, x1, #3
+		{ 0x20, 0xfc, 0x43, 0x93 }, // asr x0, x1, #3
+		{ 0xe0, 0x07, 0x9f, 0x9a }, // cset x0, ne
+		{ 0x20, 0x04, 0x81, 0x9a }, // cinc x0, x1, ne
+		{ 0xe0, 0xe7, 0x9f, 0x9a }, // csinc x0, xzr, xzr, al
+		{ 0xfd, 0x03, 0x00, 0x91 }, // mov x29, sp
+		{ 0x20, 0x1c, 0xa1, 0x4e }, // mov v0.16b, v1.16b
+	};
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(cases); i++) {
+		RzAnalysisOp op_basic = { 0 };
+		RzAnalysisOp op_esil = { 0 };
+		RzAnalysisOp op_dis = { 0 };
+		ut64 addr = 0x2000 + i * 4;
+		mu_assert_eq(rz_analysis_op(a, &op_basic, addr, cases[i], 4, RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_VAL), 4, "decode basic");
+		mu_assert_eq(rz_analysis_op(a, &op_esil, addr, cases[i], 4, RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_VAL), 4, "decode esil");
+		mu_assert_eq(rz_analysis_op(a, &op_dis, addr, cases[i], 4, RZ_ANALYSIS_OP_MASK_DISASM | RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_VAL), 4, "decode disasm");
+		mu_assert_eq(op_basic.type, op_dis.type, "basic type matches disasm");
+		mu_assert_eq(op_basic.family, op_dis.family, "basic family matches disasm");
+		mu_assert_eq(op_basic.val, op_dis.val, "basic val matches disasm");
+		mu_assert_eq(op_esil.type, op_dis.type, "esil type matches disasm");
+		mu_assert_streq(rz_strbuf_get(&op_esil.esil), rz_strbuf_get(&op_dis.esil), "esil string matches disasm");
+		rz_analysis_op_fini(&op_basic);
+		rz_analysis_op_fini(&op_esil);
+		rz_analysis_op_fini(&op_dis);
+	}
+
+	// Big-endian paciasp (d5 03 23 3f) must match with and without MASK_DISASM.
+	rz_config_set_b(core->config, "cfg.bigendian", true);
+	const ut8 paciasp_be[] = { 0xd5, 0x03, 0x23, 0x3f };
+	RzAnalysisOp op_be = { 0 };
+	RzAnalysisOp op_be_dis = { 0 };
+	mu_assert_eq(rz_analysis_op(a, &op_be, 0x3000, paciasp_be, 4, RZ_ANALYSIS_OP_MASK_BASIC), 4, "decode be paciasp");
+	mu_assert_eq(rz_analysis_op(a, &op_be_dis, 0x3000, paciasp_be, 4, RZ_ANALYSIS_OP_MASK_DISASM), 4, "decode be paciasp disasm");
+	mu_assert_eq(op_be.type, op_be_dis.type, "be paciasp type matches");
+	mu_assert_eq(op_be.family, op_be_dis.family, "be paciasp family matches");
+	rz_analysis_op_fini(&op_be);
+	rz_analysis_op_fini(&op_be_dis);
+
+	rz_core_free(core);
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_rz_core_analysis_type_match_recursive_retype_uaf);
 	mu_run_test(test_esil_runword_and_reg_cache);
 	mu_run_test(test_arm_cs_lazy_src_dst_and_alias);
+	mu_run_test(test_arm_cs_syntax_real_parity);
 	mu_run_test(test_analysis_optype_names);
 	mu_run_test(test_rz_analysis_op_access_mask);
 	mu_run_test(test_analysis_read_cache);

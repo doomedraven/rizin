@@ -911,8 +911,8 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 	}
 #if CS_NEXT_VERSION >= 6
 	case AARCH64_INS_SUBS:
-		if (insn->alias_id != AARCH64_INS_ALIAS_CMP &&
-			insn->alias_id != AARCH64_INS_ALIAS_CMN) {
+		if (OPCOUNT64() < 1 || !ISREG64(0) ||
+			(REGID64(0) != AARCH64_REG_WZR && REGID64(0) != AARCH64_REG_XZR)) {
 			cmp(op, handle, insn);
 			break;
 		}
@@ -927,7 +927,8 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 		}
 		break;
 	case AARCH64_INS_ANDS:
-		if (insn->alias_id != AARCH64_INS_ALIAS_TST) {
+		if (OPCOUNT64() < 1 || !ISREG64(0) ||
+			(REGID64(0) != AARCH64_REG_WZR && REGID64(0) != AARCH64_REG_XZR)) {
 			tst(op, handle, insn);
 			break;
 		}
