@@ -2071,7 +2071,6 @@ static RzAnalysisValue *create_src_dst(RzReg *reg, X86ZYDISContext *zydx, int x,
 }
 
 static void op_fillval(RzAnalysis *a, RzAnalysisOp *op, int mode, X86ZYDISContext *zydx) {
-	set_access_info(a->reg, op, zydx, mode);
 	switch (op->type & RZ_ANALYSIS_OP_TYPE_MASK) {
 	case RZ_ANALYSIS_OP_TYPE_MOV:
 	case RZ_ANALYSIS_OP_TYPE_CMP:
@@ -3318,6 +3317,9 @@ static int analyze_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *buf
 	}
 	if (mask & RZ_ANALYSIS_OP_MASK_VAL) {
 		op_fillval(a, op, mode, zydx);
+	}
+	if (mask & RZ_ANALYSIS_OP_MASK_ACCESS) {
+		set_access_info(a->reg, op, zydx, mode);
 	}
 	if (mask & RZ_ANALYSIS_OP_MASK_IL) {
 		// x86 RzIL uplifting
