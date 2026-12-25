@@ -78,7 +78,10 @@ static inline bool is_alias32(cs_insn *insn, arm_insn alias_id) {
 
 typedef struct analysis_arm_cs_context_t {
 	RzArmITContext it; ///< Save IT values between instruction disassembly.
-	csh handle; ///< The Capstone handle used.
+	csh handle; ///< The Capstone handle used (includes CS_OPT_SYNTAX_CS_REG_ALIAS on v6+).
+#if CS_NEXT_VERSION >= 6
+	csh handle_nodisasm; ///< AArch64 handle without CS_OPT_SYNTAX_CS_REG_ALIAS for non-disasm decodes.
+#endif
 	cs_insn *insn; ///< Reusable Capstone instruction buffer for cs_disasm_iter().
 	int omode; ///< Capstone mode flags.
 	int obits; ///< Architecture bits.
@@ -2058,64 +2061,61 @@ static int arm64_mem_size(csh handle, cs_insn *insn) {
 	}
 }
 
-static void set_src_dst(RzAnalysisValue *val, RzReg *reg, csh *handle, cs_insn *insn, int x, int bits) {
-	cs_arm_op armop = INSOP(x);
-	cs_arm64_op arm64op = INSOP64(x);
-	if (bits == 64) {
-		parse_reg64_name(reg, &val->reg, &val->regdelta, *handle, insn, x);
-	} else {
-		parse_reg_name(reg, &val->reg, &val->regdelta, *handle, insn, x);
+static RzAnalysisValue *create_src_dst(RzReg *reg, csh *handle, cs_insn *insn, int x, int bits, int count) {
+	if (x < 0 || x >= count) {
+		return NULL;
+	}
+	RzAnalysisValue *val = rz_analysis_value_new();
+	if (!val) {
+		return NULL;
 	}
 	if (bits == 64) {
-		switch (arm64op.type) {
+		const cs_arm64_op *arm64op = &INSOP64(x);
+		parse_reg64_name(reg, &val->reg, &val->regdelta, *handle, insn, x);
+		switch (arm64op->type) {
 		case ARM64_OP_REG:
 			val->type = RZ_ANALYSIS_VAL_REG;
 			break;
 		case ARM64_OP_MEM:
 			val->type = RZ_ANALYSIS_VAL_MEM;
-			val->delta = arm64op.mem.disp;
+			val->delta = arm64op->mem.disp;
 			val->memref = arm64_mem_size(*handle, insn);
 			break;
 		case ARM64_OP_IMM:
 			val->type = RZ_ANALYSIS_VAL_IMM;
-			val->imm = arm64op.imm;
+			val->imm = arm64op->imm;
 			break;
 		default:
 			break;
 		}
 	} else {
-		switch (armop.type) {
+		const cs_arm_op *armop = &INSOP(x);
+		parse_reg_name(reg, &val->reg, &val->regdelta, *handle, insn, x);
+		switch (armop->type) {
 		case ARM_OP_REG:
 			val->type = RZ_ANALYSIS_VAL_REG;
 			break;
 		case ARM_OP_MEM:
 			val->type = RZ_ANALYSIS_VAL_MEM;
-			val->mul = (ut64)armop.mem.scale << armop.shift.value;
+			val->mul = (ut64)armop->mem.scale << armop->shift.value;
 #if CS_NEXT_VERSION >= 6
 			val->delta = MEMDISP(x);
 #else
-			val->delta = armop.mem.disp;
+			val->delta = armop->mem.disp;
 #endif
 			break;
 		case ARM_OP_IMM:
 			val->type = RZ_ANALYSIS_VAL_IMM;
-			val->imm = armop.imm;
+			val->imm = armop->imm;
 			break;
 		default:
 			break;
 		}
 	}
-}
-
-static void create_src_dst(RzAnalysisOp *op) {
-	op->src[0] = rz_analysis_value_new();
-	op->src[1] = rz_analysis_value_new();
-	op->src[2] = rz_analysis_value_new();
-	op->dst = rz_analysis_value_new();
+	return val;
 }
 
 static void op_fillval(RzAnalysis *analysis, RzAnalysisOp *op, csh handle, cs_insn *insn, int bits) {
-	create_src_dst(op);
 	int i, j;
 	int count = bits == 64 ? insn->detail->arm64.op_count : insn->detail->arm.op_count;
 	switch (op->type & RZ_ANALYSIS_OP_TYPE_MASK) {
@@ -2154,28 +2154,31 @@ static void op_fillval(RzAnalysis *analysis, RzAnalysisOp *op, csh handle, cs_in
 			}
 			break;
 		}
-		for (j = 0; j < 3; j++, i++) {
-			set_src_dst(op->src[j], analysis->reg, &handle, insn, i, bits);
+		for (j = 0; j < 3 && i < count; j++, i++) {
+			op->src[j] = create_src_dst(analysis->reg, &handle, insn, i, bits, count);
 		}
-		set_src_dst(op->dst, analysis->reg, &handle, insn, 0, bits);
+		if (count > 0) {
+			op->dst = create_src_dst(analysis->reg, &handle, insn, 0, bits, count);
+		}
 		break;
 	case RZ_ANALYSIS_OP_TYPE_STORE:
 		if (count > 2) {
 			if (bits == 64) {
-				cs_arm64_op arm64op = INSOP64(count - 1);
-				if (arm64op.type == ARM64_OP_IMM) {
+				if (INSOP64(count - 1).type == ARM64_OP_IMM) {
 					count--;
 				}
 			} else {
-				cs_arm_op armop = INSOP(count - 1);
-				if (armop.type == ARM_OP_IMM) {
+				if (INSOP(count - 1).type == ARM_OP_IMM) {
 					count--;
 				}
 			}
 		}
-		set_src_dst(op->dst, analysis->reg, &handle, insn, --count, bits);
+		if (count > 0) {
+			op->dst = create_src_dst(analysis->reg, &handle, insn, count - 1, bits, count);
+			count--;
+		}
 		for (j = 0; j < 3 && j < count; j++) {
-			set_src_dst(op->src[j], analysis->reg, &handle, insn, j, bits);
+			op->src[j] = create_src_dst(analysis->reg, &handle, insn, j, bits, count);
 		}
 		break;
 	default:
@@ -2234,6 +2237,10 @@ static int analysis_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *bu
 			cs_free(ctx->insn, 1);
 			ctx->insn = NULL;
 		}
+#if CS_NEXT_VERSION >= 6
+		cs_close(&ctx->handle_nodisasm);
+		ctx->handle_nodisasm = 0;
+#endif
 		cs_close(&ctx->handle);
 		ctx->handle = 0; // unnecessary
 		ctx->omode = mode;
@@ -2266,6 +2273,22 @@ static int analysis_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *bu
 	}
 #endif
 
+	csh decode_handle = ctx->handle;
+#if CS_NEXT_VERSION >= 6
+	if (a->bits == 64 && !(mask & RZ_ANALYSIS_OP_MASK_DISASM)) {
+		if (ctx->handle_nodisasm == 0) {
+			if (cs_open(CS_ARCH_ARM64, mode, &ctx->handle_nodisasm) == CS_ERR_OK) {
+				cs_option(ctx->handle_nodisasm, CS_OPT_DETAIL, CS_OPT_ON);
+				cs_option(ctx->handle_nodisasm, CS_OPT_DETAIL, CS_OPT_DETAIL_REAL);
+			} else {
+				ctx->handle_nodisasm = 0;
+			}
+		}
+		if (ctx->handle_nodisasm != 0) {
+			decode_handle = ctx->handle_nodisasm;
+		}
+	}
+#endif
 	insn = ctx->insn;
 	cs_detail *detail = insn->detail;
 	memset(insn, 0, sizeof(*insn));
@@ -2276,7 +2299,7 @@ static int analysis_op(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *bu
 	const uint8_t *code = buf;
 	size_t code_size = len > 0 ? (size_t)RZ_MIN(4, len) : 0;
 	uint64_t address = addr;
-	n = cs_disasm_iter(ctx->handle, &code, &code_size, &address, insn) ? 1 : 0;
+	n = cs_disasm_iter(decode_handle, &code, &code_size, &address, insn) ? 1 : 0;
 	if (n < 1) {
 		op->type = RZ_ANALYSIS_OP_TYPE_ILL;
 		if (mask & RZ_ANALYSIS_OP_MASK_DISASM) {
@@ -3002,6 +3025,9 @@ static bool fini(void *user) {
 		cs_free(ctx->insn, 1);
 		ctx->insn = NULL;
 	}
+#if CS_NEXT_VERSION >= 6
+	cs_close(&ctx->handle_nodisasm);
+#endif
 	cs_close(&ctx->handle);
 	rz_arm_it_context_fini(&ctx->it);
 	free(ctx);
