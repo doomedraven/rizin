@@ -11,6 +11,7 @@
 
 // from canalysis.c (core_private.h isn't included: it clashes with the local bb_cmpaddr)
 RZ_IPI void rz_core_add_string_ref(RzCore *core, ut64 xref_from, ut64 xref_to);
+RZ_IPI void rz_core_analysis_type_match_cached(RZ_NONNULL RzCore *core, RZ_NONNULL RzAnalysisFunction *fcn, RZ_NULLABLE HtUU *loop_table, RZ_NULLABLE RzSetS *unknown_funcs);
 
 static bool analysis_emul_init(RzCore *core, RzConfigHold *hc, RzAnalysisEsilTrace **et) {
 	RzReg *rreg = rz_analysis_get_reg(core->analysis);
@@ -287,10 +288,34 @@ static void retype_callee_arg(RzAnalysis *analysis, const char *callee_name, boo
 	}
 }
 
-RzAnalysisOp *op_cache_get(HtUP *cache, RzCore *core, ut64 addr) {
+#define TP_BB_STACK_BUF_SIZE 4096
+#define TP_OP_DECODE_WINDOW  32
+
+static RzAnalysisOp *op_cache_get_buf(HtUP *cache, RzCore *core, ut64 addr, const ut8 *bb_buf, ut64 bb_addr, size_t bb_buf_len) {
 	RzAnalysisOp *op = ht_up_find(cache, addr, NULL);
 	if (op) {
 		return op;
+	}
+	if (bb_buf && addr != UT64_MAX && addr >= bb_addr) {
+		ut64 off = addr - bb_addr;
+		if (off < bb_buf_len) {
+			size_t avail = RZ_MIN(bb_buf_len - (size_t)off, (size_t)TP_OP_DECODE_WINDOW);
+			if (avail >= TP_OP_DECODE_WINDOW) {
+				op = rz_analysis_op_new();
+				if (!op) {
+					return NULL;
+				}
+				if (rz_analysis_op(core->analysis, op, addr, bb_buf + off, avail, RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_VAL | RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_HINT) < 1) {
+					rz_analysis_op_free(op);
+					return NULL;
+				}
+				if (!ht_up_insert(cache, addr, op)) {
+					rz_analysis_op_free(op);
+					return NULL;
+				}
+				return op;
+			}
+		}
 	}
 	op = rz_core_analysis_op(core, addr, RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_VAL | RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_HINT);
 	if (!ht_up_insert(cache, addr, op)) {
@@ -298,6 +323,10 @@ RzAnalysisOp *op_cache_get(HtUP *cache, RzCore *core, ut64 addr) {
 		return NULL;
 	}
 	return op;
+}
+
+RzAnalysisOp *op_cache_get(HtUP *cache, RzCore *core, ut64 addr) {
+	return op_cache_get_buf(cache, core, addr, NULL, 0, 0);
 }
 
 RzCallable *function_type_derive(RzAnalysis *analysis, RZ_NONNULL const char *fcn_name, bool *owned) {
@@ -654,12 +683,27 @@ struct TypeAnalysisCtx {
 	const char *prev_dest;
 	bool str_flag;
 	bool chk_constraint;
+	RzSetS *unknown_funcs;
+	const ut8 *bb_buf;
+	ut64 bb_addr;
+	size_t bb_buf_len;
 };
+
+static inline RzAnalysisOp *lazy_next_op(HtUP *op_cache, RzCore *core, const RzAnalysisOp *aop, const struct TypeAnalysisCtx *ctx, RzAnalysisOp **slot, bool *loaded) {
+	if (!*loaded) {
+		*loaded = true;
+		if (aop->size > 0 && !UT64_ADD_OVFCHK(aop->addr, (ut64)aop->size)) {
+			*slot = op_cache_get_buf(op_cache, core, aop->addr + aop->size, ctx->bb_buf, ctx->bb_addr, ctx->bb_buf_len);
+		}
+	}
+	return *slot;
+}
 
 void propagate_types_among_used_variables(RzCore *core, HtUP *op_cache, RzAnalysisFunction *fcn, RzAnalysisBlock *bb, RzAnalysisOp *aop, struct TypeAnalysisCtx *ctx) {
 	RzPVector *used_vars = rz_analysis_function_get_vars_used_at(fcn, aop->addr);
 	bool chk_constraint = ctx->chk_constraint;
-	RzAnalysisOp *next_op = op_cache_get(op_cache, core, aop->addr + aop->size);
+	RzAnalysisOp *next_op_slot = NULL;
+	bool next_op_loaded = false;
 	RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
 	void **uvit;
 	RzType *prev_type = NULL;
@@ -679,7 +723,10 @@ void propagate_types_among_used_variables(RzCore *core, HtUP *op_cache, RzAnalys
 		char *full_name = NULL;
 		ut64 callee_addr;
 		if (aop->type == RZ_ANALYSIS_OP_TYPE_CALL) {
-			RzAnalysisFunction *fcn_call = rz_analysis_get_fcn_in(core->analysis, aop->jump, -1);
+			RzAnalysisFunction *fcn_call = rz_analysis_get_function_at(core->analysis, aop->jump);
+			if (!fcn_call) {
+				fcn_call = rz_analysis_get_fcn_in(core->analysis, aop->jump, -1);
+			}
 			if (fcn_call) {
 				full_name = fcn_call->name;
 				callee_addr = fcn_call->addr;
@@ -695,14 +742,22 @@ void propagate_types_among_used_variables(RzCore *core, HtUP *op_cache, RzAnalys
 		// TODO: Apart from checking the types database, we should also derive the information
 		// from the RzAnalysisFunction if nothing was found in the RzTypeDB
 		if (full_name) {
-			if (rz_type_func_exist(typedb, full_name)) {
-				fcn_name = rz_str_dup(full_name);
-			} else {
-				fcn_name = rz_analysis_function_name_guess(typedb, full_name);
-			}
-			if (!fcn_name) {
+			if (ctx->unknown_funcs && rz_set_s_contains(ctx->unknown_funcs, full_name)) {
 				fcn_name = rz_str_dup(full_name);
 				userfnc = true;
+			} else {
+				if (rz_type_func_exist(typedb, full_name)) {
+					fcn_name = rz_str_dup(full_name);
+				} else {
+					fcn_name = rz_analysis_function_name_guess(typedb, full_name);
+				}
+				if (!fcn_name) {
+					if (ctx->unknown_funcs) {
+						rz_set_s_add(ctx->unknown_funcs, full_name);
+					}
+					fcn_name = rz_str_dup(full_name);
+					userfnc = true;
+				}
 			}
 			const char *Cc = rz_analysis_cc_func(core->analysis, fcn_name);
 			if (Cc && rz_analysis_cc_exist(core->analysis, Cc)) {
@@ -732,10 +787,13 @@ void propagate_types_among_used_variables(RzCore *core, HtUP *op_cache, RzAnalys
 		}
 	} else if (return_type_analysis_context_unresolved(ctx->retctx)) {
 		// Forward propagation of function return type
-		propagate_return_type(core, aop, next_op, cur_instr_trace, ctx->retctx, used_vars);
+		propagate_return_type(core, aop, lazy_next_op(op_cache, core, aop, ctx, &next_op_slot, &next_op_loaded), cur_instr_trace, ctx->retctx, used_vars);
 	}
 	// Type propagation using instruction access pattern
 	if (used_vars && !rz_pvector_empty(used_vars)) {
+		RzAnalysisOp *next_op = (type == RZ_ANALYSIS_OP_TYPE_CMP)
+			? lazy_next_op(op_cache, core, aop, ctx, &next_op_slot, &next_op_loaded)
+			: NULL;
 		rz_pvector_foreach (used_vars, uvit) {
 			RzAnalysisVar *var = *uvit;
 			bool sign = false;
@@ -975,8 +1033,37 @@ static bool type_match_esil_step(RzCore *core, RzAnalysisEsil *esil, RzReg *reg,
 	return true;
 }
 
-RZ_API void rz_core_analysis_type_match(RzCore *core, RzAnalysisFunction *fcn, HtUU *loop_table) {
+typedef struct {
+	const RzAnalysisBlock *self;
+	bool only_self;
+} TpBbUniqueCtx;
+
+static bool tp_bb_only_self_cb(RzAnalysisBlock *b, void *user) {
+	TpBbUniqueCtx *uctx = user;
+	if (b != uctx->self) {
+		uctx->only_self = false;
+		return false;
+	}
+	return true;
+}
+
+static bool tp_bb_is_exclusively_fcn(RzAnalysis *analysis, const RzAnalysisBlock *bb, const RzAnalysisFunction *fcn) {
+	if (!bb || bb->size == 0 || UT64_ADD_OVFCHK(bb->addr, bb->size)) {
+		return false;
+	}
+	if (rz_list_length(bb->fcns) != 1 || rz_list_first_val(bb->fcns) != fcn) {
+		return false;
+	}
+	TpBbUniqueCtx uctx = { .self = bb, .only_self = true };
+	rz_analysis_blocks_foreach_intersect(analysis, bb->addr, bb->size, tp_bb_only_self_cb, &uctx);
+	return uctx.only_self;
+}
+
+RZ_IPI void rz_core_analysis_type_match_cached(RZ_NONNULL RzCore *core, RZ_NONNULL RzAnalysisFunction *fcn, RZ_NULLABLE HtUU *loop_table, RZ_NULLABLE RzSetS *unknown_funcs) {
 	rz_return_if_fail(core && core->analysis && fcn);
+	if (!fcn->bbs || rz_pvector_empty(fcn->bbs)) {
+		return;
+	}
 
 	RzAnalysisEsil *esil = rz_analysis_get_esil(core->analysis);
 	if (!esil) {
@@ -1010,6 +1097,7 @@ RZ_API void rz_core_analysis_type_match(RzCore *core, RzAnalysisFunction *fcn, H
 		.prev_dest = NULL,
 		.str_flag = false,
 		.chk_constraint = rz_config_get_bool(core->config, "analysis.types.constraint"),
+		.unknown_funcs = unknown_funcs,
 	};
 
 	HtUP *op_cache = NULL;
@@ -1022,14 +1110,11 @@ RZ_API void rz_core_analysis_type_match(RzCore *core, RzAnalysisFunction *fcn, H
 	if (!r) {
 		goto out_function;
 	}
-	op_cache = ht_up_new(NULL, (HtUPFreeValue)rz_analysis_op_free);
-	if (!op_cache) {
-		goto out_function;
-	}
 	rz_interrupt_break_push(core->intr, NULL, NULL);
 	intr_pushed = true;
 	rz_pvector_sort(fcn->bbs, bb_cmpaddr, NULL);
 
+	ut8 bb_stack[TP_BB_STACK_BUF_SIZE + TP_OP_DECODE_WINDOW];
 	// TODO: The algorithm can be more accurate if blocks are followed by their jmp/fail, not just by address
 	RzAnalysisBlock *bb;
 	void **vit;
@@ -1037,6 +1122,27 @@ RZ_API void rz_core_analysis_type_match(RzCore *core, RzAnalysisFunction *fcn, H
 		bb = (RzAnalysisBlock *)*vit;
 		ut64 addr = bb->addr;
 		rz_reg_set_value(reg, r, addr);
+		ht_up_free(op_cache);
+		op_cache = ht_up_new(NULL, (HtUPFreeValue)rz_analysis_op_free);
+		if (!op_cache) {
+			break;
+		}
+		ctx.bb_buf = NULL;
+		ctx.bb_addr = bb->addr;
+		ctx.bb_buf_len = 0;
+		if (bb->size > 0 && bb->size <= TP_BB_STACK_BUF_SIZE && bb->addr <= UT64_MAX - (bb->size + TP_OP_DECODE_WINDOW)) {
+			size_t want = (size_t)bb->size + TP_OP_DECODE_WINDOW;
+			if (core->block && bb->addr >= core->offset &&
+				!UT64_ADD_OVFCHK(core->offset, (ut64)core->blocksize) &&
+				bb->addr + want <= core->offset + (ut64)core->blocksize) {
+				ctx.bb_buf = core->block + (bb->addr - core->offset);
+				ctx.bb_buf_len = want;
+			} else if (bb->ninstr > 1 && rz_io_nread_at(core->io, bb->addr, bb_stack, want) == (int)want) {
+				ctx.bb_buf = bb_stack;
+				ctx.bb_buf_len = want;
+			}
+		}
+		bool bb_unique = tp_bb_is_exclusively_fcn(analysis, bb, fcn);
 		while (1) {
 			if (rz_interrupt_is_breaked(core->intr)) {
 				goto out_function;
@@ -1045,7 +1151,7 @@ RZ_API void rz_core_analysis_type_match(RzCore *core, RzAnalysisFunction *fcn, H
 			if ((addr >= bb->addr + bb->size) || (addr < bb->addr) || pcval != addr) {
 				break;
 			}
-			RzAnalysisOp *aop = op_cache_get(op_cache, core, addr);
+			RzAnalysisOp *aop = op_cache_get_buf(op_cache, core, addr, ctx.bb_buf, ctx.bb_addr, ctx.bb_buf_len);
 			if (!aop) {
 				break;
 			}
@@ -1079,39 +1185,43 @@ RZ_API void rz_core_analysis_type_match(RzCore *core, RzAnalysisFunction *fcn, H
 
 			RzPVector *ins_traces = esil->trace->instructions;
 			ctx.cur_idx = rz_pvector_len(ins_traces) - 1;
-			TypeMatchBlockFcnsCtx fctx = {
-				.seen_count = 0,
-				.overflow = false,
-			};
-			rz_analysis_blocks_foreach_in(analysis, aop->addr, type_match_block_fcns_cb, &fctx);
-			RzList *fcns = NULL;
-			RzListIter *it = NULL;
-			size_t fi = 0;
-			if (fctx.overflow) {
-				fcns = rz_analysis_get_functions_in(analysis, aop->addr);
-				if (!fcns) {
-					break;
-				}
-				it = rz_list_head(fcns);
-			}
-			while (true) {
-				RzAnalysisFunction *fcn;
-				if (fcns) {
-					if (!it) {
-						break;
-					}
-					fcn = rz_list_val(it);
-					it = rz_list_next(it);
-				} else {
-					if (fi >= fctx.seen_count) {
-						break;
-					}
-					fcn = fctx.seen[fi++];
-				}
+			if (bb_unique) {
 				propagate_types_among_used_variables(core, op_cache, fcn, bb, aop, &ctx);
+			} else {
+				TypeMatchBlockFcnsCtx fctx = {
+					.seen_count = 0,
+					.overflow = false,
+				};
+				rz_analysis_blocks_foreach_in(analysis, aop->addr, type_match_block_fcns_cb, &fctx);
+				RzList *fcns = NULL;
+				RzListIter *it = NULL;
+				size_t fi = 0;
+				if (fctx.overflow) {
+					fcns = rz_analysis_get_functions_in(analysis, aop->addr);
+					if (!fcns) {
+						break;
+					}
+					it = rz_list_head(fcns);
+				}
+				while (true) {
+					RzAnalysisFunction *fcn_it;
+					if (fcns) {
+						if (!it) {
+							break;
+						}
+						fcn_it = rz_list_val(it);
+						it = rz_list_next(it);
+					} else {
+						if (fi >= fctx.seen_count) {
+							break;
+						}
+						fcn_it = fctx.seen[fi++];
+					}
+					propagate_types_among_used_variables(core, op_cache, fcn_it, bb, aop, &ctx);
+				}
+				rz_list_free(fcns);
 			}
 			addr += step_size;
-			rz_list_free(fcns);
 			// Recreate op_cache if it grows too large to avoid
 			// excessive memory usage.
 			if (ht_up_size(op_cache) > OP_CACHE_LIMIT) {
@@ -1147,4 +1257,8 @@ out_function:
 		rz_interrupt_break_pop(core->intr);
 	}
 	analysis_emul_restore(core, hc, et);
+}
+
+RZ_API void rz_core_analysis_type_match(RzCore *core, RzAnalysisFunction *fcn, HtUU *loop_table) {
+	rz_core_analysis_type_match_cached(core, fcn, loop_table, NULL);
 }
