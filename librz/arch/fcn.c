@@ -1328,6 +1328,15 @@ static bool op_needs_esil_for_vars(const RzAnalysisOp *op, const char *bp, const
 	return op->direction != 0;
 }
 
+static inline void fcn_bb_flush_size(RZ_NULLABLE RzAnalysisBlock *bb, RZ_NONNULL ut64 *flushed_size) {
+	if (bb && bb->size != *flushed_size) {
+		ut64 target = bb->size;
+		bb->size = *flushed_size;
+		rz_analysis_block_set_size(bb, target);
+		*flushed_size = target;
+	}
+}
+
 /**
  * \brief Analyses the given task item \p item for branches.
  *
@@ -1446,6 +1455,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 	// We are currently at the entrypoint of the basic block, so we may initialize
 	// its entry sp value to our current tracked sp.
 	bb->sp_entry = sp;
+	ut64 bb_flushed_size = bb->size;
 
 	if (!analysis->leaddrs && !rz_analysis_le_addr_pair_reset(analysis)) {
 		RZ_LOG_ERROR("Cannot allocate list of pairs<reg, addr> values.\n");
@@ -1548,7 +1558,9 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 			RzFlagItem *fi = analysis->flb.get_at(analysis->flb.f, addr, false);
 			if (!fi || strncmp(fi->name, "sym.", 4)) {
 				if ((addr + delay.un_idx - oplen) == fcn->addr) {
+					fcn_bb_flush_size(bb, &bb_flushed_size);
 					if (rz_analysis_block_relocate(bb, bb->addr + oplen, bb->size - oplen)) {
+						bb_flushed_size = bb->size;
 						fcn->addr += oplen;
 						idx = delay.un_idx;
 						goto repeat;
@@ -1563,7 +1575,9 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 				/* fall through */
 			case RZ_ANALYSIS_OP_TYPE_TRAP:
 			case RZ_ANALYSIS_OP_TYPE_ILL:
+				fcn_bb_flush_size(bb, &bb_flushed_size);
 				if (rz_analysis_block_relocate(bb, at + op.size, bb->size)) {
+					bb_flushed_size = bb->size;
 					addr = at + op.size;
 					fcn->addr = addr;
 					goto repeat;
@@ -1583,6 +1597,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 					// This happens when we purposefully walked over another block and overlapped it
 					// and now we hit an offset where the instructions match again.
 					// So we need to split the overwalked block.
+					fcn_bb_flush_size(bb, &bb_flushed_size);
 					RzAnalysisBlock *split = rz_analysis_block_split(bbg, at);
 					rz_analysis_block_unref(split);
 				}
@@ -1598,6 +1613,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 			if (newbbsize >= len) {
 				// Instruction offsets are stored in u16,
 				// artificially introduce bb split to keep the offsets within limits.
+				fcn_bb_flush_size(bb, &bb_flushed_size);
 				RzAnalysisBlock *next = fcn_append_basic_block(analysis, fcn, at);
 				if (!next) {
 					gotoBeach(RZ_ANALYSIS_RET_ERROR);
@@ -1607,12 +1623,14 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 				bb->jump = at;
 				rz_analysis_block_unref(bb);
 				item->block = bb = next;
+				bb_flushed_size = bb->size;
 				next->sp_entry = sp;
 				newbbsize = bb->size + oplen;
 			}
 			bb->ninstr++;
 			rz_analysis_block_set_op_offset(bb, bb->ninstr - 1, at - bb->addr);
-			rz_analysis_block_set_size(bb, newbbsize);
+			// Defer bb_tree augmented max_end and fcn->meta._max updates until the block closes or mutates.
+			bb->size = newbbsize;
 			fcn->ninstr++;
 			if (check_bp && fcn->bp_frame && op_clobbers_bp(analysis, &op, sp_reg, arch_destroys_dst)) {
 				fcn->bp_frame = false;
@@ -1727,6 +1745,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 		analysis_resolve_hppa_pc_link(analysis, &op);
 		if (is_hppa && op.type == RZ_ANALYSIS_OP_TYPE_RJMP && analysis->bits == 32 &&
 			analysis->opt.jmptbl && op.size == sizeof(ut32)) {
+			fcn_bb_flush_size(bb, &bb_flushed_size);
 			op.switch_op = rz_analysis_hppa_switch(analysis, op.addr, rz_read_ble32(buf, analysis->big_endian));
 			if (op.switch_op) {
 				op.type = RZ_ANALYSIS_OP_TYPE_SWITCH;
@@ -1762,8 +1781,10 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 				}
 			}
 			if (analysis->opt.hpskip && regs_exist(op.src[0], op.dst) && !strcmp(op.src[0]->reg->name, op.dst->reg->name)) {
+				fcn_bb_flush_size(bb, &bb_flushed_size);
 				skip_ret = skip_hp(analysis, fcn, &op, bb, addr, tmp_buf, oplen, delay.un_idx, &idx);
 				if (skip_ret == 1) {
+					bb_flushed_size = bb->size;
 					goto repeat;
 				}
 				if (skip_ret == 2) {
@@ -1800,8 +1821,10 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 			}
 			// skip lea reg,[reg]
 			if (analysis->opt.hpskip && regs_exist(op.src[0], op.dst) && !strcmp(op.src[0]->reg->name, op.dst->reg->name)) {
+				fcn_bb_flush_size(bb, &bb_flushed_size);
 				skip_ret = skip_hp(analysis, fcn, &op, bb, at, tmp_buf, oplen, delay.un_idx, &idx);
 				if (skip_ret == 1) {
+					bb_flushed_size = bb->size;
 					goto repeat;
 				}
 				if (skip_ret == 2) {
@@ -1828,6 +1851,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 						.sp = sp,
 						.tasks = tasks
 					};
+					fcn_bb_flush_size(bb, &bb_flushed_size);
 					if (rz_analysis_get_jmptbl_info(analysis, fcn, bb, jmp_aop.addr, &params) || rz_analysis_get_delta_jmptbl_info(analysis, fcn, jmp_aop.addr, op.addr, &params)) {
 						ret = casetbl_addr == op.ptr
 							? rz_analysis_walkthrough_jmptbl(analysis, fcn, bb, &params)
@@ -1858,7 +1882,9 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 			}
 			if (analysis->opt.ijmp) {
 				if ((op.size + 4 <= bytes_read) && !memcmp(buf + op.size, "\x00\x00\x00\x00", 4)) {
+					fcn_bb_flush_size(bb, &bb_flushed_size);
 					rz_analysis_block_set_size(bb, bb->size - oplen);
+					bb_flushed_size = bb->size;
 					op.type = RZ_ANALYSIS_OP_TYPE_RET;
 					gotoBeach(RZ_ANALYSIS_RET_END);
 				}
@@ -2032,6 +2058,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 							.sp = sp,
 							.tasks = tasks
 						};
+						fcn_bb_flush_size(bb, &bb_flushed_size);
 						if (op.ireg) {
 							rz_analysis_walkthrough_jmptbl(analysis, fcn, bb, &params);
 						} else if (RZ_STR_EQ(analysis->arch_target->arch, "arm")) {
@@ -2130,6 +2157,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 					.sp = sp,
 					.tasks = tasks
 				};
+				fcn_bb_flush_size(bb, &bb_flushed_size);
 				ret = rz_analysis_walkthrough_arm_thumb1_case_uqi_table(analysis, fcn, bb, &params);
 				gotoBeach(RZ_ANALYSIS_RET_BRANCH);
 			}
@@ -2162,6 +2190,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 			}
 			// switch statement
 			if (analysis->opt.jmptbl && analysis->lea_jmptbl_ip != op.addr) {
+				fcn_bb_flush_size(bb, &bb_flushed_size);
 				RzAnalysisJmpTableParams params = {
 					.jmp_address = op.addr,
 					.entry_size = analysis->bits >> 3,
@@ -2316,6 +2345,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 				goto beach;
 			}
 			if (op.cond == RZ_TYPE_COND_AL) {
+				fcn_bb_flush_size(bb, &bb_flushed_size);
 				RZ_LOG_DEBUG("RET 0x%08" PFMT64x ". overlap=%s %" PFMT64u " %" PFMT64u "\n",
 					addr + delay.un_idx - oplen, rz_str_bool(overlapped),
 					bb->size, rz_analysis_function_linear_size(fcn));
@@ -2354,6 +2384,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 beach:
 	rz_analysis_op_fini(&op);
 	if (bb) {
+		fcn_bb_flush_size(bb, &bb_flushed_size);
 		if (bb->size) {
 			rz_analysis_block_update_hash(bb);
 		} else {
