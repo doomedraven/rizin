@@ -340,18 +340,18 @@ bool test_rz_asm_plugin_reset(void) {
 	mu_assert_true(rz_asm_set_bits(a, 16), "set bits 16");
 	const ut8 it_bytes[2] = { 0x0c, 0xbf }; // ite eq
 	const ut8 mov_bytes[2] = { 0x01, 0x20 }; // movs r0, 1 (outside IT) / moveq r0, 1 (inside IT)
-	RzAsmCode *c1 = rz_asm_mdisassemble(a, it_bytes, sizeof(it_bytes));
+	char *c1 = rz_asm_mdisassemble(a, it_bytes, sizeof(it_bytes));
 	mu_assert_notnull(c1, "disasm ite eq");
-	rz_str_trim(c1->assembly);
-	mu_assert_streq(c1->assembly, "ite eq", "first op is ite eq");
-	rz_asm_code_free(c1);
+	rz_str_trim(c1);
+	mu_assert_streq(c1, "ite eq", "first op is ite eq");
+	free(c1);
 
 	mu_assert_true(rz_asm_plugin_reset(a), "reset arm plugin");
-	RzAsmCode *c2 = rz_asm_mdisassemble(a, mov_bytes, sizeof(mov_bytes));
+	char *c2 = rz_asm_mdisassemble(a, mov_bytes, sizeof(mov_bytes));
 	mu_assert_notnull(c2, "disasm movs after reset");
-	rz_str_trim(c2->assembly);
-	mu_assert_streq(c2->assembly, "movs r0, 1", "IT state cleared after reset");
-	rz_asm_code_free(c2);
+	rz_str_trim(c2);
+	mu_assert_streq(c2, "movs r0, 1", "IT state cleared after reset");
+	free(c2);
 
 	// Plugin with init but no fini returns true (no resettable fini).
 	RzAsmPlugin init_only_plugin = {

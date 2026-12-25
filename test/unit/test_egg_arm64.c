@@ -48,7 +48,7 @@ static bool test_egg_arm64_emit_and_callbacks(void) {
 	} os_cases[] = {
 		{
 			"linux",
-			"MYCONST@alias(\"7\");\n"
+			"MYCONST@alias(7);\n"
 			"write@syscall(64);\n"
 			"main@global(128, 64) {\n"
 			"  .var0 = \"hello arm64 world!\\n\";\n"

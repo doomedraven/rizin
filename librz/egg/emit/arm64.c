@@ -281,7 +281,7 @@ static void emit_comment(RzEgg *egg, const char *fmt, ...) {
 }
 
 static void emit_equ(RzEgg *egg, const char *key, const char *value) {
-	rz_egg_printf(egg, ".equ %s %s\n", key, value);
+	rz_egg_printf(egg, ".equ %s, %s\n", key, value);
 }
 
 static void emit_syscall_args(RzEgg *egg, int nargs) {
