@@ -4940,9 +4940,12 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 	bool is_apple = is_apple_target(core);
 	RzAnalysisOptions *aopts = rz_analysis_get_options(core->analysis);
 
-	if (rz_str_startswith(rz_config_get(core->config, "bin.lang"), "go")) {
+	bool is_go = rz_str_startswith(rz_config_get(core->config, "bin.lang"), "go");
+	bool go_recovered = false;
+	if (is_go) {
 		rz_core_notify_done(core, "Find function and symbol names from golang binaries");
 		if (rz_core_analysis_recover_golang_functions(core)) {
+			go_recovered = true;
 			rz_core_analysis_resolve_golang_strings(core);
 		}
 		rz_core_task_yield(&core->tasks);
@@ -4950,6 +4953,7 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 			return false;
 		}
 	}
+	bool go_fcns_done = go_recovered && rz_config_get_b(core->config, "analysis.golang.fcns");
 
 	if (is_apple) {
 		notify = "Recover all Objective-C selector stub names";
@@ -4977,19 +4981,22 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 		return false;
 	}
 
-	notify = "Analyze function calls";
-	rz_core_notify_begin(core, "%s", notify);
-	char *old_in = code_ranges_begin(core, "analysis.in", "io.maps.x");
-	(void)rz_core_analysis_calls(core, false); // "aac"
-	code_ranges_end(core, "analysis.in", old_in);
-	rz_core_seek(core, curseek, true);
-	rz_core_notify_done(core, "%s", notify);
-	rz_core_task_yield(&core->tasks);
-	if (rz_interrupt_is_breaked(core->intr)) {
-		return false;
+	char *old_in = NULL;
+	if (!go_fcns_done) {
+		notify = "Analyze function calls";
+		rz_core_notify_begin(core, "%s", notify);
+		old_in = code_ranges_begin(core, "analysis.in", "io.maps.x");
+		(void)rz_core_analysis_calls(core, false); // "aac"
+		code_ranges_end(core, "analysis.in", old_in);
+		rz_core_seek(core, curseek, true);
+		rz_core_notify_done(core, "%s", notify);
+		rz_core_task_yield(&core->tasks);
+		if (rz_interrupt_is_breaked(core->intr)) {
+			return false;
+		}
 	}
 
-	if (!rz_str_startswith(rz_config_get(core->config, "asm.arch"), "x86")) {
+	if (!go_fcns_done && !rz_str_startswith(rz_config_get(core->config, "asm.arch"), "x86")) {
 		notify = "find and analyze function preludes";
 		rz_core_notify_begin(core, "%s", notify);
 		char *old_search_in = code_ranges_begin(core, "search.in", "io.maps");
@@ -5076,7 +5083,7 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 		RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
 	}
 
-	if (rz_config_get_b(core->config, "analysis.apply.signature")) {
+	if (!go_recovered && rz_config_get_b(core->config, "analysis.apply.signature")) {
 		int n_applied = 0;
 		rz_core_notify_begin(core, "Applying signatures from sigdb");
 		// Quiet: a binary they cannot apply to is no error of the analysis.
@@ -5105,12 +5112,14 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 		RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
 	}
 
-	notify = "Check for classes";
-	rz_core_notify_begin(core, "%s", notify);
-	rz_analysis_class_recover_all(core->analysis);
-	rz_core_notify_done(core, "%s", notify);
-	rz_core_task_yield(&core->tasks);
-	RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
+	if (!is_go) {
+		notify = "Check for classes";
+		rz_core_notify_begin(core, "%s", notify);
+		rz_analysis_class_recover_all(core->analysis);
+		rz_core_notify_done(core, "%s", notify);
+		rz_core_task_yield(&core->tasks);
+		RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
+	}
 
 	// Apply DWARF function information
 	if (rz_analysis_get_debug_info(core->analysis)) {
