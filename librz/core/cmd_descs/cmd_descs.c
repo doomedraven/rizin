@@ -4372,6 +4372,25 @@ static const RzCmdDescHelp autoname_all_functions_noreturn_help = {
 	.args = autoname_all_functions_noreturn_args,
 };
 
+static const RzCmdDescHelp aao_help = {
+	.summary = "Detect opaque predicates and control-flow flattening (CFF) dispatchers",
+};
+static const RzCmdDescArg analyze_all_obfuscation_args[] = {
+	{ 0 },
+};
+static const RzCmdDescHelp analyze_all_obfuscation_help = {
+	.summary = "Detect opaque predicates and CFF dispatchers across analyzed functions",
+	.args = analyze_all_obfuscation_args,
+};
+
+static const RzCmdDescArg analyze_all_obfuscation_fold_args[] = {
+	{ 0 },
+};
+static const RzCmdDescHelp analyze_all_obfuscation_fold_help = {
+	.summary = "Detect and fold constant opaque predicate branches in the CFG",
+	.args = analyze_all_obfuscation_fold_args,
+};
+
 static const RzCmdDescDetailEntry analyze_all_preludes_Search_space_a_space_custom_space_prelude_detail_entries[] = {
 	{ .text = "e analysis.prelude='90AEF630'", .arg_str = "", .comment = "Set new prelude" },
 	{ .text = "aap", .arg_str = "", .comment = "Search for 90AEF630 and create a new function" },
@@ -23443,6 +23462,11 @@ RZ_IPI void rzshell_cmddescs_init(RzCore *core) {
 	rz_warn_if_fail(aan_cd);
 	RzCmdDesc *autoname_all_functions_noreturn_cd = rz_cmd_desc_argv_new(core->rcmd, aan_cd, "aanr", rz_autoname_all_functions_noreturn_handler, &autoname_all_functions_noreturn_help);
 	rz_warn_if_fail(autoname_all_functions_noreturn_cd);
+
+	RzCmdDesc *aao_cd = rz_cmd_desc_group_state_new(core->rcmd, aa_cd, "aao", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON | RZ_OUTPUT_MODE_QUIET, rz_analyze_all_obfuscation_handler, &analyze_all_obfuscation_help, &aao_help);
+	rz_warn_if_fail(aao_cd);
+	RzCmdDesc *analyze_all_obfuscation_fold_cd = rz_cmd_desc_argv_state_new(core->rcmd, aao_cd, "aaof", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON | RZ_OUTPUT_MODE_QUIET, rz_analyze_all_obfuscation_fold_handler, &analyze_all_obfuscation_fold_help);
+	rz_warn_if_fail(analyze_all_obfuscation_fold_cd);
 
 	RzCmdDesc *analyze_all_preludes_cd = rz_cmd_desc_argv_new(core->rcmd, aa_cd, "aap", rz_analyze_all_preludes_handler, &analyze_all_preludes_help);
 	rz_warn_if_fail(analyze_all_preludes_cd);
