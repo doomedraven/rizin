@@ -3738,25 +3738,25 @@ RZ_IPI RzCmdStatus rz_analysis_function_list_handler(RzCore *core, int argc, con
 }
 
 RZ_IPI RzCmdStatus rz_analysis_function_list_user_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
-	RzList *all = functions_sorted_by_addr(core->analysis);
-	if (!all) {
+	RzList *fcns = rz_analysis_function_list(core->analysis);
+	if (!fcns) {
 		return RZ_CMD_STATUS_ERROR;
 	}
 	RzList *user = rz_list_new();
 	if (!user) {
-		rz_list_free(all);
 		return RZ_CMD_STATUS_ERROR;
 	}
 	RzListIter *it;
 	RzAnalysisFunction *fcn;
-	rz_list_foreach (all, it, fcn) {
-		if (!fcn->is_lib) {
-			rz_list_append(user, fcn);
+	rz_list_foreach (fcns, it, fcn) {
+		if (!fcn->is_lib && !rz_list_append(user, fcn)) {
+			rz_list_free(user);
+			return RZ_CMD_STATUS_ERROR;
 		}
 	}
+	rz_list_sort(user, fcn_cmp_addr, NULL);
 	RzCmdStatus res = function_list_output(core, user, state);
 	rz_list_free(user);
-	rz_list_free(all);
 	return res;
 }
 

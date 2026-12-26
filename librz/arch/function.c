@@ -147,6 +147,8 @@ RZ_API void rz_analysis_function_set_lib(RZ_NONNULL RzAnalysisFunction *fcn, boo
 		fcn->lib_name = NULL;
 	} else if (fcn->analysis) {
 		fcn->lib_name = rz_str_constpool_get(&fcn->analysis->constpool, lib_name);
+	} else {
+		fcn->lib_name = NULL;
 	}
 }
 

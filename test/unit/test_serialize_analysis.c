@@ -1565,6 +1565,25 @@ bool test_analysis_function_lib_roundtrip(void) {
 	mu_assert_false(rl->is_lib, "cleared is_lib");
 	mu_assert_null(rl->lib_name, "cleared lib_name");
 	rz_analysis_free(b);
+
+	// Malformed .rzdb entries: lib_name without lib=true or empty lib_name must normalize to NULL
+	Sdb *bad_db = sdb_new0();
+	mu_assert_notnull(bad_db, "bad_db");
+	sdb_set(bad_db, "0x3000", "{\"name\":\"orphan_lib\",\"bits\":64,\"type\":0,\"stack\":0,\"maxstack\":0,\"ninstr\":0,\"lib_name\":\"stray\",\"bbs\":[]}");
+	sdb_set(bad_db, "0x4000", "{\"name\":\"empty_lib\",\"bits\":64,\"type\":0,\"stack\":0,\"maxstack\":0,\"ninstr\":0,\"lib\":true,\"lib_name\":\"\",\"bbs\":[]}");
+	RzAnalysis *c = rz_analysis_new(NULL);
+	mu_assert_notnull(c, "analysis malformed");
+	mu_assert_true(rz_serialize_analysis_functions_load(bad_db, c, NULL), "load malformed functions");
+	sdb_free(bad_db);
+	RzAnalysisFunction *orphan = rz_analysis_get_function_at(c, 0x3000);
+	RzAnalysisFunction *empty = rz_analysis_get_function_at(c, 0x4000);
+	mu_assert_notnull(orphan, "orphan");
+	mu_assert_notnull(empty, "empty");
+	mu_assert_false(orphan->is_lib, "orphan is_lib false");
+	mu_assert_null(orphan->lib_name, "orphan lib_name cleared when lib is false");
+	mu_assert_true(empty->is_lib, "empty is_lib true");
+	mu_assert_null(empty->lib_name, "empty string lib_name normalized to NULL");
+	rz_analysis_free(c);
 	mu_end;
 }
 

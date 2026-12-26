@@ -1215,6 +1215,8 @@ static bool function_load_cb(void *user, const SdbKv *kv) {
 	function->bp_frame = false; // should be false if not specified
 	function->bp_off = 0; // 0 if not specified
 	bool noreturn = false;
+	bool is_lib = false;
+	const char *lib_name = NULL;
 	RzJson *vars_json = NULL;
 	RZ_KEY_PARSER_JSON(ctx->parser, json, child, {
 		case FUNCTION_FIELD_NAME:
@@ -1290,13 +1292,13 @@ static bool function_load_cb(void *user, const SdbKv *kv) {
 			if (child->type != RZ_JSON_BOOLEAN) {
 				break;
 			}
-			function->is_lib = child->num.u_value ? true : false;
+			is_lib = child->num.u_value ? true : false;
 			break;
 		case FUNCTION_FIELD_LIB_NAME:
 			if (child->type != RZ_JSON_STRING) {
 				break;
 			}
-			function->lib_name = rz_str_constpool_get(&ctx->analysis->constpool, child->str_value);
+			lib_name = child->str_value;
 			break;
 		case FUNCTION_FIELD_BBS: {
 			if (child->type != RZ_JSON_ARRAY) {
@@ -1372,6 +1374,7 @@ static bool function_load_cb(void *user, const SdbKv *kv) {
 		goto beach;
 	}
 	function->is_noreturn = noreturn; // Can't set directly, rz_analysis_add_function() overwrites it
+	rz_analysis_function_set_lib(function, is_lib, lib_name);
 
 	if (vars_json) {
 		RzJson *baby;

@@ -177,8 +177,8 @@ typedef struct rz_analysis_function_t {
 	bool bp_checked : 1; ///< true if all basic blocks were checked for BP clobbers during analysis
 	bool is_noreturn : 1; // true if function does not return
 	bool is_lib : 1; ///< true if function is identified as a library function (e.g. via FLIRT)
-	const char *lib_name; ///< library signature source name, interned in RzAnalysis.constpool
 	int argnum; // number of arguments;
+	const char *lib_name; ///< library signature source name, interned in RzAnalysis.constpool
 	RzPVector /*<RzAnalysisBlock *>*/ *bbs;
 	RzAnalysisFcnMeta meta;
 	RzList /*<char *>*/ *imports; // maybe bound to class?

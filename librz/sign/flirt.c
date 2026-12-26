@@ -408,6 +408,10 @@ static int module_match_buffer(RzAnalysis *analysis, const RzFlirtModule *module
 		// list to identify the others. See flirt doc for more information
 		next_module_function = rz_analysis_get_function_at(analysis, address + flirt_func->offset);
 		if (next_module_function) {
+			if (next_module_function->is_lib ||
+				(next_module_function->name && !strncmp(next_module_function->name, "flirt.", sizeof("flirt.") - 1))) {
+				continue;
+			}
 			ut32 next_module_function_size;
 
 			// get function size from flirt signature
@@ -477,9 +481,7 @@ static int module_match_buffer(RzAnalysis *analysis, const RzFlirtModule *module
 
 			// set new flag
 			flb->set(flb->f, name, next_module_function->addr, next_module_function_size);
-			if (!next_module_function->is_lib || (!next_module_function->lib_name && lib_name)) {
-				rz_analysis_function_set_lib(next_module_function, true, lib_name);
-			}
+			rz_analysis_function_set_lib(next_module_function, true, lib_name);
 			RZ_LOG_DEBUG("FLIRT: Found %s\n", next_module_function->name);
 			free(name);
 		}
@@ -542,7 +544,7 @@ static bool node_match_functions(RzAnalysis *analysis, const RzFlirtNode *root_n
 
 	flb->push_fs(flb->f, "flirt");
 	rz_list_foreach (fcns, it_func, func) {
-		if (func->is_lib || (func->name && !strncmp(func->name, "flirt.", strlen("flirt.")))) {
+		if (func->is_lib || (func->name && !strncmp(func->name, "flirt.", sizeof("flirt.") - 1))) {
 			continue;
 		}
 
