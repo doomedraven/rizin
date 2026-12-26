@@ -418,6 +418,14 @@ RZ_IPI RzCmdStatus rz_recover_all_swift_metadata_handler(RzCore *core, int argc,
 RZ_IPI RzCmdStatus rz_autoname_all_functions_handler(RzCore *core, int argc, const char **argv);
 // "aanr"
 RZ_IPI RzCmdStatus rz_autoname_all_functions_noreturn_handler(RzCore *core, int argc, const char **argv);
+// "aao"
+RZ_IPI RzCmdStatus rz_analyze_all_obfuscation_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
+// "aaof"
+RZ_IPI RzCmdStatus rz_analyze_all_obfuscation_fold_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
+// "aaos"
+RZ_IPI RzCmdStatus rz_analyze_all_obfuscation_scan_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
+// "aaosp"
+RZ_IPI RzCmdStatus rz_analyze_all_obfuscation_scan_patch_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state);
 // "aap"
 RZ_IPI RzCmdStatus rz_analyze_all_preludes_handler(RzCore *core, int argc, const char **argv);
 // "aar"

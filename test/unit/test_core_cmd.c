@@ -2738,6 +2738,87 @@ bool test_cfg_no_shell(void) {
 	mu_end;
 }
 
+bool test_core_obf_opaque_and_fold(void) {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "core new");
+	RzCoreFile *cf = rz_core_file_open(core, "malloc://256", RZ_PERM_RWX, 0);
+	mu_assert_notnull(cf, "open malloc");
+	rz_core_bin_load(core, "malloc://256", 0);
+	rz_config_set(core->config, "asm.arch", "x86");
+	rz_config_set_i(core->config, "asm.bits", 64);
+
+	// 1) self_zero: xor eax, eax (31 c0); jz +1 (74 01); ret (c3); nop (90); ret (c3)
+	static const ut8 self_zero[] = { 0x31, 0xc0, 0x74, 0x01, 0xc3, 0x90, 0xc3 };
+	// 2) complementary_pair (SmokeLoader-style): jz +3 (74 03); jnz +1 (75 01); 0xe8; ret (c3)
+	static const ut8 comp_pair[] = { 0x74, 0x03, 0x75, 0x01, 0xe8, 0xc3 };
+	// 3) non-opaque control: test eax, eax (85 c0); jz +1 (74 01); ret (c3); nop (90); ret (c3)
+	static const ut8 normal_br[] = { 0x85, 0xc0, 0x74, 0x01, 0xc3, 0x90, 0xc3 };
+
+	mu_assert_true(rz_io_write_at(core->io, 0x00, self_zero, sizeof(self_zero)), "write self_zero");
+	mu_assert_true(rz_io_write_at(core->io, 0x40, comp_pair, sizeof(comp_pair)), "write comp_pair");
+	mu_assert_true(rz_io_write_at(core->io, 0x80, normal_br, sizeof(normal_br)), "write normal_br");
+
+	rz_core_cmd_rzshell(core, "af @ 0x00; af @ 0x40; af @ 0x80", 0);
+
+	char *json = rz_core_cmd_str(core, "aaoj");
+	mu_assert_notnull(json, "aaoj output");
+	mu_assert("detects self_zero", strstr(json, "\"self_zero\"") != NULL);
+	mu_assert("detects complementary_pair", strstr(json, "\"complementary_pair\"") != NULL);
+	mu_assert("does not flag normal branch at 0x80", strstr(json, "\"offset\":128") == NULL);
+	free(json);
+
+	// Fold with aaof and verify dead edge removed on bb at 0x00
+	char *fjson = rz_core_cmd_str(core, "aaofj");
+	mu_assert_notnull(fjson, "aaofj output");
+	mu_assert("marks folded", strstr(fjson, "\"folded\":true") != NULL);
+	free(fjson);
+
+	RzAnalysisBlock *bb0 = rz_analysis_get_block_at(core->analysis, 0x00);
+	mu_assert_notnull(bb0, "bb0");
+	mu_assert_eq(bb0->jump, 0x05, "bb0 keeps taken target 0x05");
+	mu_assert_eq(bb0->fail, UT64_MAX, "bb0 dead fail edge folded");
+
+	rz_core_free(core);
+	mu_end;
+}
+
+bool test_core_obf_raw_scan_and_patch(void) {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "core new");
+	RzCoreFile *cf = rz_core_file_open(core, "malloc://128", RZ_PERM_RWX, 0);
+	mu_assert_notnull(cf, "open malloc");
+	rz_core_bin_load(core, "malloc://128", 0);
+	rz_config_set(core->config, "asm.arch", "x86");
+	rz_config_set_i(core->config, "asm.bits", 64);
+
+	// SmokeLoader-style short jcc pair: 74 06 75 04 82 79 49 11 c3
+	static const ut8 seq[] = { 0x74, 0x06, 0x75, 0x04, 0x82, 0x79, 0x49, 0x11, 0xc3 };
+	mu_assert_true(rz_io_write_at(core->io, 0x10, seq, sizeof(seq)), "write seq");
+
+	// Without any `af` analysis, aaosj finds the raw pair
+	char *sjson = rz_core_cmd_str(core, "aaosj");
+	mu_assert_notnull(sjson, "aaosj");
+	mu_assert("finds short_jcc_pair", strstr(sjson, "\"short_jcc_pair\"") != NULL);
+	mu_assert("addr 0x10", strstr(sjson, "\"addr\":16") != NULL);
+	mu_assert("junk_size 4", strstr(sjson, "\"junk_size\":4") != NULL);
+	mu_assert("not patched yet", strstr(sjson, "\"patched\":false") != NULL);
+	free(sjson);
+
+	// Patch with aaospj (malloc:// is RWX)
+	char *pjson = rz_core_cmd_str(core, "aaospj");
+	mu_assert_notnull(pjson, "aaospj");
+	mu_assert("patched true", strstr(pjson, "\"patched\":true") != NULL);
+	free(pjson);
+
+	ut8 after[9] = { 0 };
+	mu_assert_true(rz_io_read_at_mapped(core->io, 0x10, after, sizeof(after)), "read patched");
+	static const ut8 expected[] = { 0xeb, 0x06, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xc3 };
+	mu_assert_memeq(after, expected, sizeof(expected), "patched to eb 06 + 6 nops");
+
+	rz_core_free(core);
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_visual_function_preview);
 	mu_run_test(test_visual_preview_cache);
@@ -2779,6 +2860,8 @@ int all_tests() {
 	mu_run_test(test_com_interface_edge_cases);
 	mu_run_test(test_cmd_timeout);
 	mu_run_test(test_cfg_no_shell);
+	mu_run_test(test_core_obf_opaque_and_fold);
+	mu_run_test(test_core_obf_raw_scan_and_patch);
 	return tests_passed != tests_run;
 }
 

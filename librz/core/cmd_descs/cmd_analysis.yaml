@@ -332,6 +332,45 @@ commands:
             summary: Renames all functions which does not return
             cname: autoname_all_functions_noreturn
             args: []
+      - name: aao
+        summary: Detect opaque predicates and control-flow flattening (CFF) dispatchers
+        subcommands:
+          - name: aao
+            summary: Detect opaque predicates and CFF dispatchers across analyzed functions
+            cname: analyze_all_obfuscation
+            type: RZ_CMD_DESC_TYPE_ARGV_STATE
+            modes:
+              - RZ_OUTPUT_MODE_STANDARD
+              - RZ_OUTPUT_MODE_JSON
+              - RZ_OUTPUT_MODE_QUIET
+            args: []
+          - name: aaof
+            summary: Detect and fold constant opaque predicate branches in the CFG
+            cname: analyze_all_obfuscation_fold
+            type: RZ_CMD_DESC_TYPE_ARGV_STATE
+            modes:
+              - RZ_OUTPUT_MODE_STANDARD
+              - RZ_OUTPUT_MODE_JSON
+              - RZ_OUTPUT_MODE_QUIET
+            args: []
+          - name: aaos
+            summary: Scan executable sections for raw x86 complementary jcc/jncc pairs
+            cname: analyze_all_obfuscation_scan
+            type: RZ_CMD_DESC_TYPE_ARGV_STATE
+            modes:
+              - RZ_OUTPUT_MODE_STANDARD
+              - RZ_OUTPUT_MODE_JSON
+              - RZ_OUTPUT_MODE_QUIET
+            args: []
+          - name: aaosp
+            summary: Scan and patch raw x86 complementary jcc/jncc pairs (requires io.cache or -w)
+            cname: analyze_all_obfuscation_scan_patch
+            type: RZ_CMD_DESC_TYPE_ARGV_STATE
+            modes:
+              - RZ_OUTPUT_MODE_STANDARD
+              - RZ_OUTPUT_MODE_JSON
+              - RZ_OUTPUT_MODE_QUIET
+            args: []
       - name: aap
         summary: Analyze all preludes
         cname: analyze_all_preludes
