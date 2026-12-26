@@ -312,6 +312,7 @@ bool PE_(bin_pe_has_base_relocs)(RZ_NONNULL const PeObj *bin);
 char *PE_(bin_pe_get_arch)(const PeObj *bin);
 char *PE_(bin_pe_get_cc)(const PeObj *bin);
 char *PE_(bin_pe_get_compiler)(const PeObj *bin);
+void PE_(bin_pe_get_toolchain_info)(RZ_NONNULL const PeObj *bin, RZ_OUT RZ_NULLABLE char **toolchain_out, RZ_OUT RZ_NULLABLE RzBinLinkerVersion *linker_out);
 char *PE_(bin_pe_get_machine)(const PeObj *bin);
 char *PE_(bin_pe_get_cpu)(const PeObj *bin);
 char *PE_(bin_pe_get_os)(const PeObj *bin);

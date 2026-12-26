@@ -3,6 +3,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 #include <rz_flirt.h>
+#include <errno.h>
+#include <sdb.h>
+
+#define SIGDB_DECIMAL_BASE 10
 
 /**
  * \brief      Frees a RzSigDBEntry structure
@@ -19,7 +23,107 @@ RZ_API void rz_sign_sigdb_signature_free(RZ_NULLABLE RzSigDBEntry *entry) {
 	free(entry->arch_name);
 	free(entry->file_path);
 	free(entry->details);
+	free(entry->meta.lang);
+	free(entry->meta.os);
+	free(entry->meta.toolchain);
 	free(entry);
+}
+
+static bool sigdb_parse_linker_ver(RZ_NULLABLE const char *str, RZ_NONNULL RzSigDBLinkerVer *out) {
+	ZERO_FILL(*out);
+	if (RZ_STR_ISEMPTY(str) || !IS_DIGIT((ut8)*str)) {
+		return false;
+	}
+	errno = 0;
+	char *end = NULL;
+	unsigned long major = strtoul(str, &end, SIGDB_DECIMAL_BASE);
+	if (errno || !end || end == str || major > UT32_MAX) {
+		return false;
+	}
+	if (*end == '\0') {
+		out->major = (ut32)major;
+		out->has_major = true;
+		return true;
+	}
+	if (*end != '.' || !IS_DIGIT((ut8)end[1])) {
+		return false;
+	}
+	errno = 0;
+	char *end2 = NULL;
+	unsigned long minor = strtoul(end + 1, &end2, SIGDB_DECIMAL_BASE);
+	if (errno || !end2 || end2 == end + 1 || *end2 != '\0' || minor > UT32_MAX) {
+		return false;
+	}
+	out->major = (ut32)major;
+	out->minor = (ut32)minor;
+	out->has_major = true;
+	out->has_minor = true;
+	return true;
+}
+
+static RZ_OWN Sdb *sigdb_load_meta(RZ_NONNULL const char *sigdb_path) {
+	char *meta_path = rz_file_path_join(sigdb_path, RZ_SIGDB_META_FILENAME);
+	if (!meta_path || !rz_file_is_regular(meta_path)) {
+		free(meta_path);
+		return NULL;
+	}
+	Sdb *meta_db = sdb_new0();
+	if (!meta_db) {
+		free(meta_path);
+		return NULL;
+	}
+	if (!sdb_text_load(meta_db, meta_path)) {
+		RZ_LOG_WARN("sigdb: failed to load metadata '%s'\n", meta_path);
+		sdb_free(meta_db);
+		free(meta_path);
+		return NULL;
+	}
+	free(meta_path);
+	return meta_db;
+}
+
+static void sigdb_entry_apply_meta(RZ_NONNULL RzSigDBEntry *entry, RZ_NULLABLE Sdb *meta_db) {
+	if (!meta_db || !entry->bin_name || !entry->arch_name || !entry->base_name) {
+		return;
+	}
+	char *ns_path = rz_str_newf("%s/%s/%u/%s", entry->bin_name, entry->arch_name, entry->arch_bits, entry->base_name);
+	if (!ns_path) {
+		return;
+	}
+	Sdb *ns = sdb_ns_path(meta_db, ns_path, 0);
+	free(ns_path);
+	if (!ns) {
+		return;
+	}
+	entry->meta.has_meta = true;
+	const char *val = sdb_const_get(ns, "lang");
+	if (RZ_STR_ISNOTEMPTY(val)) {
+		entry->meta.lang = rz_str_dup(val);
+	}
+	val = sdb_const_get(ns, "os");
+	if (RZ_STR_ISNOTEMPTY(val)) {
+		entry->meta.os = rz_str_dup(val);
+	}
+	val = sdb_const_get(ns, "toolchain");
+	if (RZ_STR_ISNOTEMPTY(val)) {
+		entry->meta.toolchain = rz_str_dup(val);
+	}
+	val = sdb_const_get(ns, "linker_min");
+	if (RZ_STR_ISNOTEMPTY(val)) {
+		sigdb_parse_linker_ver(val, &entry->meta.linker_min);
+	}
+	val = sdb_const_get(ns, "linker_max");
+	if (RZ_STR_ISNOTEMPTY(val)) {
+		sigdb_parse_linker_ver(val, &entry->meta.linker_max);
+	}
+	val = sdb_const_get(ns, "linker_prefer_min");
+	if (RZ_STR_ISNOTEMPTY(val)) {
+		sigdb_parse_linker_ver(val, &entry->meta.linker_prefer_min);
+	}
+	val = sdb_const_get(ns, "linker_prefer_max");
+	if (RZ_STR_ISNOTEMPTY(val)) {
+		sigdb_parse_linker_ver(val, &entry->meta.linker_prefer_max);
+	}
 }
 
 static int sigdb_signature_cmp(const RzSigDBEntry *a, const RzSigDBEntry *b, void *user) {
@@ -119,6 +223,7 @@ RZ_API RZ_OWN RzSigDb *rz_sign_sigdb_load_database(RZ_NONNULL const char *sigdb_
 
 	rz_strf(glob, RZ_JOIN_2_PATHS("%s", "**"), sigdb_path);
 	RzList *files = rz_file_globsearch(glob, 10);
+	Sdb *meta_db = sigdb_load_meta(sigdb_path);
 	char *file = NULL;
 	RzListIter *iter = NULL;
 	RzSigDBEntry *sig = NULL;
@@ -138,12 +243,15 @@ RZ_API RZ_OWN RzSigDb *rz_sign_sigdb_load_database(RZ_NONNULL const char *sigdb_
 			rz_sign_sigdb_signature_free(sig);
 			goto fail;
 		}
+		sigdb_entry_apply_meta(sig, meta_db);
 		rz_sign_sigdb_add_entry(sigs, sig);
 	}
+	sdb_free(meta_db);
 	rz_list_free(files);
 	return sigs;
 
 fail:
+	sdb_free(meta_db);
 	rz_list_free(files);
 	rz_sign_sigdb_free(sigs);
 	return NULL;
@@ -303,3 +411,179 @@ RZ_API RZ_OWN RzList /*<RzSigDBEntry *>*/ *rz_sign_sigdb_list(RZ_NONNULL const R
 	rz_list_sort(res, (RzListComparator)sigdb_signature_cmp, NULL);
 	return res;
 }
+
+static bool sigdb_token_equals(const char *tok, size_t tok_len, const char *val, size_t val_len, bool normalize_cxx) {
+	if (tok_len == val_len && !rz_str_ncasecmp(tok, val, tok_len)) {
+		return true;
+	}
+	if (!normalize_cxx) {
+		return false;
+	}
+	const bool tok_is_cxx = (tok_len == 3 && (!rz_str_ncasecmp(tok, "c++", 3) || !rz_str_ncasecmp(tok, "cxx", 3)));
+	const bool val_is_cxx = (val_len == 3 && (!rz_str_ncasecmp(val, "c++", 3) || !rz_str_ncasecmp(val, "cxx", 3)));
+	return tok_is_cxx && val_is_cxx;
+}
+
+static bool sigdb_csv_contains(RZ_NONNULL const char *csv, RZ_NONNULL const char *value, bool normalize_cxx) {
+	const size_t val_len = strlen(value);
+	const char *p = csv;
+	while (*p) {
+		while (*p && (IS_WHITECHAR((ut8)*p) || *p == ',')) {
+			p++;
+		}
+		if (!*p) {
+			break;
+		}
+		const char *start = p;
+		while (*p && *p != ',') {
+			p++;
+		}
+		const char *end = p;
+		while (end > start && IS_WHITECHAR((ut8)end[-1])) {
+			end--;
+		}
+		if (end > start && sigdb_token_equals(start, (size_t)(end - start), value, val_len, normalize_cxx)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static int sigdb_linker_ver_cmp(ut32 a_maj, ut32 a_min, ut32 b_maj, ut32 b_min) {
+	if (a_maj != b_maj) {
+		return a_maj < b_maj ? -1 : 1;
+	}
+	if (a_min != b_min) {
+		return a_min < b_min ? -1 : 1;
+	}
+	return 0;
+}
+
+static bool sigdb_linker_range_matches(RZ_NONNULL const RzSigDBLinkerVer *lo, RZ_NONNULL const RzSigDBLinkerVer *hi, RZ_NONNULL const RzSigDBLinkerVer *target) {
+	if (!target->has_major || (!lo->has_major && !hi->has_major)) {
+		return true;
+	}
+	const ut32 t_lo_min = target->has_minor ? target->minor : 0;
+	const ut32 t_hi_min = target->has_minor ? target->minor : UT32_MAX;
+	if (lo->has_major) {
+		const ut32 p_lo_min = lo->has_minor ? lo->minor : 0;
+		if (sigdb_linker_ver_cmp(target->major, t_hi_min, lo->major, p_lo_min) < 0) {
+			return false;
+		}
+	}
+	if (hi->has_major) {
+		const ut32 p_hi_min = hi->has_minor ? hi->minor : UT32_MAX;
+		if (sigdb_linker_ver_cmp(target->major, t_lo_min, hi->major, p_hi_min) > 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool sigdb_linker_matches(RZ_NONNULL const RzSigDBMeta *meta, RZ_NONNULL const RzSigDBLinkerVer *target) {
+	return sigdb_linker_range_matches(&meta->linker_min, &meta->linker_max, target);
+}
+
+/**
+ * \brief Return whether a sigdb entry matches the detected binary metadata.
+ *
+ * Uses declarative metadata loaded from \c sigdb.sdb.txt when available.
+ * Missing or unknown target fields fail open (except \c lang when explicitly
+ * constrained by a signature pack, unless \c unknown is listed). Entries
+ * without manifest metadata fail open except for legacy \c c++ library packs.
+ *
+ * \param entry  SigDB entry to evaluate
+ * \param target Target binary metadata (language, OS, toolchain, linker version)
+ * \return true if the signature should be applied, false if it should be skipped
+ */
+RZ_API bool rz_sign_sigdb_entry_matches(RZ_NONNULL const RzSigDBEntry *entry, RZ_NONNULL const RzSigDBTarget *target) {
+	rz_return_val_if_fail(entry && target, false);
+
+	if (!entry->meta.has_meta) {
+		if (RZ_STR_ISNOTEMPTY(entry->base_name) && rz_str_casestr(entry->base_name, "c++")) {
+			// Legacy fallback when sigdb.sdb.txt is absent: C++ libs cause false positives on C binaries.
+			return RZ_STR_ISNOTEMPTY(target->lang) &&
+				sigdb_csv_contains("c++,rust,msvc", target->lang, true);
+		}
+		return true;
+	}
+
+	if (RZ_STR_ISNOTEMPTY(entry->meta.lang)) {
+		if (RZ_STR_ISEMPTY(target->lang)) {
+			if (!sigdb_csv_contains(entry->meta.lang, "unknown", false)) {
+				return false;
+			}
+		} else if (!sigdb_csv_contains(entry->meta.lang, target->lang, true)) {
+			return false;
+		}
+	}
+
+	if (RZ_STR_ISNOTEMPTY(entry->meta.os) && RZ_STR_ISNOTEMPTY(target->os)) {
+		if (!sigdb_csv_contains(entry->meta.os, target->os, false)) {
+			return false;
+		}
+	}
+
+	if (RZ_STR_ISNOTEMPTY(entry->meta.toolchain) && RZ_STR_ISNOTEMPTY(target->toolchain)) {
+		if (!sigdb_csv_contains(entry->meta.toolchain, target->toolchain, false)) {
+			return false;
+		}
+	}
+
+	return sigdb_linker_matches(&entry->meta, &target->linker);
+}
+
+#define SIGDB_SCORE_LINKER_PREFER 8
+#define SIGDB_SCORE_LINKER_COMPAT 4
+#define SIGDB_SCORE_TOOLCHAIN     2
+#define SIGDB_SCORE_OS            1
+#define SIGDB_SCORE_LANG          1
+
+/**
+ * \brief Return a specificity score for ordering matching sigdb entries.
+ *
+ * Returns \c -1 when \p entry does not match \p target. Otherwise returns a
+ * non-negative score where packs matching an exact preferred linker range
+ * (\c linker_prefer_min .. \c linker_prefer_max) rank ahead of broader
+ * ABI-compatible packs and unconstrained packs, so exact-version symbol names
+ * win before sibling fallback packs fill missing symbols.
+ *
+ * \param entry  SigDB entry to score
+ * \param target Target binary metadata
+ * \return Non-negative specificity score on match, or -1 if entry does not match
+ */
+RZ_API int rz_sign_sigdb_entry_score(RZ_NONNULL const RzSigDBEntry *entry, RZ_NONNULL const RzSigDBTarget *target) {
+	rz_return_val_if_fail(entry && target, -1);
+	if (!rz_sign_sigdb_entry_matches(entry, target)) {
+		return -1;
+	}
+	if (!entry->meta.has_meta) {
+		return 0;
+	}
+	int score = 0;
+	if (RZ_STR_ISNOTEMPTY(entry->meta.lang) && RZ_STR_ISNOTEMPTY(target->lang)) {
+		score += SIGDB_SCORE_LANG;
+	}
+	if (RZ_STR_ISNOTEMPTY(entry->meta.os) && RZ_STR_ISNOTEMPTY(target->os)) {
+		score += SIGDB_SCORE_OS;
+	}
+	if (RZ_STR_ISNOTEMPTY(entry->meta.toolchain) && RZ_STR_ISNOTEMPTY(target->toolchain)) {
+		score += SIGDB_SCORE_TOOLCHAIN;
+	}
+	if (target->linker.has_major && (entry->meta.linker_min.has_major || entry->meta.linker_max.has_major)) {
+		score += SIGDB_SCORE_LINKER_COMPAT;
+	}
+	if (target->linker.has_major && target->linker.has_minor &&
+		(entry->meta.linker_prefer_min.has_major || entry->meta.linker_prefer_max.has_major) &&
+		sigdb_linker_range_matches(&entry->meta.linker_prefer_min, &entry->meta.linker_prefer_max, &target->linker)) {
+		score += SIGDB_SCORE_LINKER_PREFER;
+	}
+	return score;
+}
+
+#undef SIGDB_SCORE_LANG
+#undef SIGDB_SCORE_OS
+#undef SIGDB_SCORE_TOOLCHAIN
+#undef SIGDB_SCORE_LINKER_COMPAT
+#undef SIGDB_SCORE_LINKER_PREFER
+#undef SIGDB_DECIMAL_BASE

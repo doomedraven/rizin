@@ -333,6 +333,11 @@ char *PE_(bin_pe_get_cc)(const PeObj *bin) {
 	return NULL;
 }
 
+#define PE_LINKER_GNU_LD_MAJOR   2
+#define PE_LINKER_MSVC_MIN_MAJOR 8
+#define PE_LINKER_MSVC_MAX_MAJOR 19
+#define PE_LINKER_MSVC_V14_MAJOR 14
+
 char *PE_(bin_pe_get_compiler)(const PeObj *bin) {
 	if (!bin || !bin->nt_headers) {
 		return NULL;
@@ -344,6 +349,69 @@ char *PE_(bin_pe_get_compiler)(const PeObj *bin) {
 	}
 	return NULL;
 }
+
+/**
+ * \brief Extracts normalized toolchain name and linker version from PE headers.
+ *
+ * Uses \c OptionalHeader.{Major,Minor}LinkerVersion together with the presence
+ * of a Microsoft Rich header to distinguish genuine MSVC \c link.exe 14.00
+ * from \c lld-link (which also emits 14.00 without a Rich header).
+ *
+ * \param bin           PE binary object
+ * \param toolchain_out Optional output for owned normalized toolchain string (\c "msvc" or \c "gnu")
+ * \param linker_out    Optional output for parsed linker version
+ */
+void PE_(bin_pe_get_toolchain_info)(RZ_NONNULL const PeObj *bin, RZ_OUT RZ_NULLABLE char **toolchain_out, RZ_OUT RZ_NULLABLE RzBinLinkerVersion *linker_out) {
+	rz_return_if_fail(bin);
+	if (toolchain_out) {
+		*toolchain_out = NULL;
+	}
+	if (linker_out) {
+		ZERO_FILL(*linker_out);
+	}
+	if (!bin->nt_headers) {
+		return;
+	}
+	const ut8 major = bin->nt_headers->optional_header.MajorLinkerVersion;
+	const ut8 minor = bin->nt_headers->optional_header.MinorLinkerVersion;
+	const bool has_rich = bin->rich_entries && rz_list_length(bin->rich_entries) > 0;
+	if (!major && !minor) {
+		if (has_rich && toolchain_out) {
+			*toolchain_out = rz_str_dup("msvc");
+		}
+		return;
+	}
+	if (linker_out) {
+		linker_out->major = major;
+		linker_out->minor = minor;
+		linker_out->has_major = true;
+		linker_out->has_minor = true;
+	}
+	if (major == PE_LINKER_GNU_LD_MAJOR && !has_rich) {
+		if (toolchain_out) {
+			*toolchain_out = rz_str_dup("gnu");
+		}
+		return;
+	}
+	if (major == PE_LINKER_MSVC_V14_MAJOR && minor == 0 && !has_rich) {
+		// lld-link (Rust/Clang/Zig/MSYS2 clang*) also emits 14.00 without a Rich header.
+		// Keep major=14 so pre-v140 packs are excluded, while leaving minor and toolchain open.
+		if (linker_out) {
+			linker_out->has_minor = false;
+		}
+		return;
+	}
+	if (has_rich || (major >= PE_LINKER_MSVC_MIN_MAJOR && major <= PE_LINKER_MSVC_MAX_MAJOR)) {
+		if (toolchain_out) {
+			*toolchain_out = rz_str_dup("msvc");
+		}
+	}
+}
+
+#undef PE_LINKER_MSVC_V14_MAJOR
+#undef PE_LINKER_MSVC_MAX_MAJOR
+#undef PE_LINKER_MSVC_MIN_MAJOR
+#undef PE_LINKER_GNU_LD_MAJOR
 
 ut32 PE_(bin_pe_get_claimed_checksum)(const PeObj *bin) {
 	if (!bin || !bin->optional_header) {
