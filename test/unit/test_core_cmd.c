@@ -2977,6 +2977,66 @@ bool test_core_rpc_dispatch_and_framing(void) {
 		fclose(fout);
 	}
 
+	// 7. batch execution (stop_on_error=false vs true, json=true, invalid params)
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":70,\"method\":\"batch\",\"params\":{\"cmds\":[\"echo one\",\"zzz_bad_cmd\",\"echo three\"],\"stop_on_error\":true}}",
+		&should_exit);
+	mu_assert_notnull(resp, "batch stop_on_error resp");
+	mu_assert_notnull(strstr(resp, "\"executed\":2"), "batch stopped after 2 cmds");
+	mu_assert_notnull(strstr(resp, "\"stopped_on_error\":true"), "batch stopped_on_error true");
+	mu_assert_null(strstr(resp, "three"), "third cmd skipped");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":71,\"method\":\"batch\",\"params\":[\"echo alpha\",\"echo beta\"]}",
+		&should_exit);
+	mu_assert_notnull(resp, "batch array shorthand resp");
+	mu_assert_notnull(strstr(resp, "\"executed\":2"), "batch shorthand executed 2");
+	mu_assert_notnull(strstr(resp, "\"stopped_on_error\":false"), "batch shorthand no error");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":72,\"method\":\"batch\",\"params\":{\"cmds\":[]}}",
+		&should_exit);
+	mu_assert_notnull(resp, "empty batch rejected");
+	mu_assert_notnull(strstr(resp, "-32602"), "empty batch invalid params");
+	free(resp);
+
+	// 8. io.write + io.read binary round-trip with embedded NUL bytes (base64: AAEB/w== -> 00 01 01 ff)
+	RzCoreFile *fh = rz_core_file_open(core, "malloc://64", RZ_PERM_RW, 0);
+	mu_assert_notnull(fh, "malloc://64 opened");
+	rz_core_bin_load(core, NULL, 0);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":80,\"method\":\"io.write\",\"params\":{\"addr\":\"0x10\",\"data_b64\":\"AAEB/w==\"}}",
+		&should_exit);
+	mu_assert_notnull(resp, "io.write resp");
+	mu_assert_notnull(strstr(resp, "\"written\":true"), "io.write succeeded");
+	mu_assert_notnull(strstr(resp, "\"size\":4"), "io.write wrote 4 bytes");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":81,\"method\":\"io.read\",\"params\":{\"addr\":16,\"size\":4}}",
+		&should_exit);
+	mu_assert_notnull(resp, "io.read resp");
+	mu_assert_notnull(strstr(resp, "\"mapped\":true"), "io.read mapped true");
+	mu_assert_notnull(strstr(resp, "\"data_b64\":\"AAEB/w==\""), "io.read preserved NUL bytes");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":82,\"method\":\"io.read\",\"params\":{\"addr\":0,\"size\":0}}",
+		&should_exit);
+	mu_assert_notnull(resp, "io.read zero size rejected");
+	mu_assert_notnull(strstr(resp, "-32602"), "io.read zero size invalid params");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":83,\"method\":\"io.write\",\"params\":{\"addr\":0,\"data_b64\":\"!!!invalid!!!\"}}",
+		&should_exit);
+	mu_assert_notnull(resp, "io.write bad base64 rejected");
+	mu_assert_notnull(strstr(resp, "-32602"), "io.write bad base64 invalid params");
+	free(resp);
+
 	rz_core_free(core);
 	mu_end;
 }
