@@ -7328,12 +7328,21 @@ RZ_API void rz_core_perform_auto_analysis(RZ_NONNULL RzCore *core, RzCoreAnalysi
 	const char *notify = "Analyze all flags starting with sym. and entry0 (aa)";
 	rz_core_notify_begin(core, "%s", notify);
 	rz_interrupt_break_push(core->intr, NULL, NULL);
-	ut64 timeout = rz_config_get_integer(core->config, "analysis.timeout");
-	bool timeout_set = false;
-	if (timeout > 0 && !core->intr->timeout) {
-		ut64 timeout_ms = rz_time_sec_to_msec(timeout);
-		rz_interrupt_break_timeout(core->intr, (int)RZ_MIN(timeout_ms, (ut64)ST32_MAX));
-		timeout_set = true;
+	ut64 timeout = rz_config_get_i(core->config, "analysis.timeout");
+	ut64 prev_timeout = core->intr ? core->intr->timeout : 0;
+	bool prev_timed_out = core->intr ? core->intr->is_timed_out : false;
+	bool armed_analysis_timeout = false;
+	if (timeout > 0 && core->intr) {
+		ut64 now_us = rz_time_now_mono();
+		ut64 delta_us = timeout > (UT64_MAX / RZ_USEC_PER_SEC)
+			? UT64_MAX
+			: timeout * RZ_USEC_PER_SEC;
+		ut64 deadline = UT64_ADD_OVFCHK(now_us, delta_us) ? UT64_MAX : now_us + delta_us;
+		if (prev_timeout == 0 || deadline < prev_timeout) {
+			core->intr->timeout = deadline;
+			core->intr->is_timed_out = false;
+			armed_analysis_timeout = true;
+		}
 	}
 	rz_core_analysis_all(core);
 	rz_core_notify_done(core, "%s", notify);
@@ -7357,12 +7366,18 @@ RZ_API void rz_core_perform_auto_analysis(RZ_NONNULL RzCore *core, RzCoreAnalysi
 	// Usefull when running commands with ";" or via rizin -c,-i
 	rz_core_analysis_everything(core, type == RZ_CORE_ANALYSIS_EXPERIMENTAL, debugger);
 finish:
-	if (timeout_set) {
-		rz_interrupt_break_timeout(core->intr, 0);
-	}
 	rz_core_seek(core, old_offset, true);
 	// XXX this shouldnt be called. flags muts be created wheen the function is registered
 	rz_core_analysis_flag_every_function(core);
+	if (armed_analysis_timeout && core->intr) {
+		bool analysis_timed_out = core->intr->is_timed_out;
+		core->intr->timeout = prev_timeout;
+		core->intr->is_timed_out = prev_timed_out;
+		if (analysis_timed_out) {
+			core->intr->is_breaked = false;
+			(void)rz_interrupt_is_breaked(core->intr);
+		}
+	}
 	rz_interrupt_break_pop(core->intr);
 	RZ_FREE(debugger);
 }
