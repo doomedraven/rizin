@@ -507,7 +507,7 @@ bool test_flirt_sigdb_filter_config(void) {
 	rz_analysis_function_add_block(f, bb);
 	rz_analysis_block_unref(bb);
 
-	RzBinObject *obj = rz_bin_cur_object(core->bin);
+	RzBinObject *obj = (core->bin && core->bin->cur) ? core->bin->cur->o : NULL;
 	mu_assert_notnull(obj, "cur object");
 	const char *bin_dir = (obj->plugin && RZ_STR_ISNOTEMPTY(obj->plugin->name)) ? obj->plugin->name : "any";
 	char *root = rz_file_temp("rz_test_sigdb_filter");
