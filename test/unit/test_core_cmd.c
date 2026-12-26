@@ -2753,18 +2753,25 @@ bool test_cmd_timeout(void) {
 	// survives inner rz_interrupt_break_push/pop and reports RZ_CMD_STATUS_ERROR
 	mu_assert_eq(rz_core_cmd_rzshell(core, "test_expire_timeout", 0), RZ_CMD_STATUS_ERROR,
 		"timed-out single command returns ERROR");
+	mu_assert_true(core->last_cmd_timed_out, "last_cmd_timed_out true after expiry");
 	mu_assert_eq(core->intr->timeout, 0, "timeout cleared after expiry");
 	mu_assert_false(core->intr->is_breaked, "is_breaked cleared after expiry");
 	mu_assert_false(core->intr->is_timed_out, "is_timed_out cleared after expiry");
 	mu_assert_eq(rz_core_cmd_rzshell(core, "echo recovered", 0), RZ_CMD_STATUS_OK,
 		"session remains usable after timeout");
+	mu_assert_false(core->last_cmd_timed_out, "last_cmd_timed_out cleared after next command");
 
 	// Timeout expiry under split_lines=true (rz_core_cmd_lines_rzshell) returns ERROR
 	// and leaves subsequent commands runnable with fresh deadlines
 	mu_assert_eq(rz_core_cmd_lines_rzshell(core, "test_expire_timeout\necho after"),
 		RZ_CMD_STATUS_ERROR, "timed-out script returns ERROR");
+	mu_assert_true(core->last_cmd_timed_out, "last_cmd_timed_out true after timed-out script");
 	mu_assert_eq(core->intr->timeout, 0, "script timeout cleared");
 	mu_assert_false(core->intr->is_breaked, "script is_breaked cleared");
+
+	// Empty / parse-error command clears stale last_cmd_timed_out
+	mu_assert_eq(rz_core_cmd_rzshell(core, "", 0), RZ_CMD_STATUS_OK, "empty command ok");
+	mu_assert_false(core->last_cmd_timed_out, "empty command clears last_cmd_timed_out");
 
 	// Tighter outer timeout is preserved on fast commands
 	ut64 outer = rz_time_now_mono() + 100000; // 100ms
@@ -2793,6 +2800,7 @@ bool test_cmd_timeout(void) {
 	rz_config_set_i(core->config, "cmd.timeout", 0);
 	mu_assert_eq(rz_core_cmd_rzshell(core, "test_expire_timeout @e:cmd.timeout=5", 0),
 		RZ_CMD_STATUS_ERROR, "@e:cmd.timeout arms deadline");
+	mu_assert_true(core->last_cmd_timed_out, "@e:cmd.timeout sets last_cmd_timed_out");
 	mu_assert_eq(core->cmd_timeout, 0, "@e:cmd.timeout restored to 0");
 	mu_assert_eq(core->intr->timeout, 0, "@e:cmd.timeout cleared intr->timeout");
 	mu_assert_false(core->intr->is_breaked, "@e:cmd.timeout cleared is_breaked");

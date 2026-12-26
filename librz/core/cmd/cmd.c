@@ -2181,11 +2181,11 @@ static void cmd_timeout_end(RzCore *core, const RzCmdTimeoutState *ts, RzCmdStat
 		core->intr->is_breaked = false;
 		// Re-evaluate in case SIGINT arrived or an outer deadline has already elapsed.
 		(void)rz_interrupt_is_breaked(core->intr);
+		core->last_cmd_timed_out = true;
 		RZ_LOG_ERROR("core: command timed out after %" PFMT64u " s\n", ts->timeout_s);
 		*cmd_res = RZ_CMD_STATUS_ERROR;
 	}
 }
-
 DEFINE_HANDLE_TS_FCN_AND_SYMBOL(tmp_eval_op) {
 	// TODO: support cmd_substitution in tmp_eval_args
 	RzCore *core = state->core;
@@ -3443,6 +3443,7 @@ static void cmd_ts_parser_return(RzCore *core, TSParser *parser) {
 }
 
 static RzCmdStatus core_cmd_tsrzcmd(RzCore *core, const char *cstr, bool split_lines, bool log) {
+	core->last_cmd_timed_out = false;
 	RzCmd *rcmd = core->rcmd;
 	TSParser *parser = (TSParser *)rcmd->ts_parser;
 	if (parser) {
