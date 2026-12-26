@@ -4959,7 +4959,9 @@ RZ_API bool rz_core_analysis_sigdb_entry_matches(RZ_NONNULL const char *base_nam
 			const bool is_vs_sig = rz_str_casestr(base_name, "visualstudio") != NULL ||
 				rz_str_casestr(base_name, "msvc") != NULL;
 			const bool is_mingw_sig = rz_str_casestr(base_name, "mingw") != NULL ||
-				rz_str_casestr(base_name, "libgcc") != NULL;
+				rz_str_casestr(base_name, "libgcc") != NULL ||
+				rz_str_casestr(base_name, "ucrt64") != NULL ||
+				rz_str_casestr(base_name, "clangarm64") != NULL;
 			if (major == 2) {
 				if (is_vs_sig && base_lang != RZ_BIN_LANGUAGE_MSVC) {
 					return false;

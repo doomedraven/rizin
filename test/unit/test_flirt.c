@@ -434,8 +434,11 @@ bool test_flirt_sigdb_entry_matches(void) {
 	mu_assert_false(rz_core_analysis_sigdb_entry_matches("VisualStudio2019", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.38", "windows"), "VS2019 skipped on Linker 14.38");
 	mu_assert_false(rz_core_analysis_sigdb_entry_matches("VisualStudio2005", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.38", "windows"), "VS2005 skipped on Linker 14.38");
 	mu_assert_false(rz_core_analysis_sigdb_entry_matches("mingw64-crt", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.38", "windows"), "mingw skipped on MSVC linker");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("ucrt64-openssl", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.38", "windows"), "ucrt64 skipped on MSVC linker");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("clangarm64-openssl", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.38", "windows"), "clangarm64 skipped on MSVC linker");
 	mu_assert_true(rz_core_analysis_sigdb_entry_matches("winsdk", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.38", "windows"), "winsdk allowed on MSVC linker");
 	mu_assert_true(rz_core_analysis_sigdb_entry_matches("mingw64-crt", "pe", RZ_BIN_LANGUAGE_C, "Linker 02.38", "windows"), "mingw allowed on GNU ld");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("ucrt64-openssl", "pe", RZ_BIN_LANGUAGE_C, "Linker 02.38", "windows"), "ucrt64 allowed on GNU ld");
 	mu_assert_false(rz_core_analysis_sigdb_entry_matches("VisualStudio2022", "pe", RZ_BIN_LANGUAGE_C, "Linker 02.38", "windows"), "VS2022 skipped on GNU ld");
 	mu_assert_true(rz_core_analysis_sigdb_entry_matches("VisualStudio2022", "pe", RZ_BIN_LANGUAGE_C, NULL, "windows"), "PE unknown linker fails open");
 	mu_assert_true(rz_core_analysis_sigdb_entry_matches("VisualStudio2015", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.00", "windows"), "VS2015 matches 14.00");
