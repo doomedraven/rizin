@@ -4,6 +4,8 @@
 #include <rz_core.h>
 #include <rz_util/rz_json.h>
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -12,19 +14,25 @@
 #define RPC_ERR_METHOD_NOT_FOUND (-32601)
 #define RPC_ERR_INVALID_PARAMS   (-32602)
 #define RPC_MAX_FRAME_BYTES      (16u * 1024u * 1024u)
-#define RPC_HEADER_BUF_LEN       256u
+#define RPC_MAX_HEADERS          32u
 #define RPC_LINE_INIT_CAP        1024u
+
+static bool rpc_is_valid_id(RZ_NULLABLE const RzJson *id_node) {
+	if (!id_node) {
+		return true;
+	}
+	return id_node->type == RZ_JSON_NULL ||
+		id_node->type == RZ_JSON_STRING ||
+		id_node->type == RZ_JSON_INTEGER ||
+		id_node->type == RZ_JSON_DOUBLE;
+}
 
 static void rpc_write_id(RZ_NONNULL PJ *pj, RZ_NULLABLE const RzJson *id_node) {
 	pj_k(pj, "id");
 	if (!id_node || id_node->type == RZ_JSON_NULL) {
 		pj_null(pj);
-	} else if (id_node->type == RZ_JSON_STRING) {
-		pj_s(pj, id_node->str_value ? id_node->str_value : "");
-	} else if (id_node->type == RZ_JSON_INTEGER) {
-		pj_N(pj, id_node->num.s_value);
 	} else {
-		pj_null(pj);
+		rz_json_to_pj(id_node, pj, false);
 	}
 }
 
@@ -44,8 +52,7 @@ static RZ_OWN char *rpc_make_error(RZ_NULLABLE const RzJson *id_node, int code, 
 	return pj_drain(pj);
 }
 
-static size_t rpc_utf8_prefix_len(RZ_NONNULL const char *s, size_t max_bytes) {
-	size_t len = strlen(s);
+static size_t rpc_utf8_prefix_len(RZ_NONNULL const char *s, size_t len, size_t max_bytes) {
 	if (len <= max_bytes) {
 		return len;
 	}
@@ -54,6 +61,10 @@ static size_t rpc_utf8_prefix_len(RZ_NONNULL const char *s, size_t max_bytes) {
 		n--;
 	}
 	return n;
+}
+
+static bool rpc_is_json_ws(char c) {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
 static const char *rpc_extract_cmd_param(RZ_NULLABLE const RzJson *params, RZ_OUT ut64 *max_bytes_out) {
@@ -78,19 +89,58 @@ static const char *rpc_extract_cmd_param(RZ_NULLABLE const RzJson *params, RZ_OU
 	return NULL;
 }
 
+static void rpc_write_cmdj_payload(RZ_NONNULL PJ *pj, RZ_NULLABLE char *out, size_t text_len, bool truncated) {
+	const char *text = out ? out : "";
+	if (truncated || !out || !rz_json_validate(text)) {
+		pj_kb(pj, "json_valid", false);
+		pj_ks(pj, "output", text);
+		return;
+	}
+
+	size_t start = 0;
+	while (start < text_len && rpc_is_json_ws(out[start])) {
+		start++;
+	}
+	size_t end = text_len;
+	while (end > start && rpc_is_json_ws(out[end - 1])) {
+		end--;
+	}
+	size_t span_len = end - start;
+	if (!memchr(out + start, '\n', span_len) && !memchr(out + start, '\r', span_len)) {
+		out[end] = '\0';
+		pj_kb(pj, "json_valid", true);
+		pj_k(pj, "data");
+		pj_raw(pj, out + start);
+		return;
+	}
+
+	// Compact multi-line JSON so NDJSON responses never embed raw newlines.
+	RzJson *parsed = rz_json_parse(out);
+	if (parsed) {
+		pj_kb(pj, "json_valid", true);
+		pj_k(pj, "data");
+		rz_json_to_pj(parsed, pj, false);
+		rz_json_free(parsed);
+	} else {
+		pj_kb(pj, "json_valid", false);
+		pj_ks(pj, "output", text);
+	}
+}
+
 /**
  * \brief Dispatch a single JSON-RPC 2.0 request against \p core.
  *
  * Supported methods:
  * - `ping` / `rizin.ping`: returns `{pong: true, version: "..."}`
  * - `cmd` / `rizin.cmd`: executes command string (`params` as string or `{cmd, max_bytes}`),
- *   returns `{output, status, truncated, offset}`
- * - `cmdj` / `rizin.cmdj`: executes command string and embeds parsed JSON in `data` when valid
+ *   returns `{output, status, status_str, truncated, offset}`
+ * - `cmdj` / `rizin.cmdj`: executes command string, validates strict RFC 8259 JSON, and embeds
+ *   the JSON value in `data` (`json_valid: true`) or falls back to `output` (`json_valid: false`)
  * - `quit` / `shutdown`: sets `*should_exit = true` and returns `{ok: true}`
  *
  * \param core The RzCore instance.
  * \param request_json Raw JSON-RPC 2.0 request text.
- * \param should_exit Optional output flag set to true on `quit`/`shutdown`.
+ * \param should_exit Optional output flag set to true on `quit`/`shutdown` or `RZ_CMD_STATUS_EXIT`.
  * \return Owned JSON-RPC 2.0 response string, or NULL for notifications (no `id` field) or OOM.
  */
 RZ_API RZ_OWN char *rz_core_rpc_dispatch(RZ_NONNULL RzCore *core, RZ_NONNULL const char *request_json, RZ_NULLABLE RZ_OUT bool *should_exit) {
@@ -99,6 +149,9 @@ RZ_API RZ_OWN char *rz_core_rpc_dispatch(RZ_NONNULL RzCore *core, RZ_NONNULL con
 		*should_exit = false;
 	}
 
+	if (!rz_json_validate(request_json)) {
+		return rpc_make_error(NULL, RPC_ERR_PARSE_ERROR, "Parse error");
+	}
 	char *mutable_copy = rz_str_dup(request_json);
 	if (!mutable_copy) {
 		return NULL;
@@ -115,6 +168,11 @@ RZ_API RZ_OWN char *rz_core_rpc_dispatch(RZ_NONNULL RzCore *core, RZ_NONNULL con
 	}
 
 	const RzJson *id_node = rz_json_get(req, "id");
+	if (!rpc_is_valid_id(id_node)) {
+		rz_json_free(req);
+		free(mutable_copy);
+		return rpc_make_error(NULL, RPC_ERR_INVALID_REQUEST, "Invalid Request");
+	}
 	const bool is_notification = (id_node == NULL);
 	const RzJson *method_node = rz_json_get(req, "method");
 	if (!method_node || method_node->type != RZ_JSON_STRING || RZ_STR_ISEMPTY(method_node->str_value)) {
@@ -170,16 +228,16 @@ RZ_API RZ_OWN char *rz_core_rpc_dispatch(RZ_NONNULL RzCore *core, RZ_NONNULL con
 		} else {
 			RzCmdStatus cmd_status = RZ_CMD_STATUS_OK;
 			char *out = rz_core_cmd_str_status(core, cmd, &cmd_status);
-			const char *text = out ? out : "";
+			if (cmd_status == RZ_CMD_STATUS_EXIT && should_exit) {
+				*should_exit = true;
+			}
+			size_t text_len = out ? strlen(out) : 0;
 			bool truncated = false;
-			char *trimmed_copy = NULL;
-			if (max_bytes > 0 && strlen(text) > max_bytes) {
-				size_t keep = rpc_utf8_prefix_len(text, (size_t)max_bytes);
-				trimmed_copy = rz_str_ndup(text, keep);
-				if (trimmed_copy) {
-					text = trimmed_copy;
-					truncated = true;
-				}
+			if (out && max_bytes > 0 && text_len > max_bytes) {
+				size_t keep = rpc_utf8_prefix_len(out, text_len, (size_t)max_bytes);
+				out[keep] = '\0';
+				text_len = keep;
+				truncated = true;
 			}
 
 			if (!is_notification) {
@@ -193,28 +251,16 @@ RZ_API RZ_OWN char *rz_core_rpc_dispatch(RZ_NONNULL RzCore *core, RZ_NONNULL con
 					pj_ks(pj, "status_str", rz_cmd_status_tostring(cmd_status));
 					pj_kb(pj, "truncated", truncated);
 					pj_kn(pj, "offset", core->offset);
-					if (want_json && !truncated) {
-						char *jcopy = rz_str_dup(text);
-						RzJson *parsed = jcopy ? rz_json_parse(jcopy) : NULL;
-						if (parsed) {
-							pj_kb(pj, "json_valid", true);
-							pj_k(pj, "data");
-							rz_json_to_pj(parsed, pj, false);
-							rz_json_free(parsed);
-						} else {
-							pj_kb(pj, "json_valid", false);
-							pj_ks(pj, "output", text);
-						}
-						free(jcopy);
+					if (want_json) {
+						rpc_write_cmdj_payload(pj, out, text_len, truncated);
 					} else {
-						pj_ks(pj, "output", text);
+						pj_ks(pj, "output", out ? out : "");
 					}
 					pj_end(pj);
 					pj_end(pj);
 					resp = pj_drain(pj);
 				}
 			}
-			free(trimmed_copy);
 			free(out);
 		}
 	} else {
@@ -226,35 +272,59 @@ RZ_API RZ_OWN char *rz_core_rpc_dispatch(RZ_NONNULL RzCore *core, RZ_NONNULL con
 	return resp;
 }
 
-static RZ_OWN char *rpc_read_line(RZ_NONNULL FILE *in) {
+static RZ_OWN char *rpc_read_line(RZ_NONNULL FILE *in, RZ_NONNULL RZ_OUT bool *err_out) {
+	*err_out = false;
 	size_t cap = RPC_LINE_INIT_CAP;
 	size_t len = 0;
 	char *buf = malloc(cap);
 	if (!buf) {
+		*err_out = true;
 		return NULL;
 	}
-	int ch;
-	while ((ch = fgetc(in)) != EOF) {
-		if (len + 2 >= cap) {
+	for (;;) {
+		size_t avail = cap - len;
+		if (avail <= 1) {
 			if (cap >= RPC_MAX_FRAME_BYTES) {
 				free(buf);
+				*err_out = true;
 				return NULL;
 			}
 			size_t next_cap = cap * 2;
+			if (next_cap > RPC_MAX_FRAME_BYTES) {
+				next_cap = RPC_MAX_FRAME_BYTES;
+			}
 			char *grown = realloc(buf, next_cap);
 			if (!grown) {
 				free(buf);
+				*err_out = true;
 				return NULL;
 			}
 			buf = grown;
 			cap = next_cap;
+			avail = cap - len;
 		}
-		buf[len++] = (char)ch;
-		if (ch == '\n') {
+		int chunk_cap = avail > (size_t)INT_MAX ? INT_MAX : (int)avail;
+		if (!fgets(buf + len, chunk_cap, in)) {
+			if (ferror(in)) {
+				free(buf);
+				*err_out = true;
+				return NULL;
+			}
+			break;
+		}
+		size_t got = strlen(buf + len);
+		if (got == 0) {
+			// Embedded NUL byte in line stream.
+			free(buf);
+			*err_out = true;
+			return NULL;
+		}
+		len += got;
+		if (buf[len - 1] == '\n') {
 			break;
 		}
 	}
-	if (len == 0 && ch == EOF) {
+	if (len == 0) {
 		free(buf);
 		return NULL;
 	}
@@ -262,14 +332,43 @@ static RZ_OWN char *rpc_read_line(RZ_NONNULL FILE *in) {
 	return buf;
 }
 
-static RZ_OWN char *rpc_read_message(RZ_NONNULL FILE *in, RZ_NONNULL RZ_OUT bool *framed_out) {
+static bool rpc_parse_content_length(RZ_NONNULL const char *val, RZ_NONNULL RZ_OUT ut64 *len_out) {
+	const char *p = val;
+	while (*p == ' ' || *p == '\t') {
+		p++;
+	}
+	if (!isdigit((unsigned char)*p)) {
+		return false;
+	}
+	errno = 0;
+	char *end = NULL;
+	unsigned long long parsed = strtoull(p, &end, 10);
+	if (errno != 0 || end == p) {
+		return false;
+	}
+	while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') {
+		end++;
+	}
+	if (*end != '\0' || parsed == 0 || parsed > RPC_MAX_FRAME_BYTES) {
+		return false;
+	}
+	*len_out = (ut64)parsed;
+	return true;
+}
+
+static bool rpc_is_header_start(RZ_NONNULL const char *line) {
+	return !rz_str_ncasecmp(line, "Content-Length:", 15) ||
+		!rz_str_ncasecmp(line, "Content-Type:", 13);
+}
+
+static RZ_OWN char *rpc_read_message(RZ_NONNULL FILE *in, RZ_NONNULL RZ_OUT bool *framed_out, RZ_NONNULL RZ_OUT bool *err_out) {
 	*framed_out = false;
+	*err_out = false;
 	for (;;) {
-		char *line = rpc_read_line(in);
+		char *line = rpc_read_line(in, err_out);
 		if (!line) {
 			return NULL;
 		}
-		// Trim leading whitespace
 		const char *p = line;
 		while (*p && isspace((unsigned char)*p)) {
 			p++;
@@ -278,31 +377,57 @@ static RZ_OWN char *rpc_read_message(RZ_NONNULL FILE *in, RZ_NONNULL RZ_OUT bool
 			free(line);
 			continue;
 		}
-		if (!rz_str_ncasecmp(p, "Content-Length:", 15)) {
+		if (rpc_is_header_start(p)) {
 			*framed_out = true;
-			ut64 content_len = strtoull(p + 15, NULL, 10);
-			free(line);
-			// Consume remaining headers until blank line
+			bool has_length = false;
+			ut64 content_len = 0;
+			ut32 header_count = 0;
+			char *cur = line;
+			const char *cur_p = p;
 			for (;;) {
-				char *hdr = rpc_read_line(in);
-				if (!hdr) {
+				if (++header_count > RPC_MAX_HEADERS) {
+					free(cur);
+					*err_out = true;
 					return NULL;
 				}
-				bool is_blank = (hdr[0] == '\n' || (hdr[0] == '\r' && hdr[1] == '\n'));
-				free(hdr);
-				if (is_blank) {
+				if (!rz_str_ncasecmp(cur_p, "Content-Length:", 15)) {
+					ut64 parsed_len = 0;
+					if (!rpc_parse_content_length(cur_p + 15, &parsed_len) ||
+						(has_length && parsed_len != content_len)) {
+						free(cur);
+						*err_out = true;
+						return NULL;
+					}
+					content_len = parsed_len;
+					has_length = true;
+				}
+				free(cur);
+				cur = rpc_read_line(in, err_out);
+				if (!cur) {
+					*err_out = true;
+					return NULL;
+				}
+				if (cur[0] == '\n' || (cur[0] == '\r' && cur[1] == '\n')) {
+					free(cur);
 					break;
 				}
+				cur_p = cur;
+				while (*cur_p == ' ' || *cur_p == '\t') {
+					cur_p++;
+				}
 			}
-			if (content_len == 0 || content_len > RPC_MAX_FRAME_BYTES) {
+			if (!has_length) {
+				*err_out = true;
 				return NULL;
 			}
 			char *payload = malloc((size_t)content_len + 1);
 			if (!payload) {
+				*err_out = true;
 				return NULL;
 			}
 			if (fread(payload, 1, (size_t)content_len, in) != (size_t)content_len) {
 				free(payload);
+				*err_out = true;
 				return NULL;
 			}
 			payload[content_len] = '\0';
@@ -316,34 +441,39 @@ static RZ_OWN char *rpc_read_message(RZ_NONNULL FILE *in, RZ_NONNULL RZ_OUT bool
  * \brief Run a synchronous JSON-RPC 2.0 request/response loop over \p in and \p out.
  *
  * Accepts both newline-delimited JSON (NDJSON) and `Content-Length: N\r\n\r\n`
- * LSP-style framed messages, replying in the matching framing format.
+ * LSP-style framed messages (with headers in any order), replying in the matching
+ * framing format.
  *
  * \param core The RzCore instance.
  * \param in Input stream (e.g. `stdin`).
- * \param out Output stream (e.g. `stdout`).
- * \return 0 on clean exit / EOF, non-zero on error.
+ * \param out Output stream (e.g. isolated `stdout`).
+ * \return 0 on clean exit / EOF, non-zero on framing or I/O error.
  */
 RZ_API int rz_core_rpc_loop(RZ_NONNULL RzCore *core, RZ_NONNULL FILE *in, RZ_NONNULL FILE *out) {
 	rz_return_val_if_fail(core && in && out, 1);
 
 	for (;;) {
 		bool framed = false;
-		char *req = rpc_read_message(in, &framed);
+		bool read_err = false;
+		char *req = rpc_read_message(in, &framed, &read_err);
 		if (!req) {
-			break;
+			return read_err ? 1 : 0;
 		}
 		bool should_exit = false;
 		char *resp = rz_core_rpc_dispatch(core, req, &should_exit);
 		free(req);
 		if (resp) {
+			int wret;
 			if (framed) {
 				size_t rlen = strlen(resp);
-				fprintf(out, "Content-Length: %zu\r\n\r\n%s", rlen, resp);
+				wret = fprintf(out, "Content-Length: %zu\r\n\r\n%s", rlen, resp);
 			} else {
-				fprintf(out, "%s\n", resp);
+				wret = fprintf(out, "%s\n", resp);
 			}
-			fflush(out);
 			free(resp);
+			if (wret < 0 || fflush(out) != 0 || ferror(out)) {
+				return 1;
+			}
 		}
 		if (should_exit) {
 			break;

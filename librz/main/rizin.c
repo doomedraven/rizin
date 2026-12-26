@@ -26,6 +26,41 @@ enum {
 	RZ_MAIN_LONG_NO_SHELL,
 };
 
+static FILE *rpc_isolate_stdout(void) {
+	fflush(stdout);
+#if __WINDOWS__
+	int rpc_fd = _dup(1);
+	if (rpc_fd == -1 || _dup2(2, 1) == -1) {
+		if (rpc_fd != -1) {
+			_close(rpc_fd);
+		}
+		return NULL;
+	}
+	FILE *rpc_out = _fdopen(rpc_fd, "wb");
+	if (!rpc_out) {
+		_close(rpc_fd);
+		return NULL;
+	}
+	(void)_setmode(_fileno(stdin), _O_BINARY);
+	(void)_setmode(_fileno(rpc_out), _O_BINARY);
+	return rpc_out;
+#else
+	int rpc_fd = dup(1);
+	if (rpc_fd == -1 || dup2(2, 1) == -1) {
+		if (rpc_fd != -1) {
+			close(rpc_fd);
+		}
+		return NULL;
+	}
+	FILE *rpc_out = fdopen(rpc_fd, "wb");
+	if (!rpc_out) {
+		close(rpc_fd);
+		return NULL;
+	}
+	return rpc_out;
+#endif
+}
+
 static bool is_valid_gdb_file(RzCoreFile *fh) {
 	RzIODesc *d = fh && fh->core ? rz_io_desc_get(fh->core->io, fh->fd) : NULL;
 	return d && strncmp(d->name, "gdb://", 6);
@@ -506,6 +541,7 @@ RZ_API int rz_main_rizin(int argc, const char **argv) {
 	bool do_list_io_plugins = false;
 	bool do_print_cmd_tree_json = false;
 	bool do_rpc = false;
+	FILE *rpc_out = NULL;
 	char *file = NULL;
 	char *pfile = NULL;
 	char *gdb_downloaded_exe = NULL;
@@ -626,6 +662,7 @@ RZ_API int rz_main_rizin(int argc, const char **argv) {
 			break;
 		case RZ_MAIN_LONG_RPC:
 			do_rpc = true;
+			quiet = true;
 			rz_config_set_bool(r->config, "scr.interactive", false);
 			rz_config_set_bool(r->config, "scr.prompt", false);
 			rz_config_set_integer(r->config, "scr.color", COLOR_MODE_DISABLED);
@@ -866,7 +903,7 @@ RZ_API int rz_main_rizin(int argc, const char **argv) {
 			help++;
 		}
 	}
-	if (stderr2stdout && -1 == dup2(1, 2)) {
+	if (stderr2stdout && !do_rpc && -1 == dup2(1, 2)) {
 		RZ_LOG_ERROR("stderr2stdout: Failed to dup2 stderr\n");
 		LISTS_FREE();
 		RZ_FREE(debugbackend);
@@ -905,6 +942,16 @@ RZ_API int rz_main_rizin(int argc, const char **argv) {
 				ret = 1;
 				goto beach;
 			}
+		}
+	}
+	if (do_rpc && !help && !do_list_io_plugins && !do_print_cmd_tree_json) {
+		rpc_out = rpc_isolate_stdout();
+		if (!rpc_out) {
+			RZ_LOG_ERROR("rpc: Failed to isolate stdout\n");
+			LISTS_FREE();
+			RZ_FREE(debugbackend);
+			ret = 1;
+			goto beach;
 		}
 	}
 	{
@@ -1648,7 +1695,7 @@ RZ_API int rz_main_rizin(int argc, const char **argv) {
 			map->perm |= RZ_PERM_W;
 		}
 	}
-	ret = run_commands(r, cmds, files, quiet, do_analysis, &cmd_had_error);
+	ret = run_commands(r, cmds, files, quiet && !do_rpc, do_analysis, &cmd_had_error);
 	rz_list_free(cmds);
 	rz_list_free(evals);
 	rz_list_free(files);
@@ -1683,7 +1730,11 @@ RZ_API int rz_main_rizin(int argc, const char **argv) {
 	// no flagspace selected by default the beginning
 	rz_flag_space_set(r->flags, NULL);
 	if (do_rpc) {
-		ret = rz_core_rpc_loop(r, stdin, stdout);
+		rz_config_set_bool(r->config, "scr.wheel", false);
+		rz_config_set_bool(r->config, "scr.interactive", false);
+		rz_config_set_bool(r->config, "scr.prompt", false);
+		rz_config_set_integer(r->config, "scr.color", COLOR_MODE_DISABLED);
+		ret = rz_core_rpc_loop(r, stdin, rpc_out ? rpc_out : stdout);
 		goto beach;
 	}
 	for (;;) {
@@ -1779,6 +1830,9 @@ beach:
 	if (gdb_downloaded_exe) {
 		rz_file_rm(gdb_downloaded_exe);
 		free(gdb_downloaded_exe);
+	}
+	if (rpc_out) {
+		fclose(rpc_out);
 	}
 	rz_cons_set_raw(r->cons, 0);
 	rz_core_free(r);
