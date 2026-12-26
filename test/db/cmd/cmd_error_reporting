@@ -251,6 +251,6 @@ EXPECT=<<EOF
 {"error":null}
 1
 []
-{"error":{"code":"WRONG_ARGS","message":"Wrong number or type of arguments","command":"aflj","args":["a","b","c"],"diagnostics":[{"level":"error","message":"Wrong number of arguments passed to `aflj`, see its help with `aflj?`"}],"suggestion":{"command":"afl","summary":"List functions","modes":["","j","q","l","t"],"subcommands":["afl.","aflc","afl+","aflm","afl="]}}}
+{"error":{"code":"WRONG_ARGS","message":"Wrong number or type of arguments","command":"aflj","args":["a","b","c"],"diagnostics":[{"level":"error","message":"Wrong number of arguments passed to `aflj`, see its help with `aflj?`"}],"suggestion":{"command":"afl","summary":"List functions","modes":["","j","q","l","t"],"subcommands":["afl.","aflc","afl+","aflm","afl=","aflu"]}}}
 EOF
 RUN
