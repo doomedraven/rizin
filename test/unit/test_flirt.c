@@ -401,10 +401,54 @@ bool test_flirt_sigdb_apply_failure(void) {
 	RzAnalysisFunction *named = rz_analysis_get_function_at(core->analysis, 0);
 	mu_assert_notnull(named, "function at 0");
 	mu_assert_streq(named->name, "flirt.sigdb_fcn", "named by the good file");
+	mu_assert_true(named->is_lib, "FLIRT-matched function marked is_lib");
+	mu_assert_streq(named->lib_name, "good", "FLIRT-matched function records lib_name stem");
 	rz_core_free(core);
 #undef TEST_X86_RET
 #undef TEST_X86_NOP
 #undef TEST_SIGDB_FCN_SIZE
+	mu_end;
+}
+
+bool test_flirt_sigdb_entry_matches(void) {
+	// C++ gating (preserved: skipped on C and UNKNOWN, allowed on CXX and RUST)
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("ubuntu-libc++-15", "elf", RZ_BIN_LANGUAGE_C, NULL, "linux"), "c++ skipped on C");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("ubuntu-libc++-15", "elf", RZ_BIN_LANGUAGE_UNKNOWN, NULL, "linux"), "c++ skipped on UNKNOWN");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("ubuntu-libc++-15", "elf", RZ_BIN_LANGUAGE_CXX, NULL, "linux"), "c++ allowed on CXX");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("ubuntu-libc++-15", "elf", RZ_BIN_LANGUAGE_RUST, NULL, "linux"), "c++ allowed on RUST");
+
+	// Language-specific packs fail open on UNKNOWN, gate when language is known
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("delphi-rtl", "pe", RZ_BIN_LANGUAGE_UNKNOWN, NULL, "windows"), "delphi fail-open on UNKNOWN");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("delphi-rtl", "pe", RZ_BIN_LANGUAGE_C, NULL, "windows"), "delphi skipped on C");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("delphi-rtl", "pe", RZ_BIN_LANGUAGE_PASCAL, NULL, "windows"), "delphi allowed on PASCAL");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("golang-1.22", "elf", RZ_BIN_LANGUAGE_C, NULL, "linux"), "golang skipped on C");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("go-runtime", "pe", RZ_BIN_LANGUAGE_C, NULL, "windows"), "go- skipped on C");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("golang-1.22", "elf", RZ_BIN_LANGUAGE_GO, NULL, "linux"), "golang allowed on GO");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("rust-std", "pe", RZ_BIN_LANGUAGE_C, NULL, "windows"), "rust skipped on C");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("rust-std", "pe", RZ_BIN_LANGUAGE_RUST, NULL, "windows"), "rust allowed on RUST");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("nim-stdlib", "pe", RZ_BIN_LANGUAGE_C, NULL, "windows"), "nim- skipped on C");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("minimal-lib", "pe", RZ_BIN_LANGUAGE_C, NULL, "windows"), "minimal not mistaken for nim");
+
+	// PE linker version gating
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("VisualStudio2022", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.38", "windows"), "VS2022 matches Linker 14.38");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("VisualStudio2019", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.38", "windows"), "VS2019 skipped on Linker 14.38");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("VisualStudio2005", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.38", "windows"), "VS2005 skipped on Linker 14.38");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("mingw64-crt", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.38", "windows"), "mingw skipped on MSVC linker");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("winsdk", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.38", "windows"), "winsdk allowed on MSVC linker");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("mingw64-crt", "pe", RZ_BIN_LANGUAGE_C, "Linker 02.38", "windows"), "mingw allowed on GNU ld");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("VisualStudio2022", "pe", RZ_BIN_LANGUAGE_C, "Linker 02.38", "windows"), "VS2022 skipped on GNU ld");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("VisualStudio2022", "pe", RZ_BIN_LANGUAGE_C, NULL, "windows"), "PE unknown linker fails open");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("VisualStudio2015", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.00", "windows"), "VS2015 matches 14.00");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("VisualStudio2017", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.16", "windows"), "VS2017 matches 14.16");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("VisualStudio2019", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.29", "windows"), "VS2019 matches 14.29");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("VisualStudio2013", "pe", RZ_BIN_LANGUAGE_C, "Linker 12.00", "windows"), "VS2013 matches 12.00");
+
+	// ELF OS gating
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("android-ndk", "elf", RZ_BIN_LANGUAGE_C, NULL, "linux"), "android-ndk skipped on linux");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("android-ndk", "elf", RZ_BIN_LANGUAGE_C, NULL, "android"), "android-ndk allowed on android");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("ubuntu-libc6", "elf", RZ_BIN_LANGUAGE_C, NULL, "android"), "ubuntu-libc6 skipped on android");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("ubuntu-libc6", "elf", RZ_BIN_LANGUAGE_C, NULL, "linux"), "ubuntu-libc6 allowed on linux");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("android-ndk", "elf", RZ_BIN_LANGUAGE_C, NULL, NULL), "ELF unknown OS fails open");
 	mu_end;
 }
 
@@ -421,6 +465,7 @@ int all_tests() {
 	mu_run_test(test_flirt_write_nondeflate_error_no_double_free);
 	mu_run_test(test_flirt_apply_without_functions);
 	mu_run_test(test_flirt_sigdb_apply_failure);
+	mu_run_test(test_flirt_sigdb_entry_matches);
 	return tests_passed != tests_run;
 }
 
