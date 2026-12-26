@@ -16,6 +16,67 @@
 #define RPC_MAX_FRAME_BYTES      (16u * 1024u * 1024u)
 #define RPC_MAX_HEADERS          32u
 #define RPC_LINE_INIT_CAP        1024u
+#define RPC_MAX_DIAGNOSTICS      64u
+#define RPC_MAX_DIAG_MSG_BYTES   512u
+
+typedef struct {
+	RzLogLevel level;
+	char *msg;
+} RpcDiagEntry;
+
+typedef struct {
+	RpcDiagEntry entries[RPC_MAX_DIAGNOSTICS];
+	size_t count;
+	size_t dropped;
+} RpcDiagCapture;
+
+static const char *rpc_log_level_str(RzLogLevel level) {
+	switch (level) {
+	case RZ_LOGLVL_DEBUG: return "DEBUG";
+	case RZ_LOGLVL_VERBOSE: return "VERBOSE";
+	case RZ_LOGLVL_INFO: return "INFO";
+	case RZ_LOGLVL_WARN: return "WARN";
+	case RZ_LOGLVL_ERROR: return "ERROR";
+	case RZ_LOGLVL_FATAL: return "FATAL";
+	default: return "UNKNOWN";
+	}
+}
+
+static void rpc_diag_observer(RzLogLevel level, const char *msg, void *user) {
+	RpcDiagCapture *cap = (RpcDiagCapture *)user;
+	if (!cap || !msg || level < RZ_LOGLVL_WARN) {
+		return;
+	}
+	if (cap->count >= RPC_MAX_DIAGNOSTICS) {
+		cap->dropped++;
+		return;
+	}
+	size_t len = strlen(msg);
+	while (len > 0 && (msg[len - 1] == '\n' || msg[len - 1] == '\r')) {
+		len--;
+	}
+	if (len > RPC_MAX_DIAG_MSG_BYTES) {
+		len = RPC_MAX_DIAG_MSG_BYTES;
+	}
+	char *copy = malloc(len + 1);
+	if (!copy) {
+		cap->dropped++;
+		return;
+	}
+	memcpy(copy, msg, len);
+	copy[len] = '\0';
+	cap->entries[cap->count].level = level;
+	cap->entries[cap->count].msg = copy;
+	cap->count++;
+}
+
+static void rpc_diag_capture_fini(RZ_NONNULL RpcDiagCapture *cap) {
+	for (size_t i = 0; i < cap->count; i++) {
+		free(cap->entries[i].msg);
+	}
+	cap->count = 0;
+	cap->dropped = 0;
+}
 
 static bool rpc_is_valid_id(RZ_NULLABLE const RzJson *id_node) {
 	if (!id_node) {
@@ -67,8 +128,12 @@ static bool rpc_is_json_ws(char c) {
 	return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
-static const char *rpc_extract_cmd_param(RZ_NULLABLE const RzJson *params, RZ_OUT ut64 *max_bytes_out) {
+static const char *rpc_extract_cmd_param(RZ_NULLABLE const RzJson *params, RZ_OUT ut64 *max_bytes_out,
+	RZ_OUT bool *has_timeout_out, RZ_OUT ut64 *timeout_out, RZ_OUT bool *want_diag_out) {
 	*max_bytes_out = 0;
+	*has_timeout_out = false;
+	*timeout_out = 0;
+	*want_diag_out = false;
 	if (!params) {
 		return NULL;
 	}
@@ -83,6 +148,15 @@ static const char *rpc_extract_cmd_param(RZ_NULLABLE const RzJson *params, RZ_OU
 		const RzJson *mb_node = rz_json_get(params, "max_bytes");
 		if (mb_node && mb_node->type == RZ_JSON_INTEGER && mb_node->num.s_value > 0) {
 			*max_bytes_out = (ut64)mb_node->num.s_value;
+		}
+		const RzJson *to_node = rz_json_get(params, "timeout");
+		if (to_node && to_node->type == RZ_JSON_INTEGER && to_node->num.s_value >= 0) {
+			*has_timeout_out = true;
+			*timeout_out = (ut64)to_node->num.s_value;
+		}
+		const RzJson *diag_node = rz_json_get(params, "diagnostics");
+		if (diag_node && diag_node->type == RZ_JSON_BOOLEAN) {
+			*want_diag_out = (bool)diag_node->num.u_value;
 		}
 		return cmd_node->str_value;
 	}
@@ -222,12 +296,29 @@ RZ_API RZ_OWN char *rz_core_rpc_dispatch(RZ_NONNULL RzCore *core, RZ_NONNULL con
 		RZ_STR_EQ(method, "cmdj") || RZ_STR_EQ(method, "rizin.cmdj")) {
 		const bool want_json = RZ_STR_EQ(method, "cmdj") || RZ_STR_EQ(method, "rizin.cmdj");
 		ut64 max_bytes = 0;
-		const char *cmd = rpc_extract_cmd_param(params, &max_bytes);
+		bool has_timeout = false;
+		ut64 req_timeout = 0;
+		bool want_diag = false;
+		const char *cmd = rpc_extract_cmd_param(params, &max_bytes, &has_timeout, &req_timeout, &want_diag);
 		if (!cmd) {
 			resp = is_notification ? NULL : rpc_make_error(id_node, RPC_ERR_INVALID_PARAMS, "Expected string or {cmd} params");
 		} else {
+			RpcDiagCapture diag_cap = { 0 };
+			if (want_diag) {
+				rz_log_add_observer(rpc_diag_observer, &diag_cap);
+			}
+			ut64 prev_timeout = core->cmd_timeout;
+			if (has_timeout) {
+				core->cmd_timeout = req_timeout;
+			}
 			RzCmdStatus cmd_status = RZ_CMD_STATUS_OK;
 			char *out = rz_core_cmd_str_status(core, cmd, &cmd_status);
+			if (has_timeout) {
+				core->cmd_timeout = prev_timeout;
+			}
+			if (want_diag) {
+				rz_log_del_observer(rpc_diag_observer, &diag_cap);
+			}
 			if (cmd_status == RZ_CMD_STATUS_EXIT && should_exit) {
 				*should_exit = true;
 			}
@@ -251,6 +342,19 @@ RZ_API RZ_OWN char *rz_core_rpc_dispatch(RZ_NONNULL RzCore *core, RZ_NONNULL con
 					pj_ks(pj, "status_str", rz_cmd_status_tostring(cmd_status));
 					pj_kb(pj, "truncated", truncated);
 					pj_kn(pj, "offset", core->offset);
+					if (want_diag) {
+						pj_ka(pj, "diagnostics");
+						for (size_t i = 0; i < diag_cap.count; i++) {
+							pj_o(pj);
+							pj_ks(pj, "level", rpc_log_level_str(diag_cap.entries[i].level));
+							pj_ks(pj, "message", diag_cap.entries[i].msg);
+							pj_end(pj);
+						}
+						pj_end(pj);
+						if (diag_cap.dropped > 0) {
+							pj_kn(pj, "diagnostics_dropped", diag_cap.dropped);
+						}
+					}
 					if (want_json) {
 						rpc_write_cmdj_payload(pj, out, text_len, truncated);
 					} else {
@@ -261,6 +365,7 @@ RZ_API RZ_OWN char *rz_core_rpc_dispatch(RZ_NONNULL RzCore *core, RZ_NONNULL con
 					resp = pj_drain(pj);
 				}
 			}
+			rpc_diag_capture_fini(&diag_cap);
 			free(out);
 		}
 	} else {

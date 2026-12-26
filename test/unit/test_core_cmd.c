@@ -2887,6 +2887,16 @@ bool test_core_rpc_dispatch_and_framing(void) {
 	mu_assert_true(should_exit, "cmd q sets should_exit");
 	free(resp);
 
+	// 3e. Agentic RPC extensions: per-request timeout restore and diagnostics capture
+	core->cmd_timeout = 7;
+	resp = rz_core_rpc_dispatch(core, "{\"jsonrpc\":\"2.0\",\"id\":45,\"method\":\"cmd\",\"params\":{\"cmd\":\"zzz_nonexistent_rpc_cmd\",\"timeout\":2,\"diagnostics\":true}}", &should_exit);
+	mu_assert_notnull(resp, "diag + timeout resp");
+	mu_assert_eq(core->cmd_timeout, 7, "cmd_timeout restored after per-request override");
+	mu_assert_notnull(strstr(resp, "\"diagnostics\":["), "diagnostics array emitted");
+	mu_assert_notnull(strstr(resp, "zzz_nonexistent_rpc_cmd"), "captured error log in diagnostics");
+	free(resp);
+	core->cmd_timeout = 0;
+
 	// 4. JSON-RPC error codes (-32700, -32600, -32601, -32602) and notification (no id)
 	resp = rz_core_rpc_dispatch(core, "{not valid json", NULL);
 	mu_assert_notnull(resp, "parse error resp");
