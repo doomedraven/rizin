@@ -127,6 +127,10 @@ static void lang_prompt(RzLang *lang, RzCons *cons) {
 }
 
 RZ_IPI RzCmdStatus rz_hash_bang_handler(RzCore *core, int argc, const char **argv) {
+	if (core->no_shell) {
+		RZ_LOG_ERROR("core: script interpreters (#!) are disabled when cfg.shell=false\n");
+		return RZ_CMD_STATUS_ERROR;
+	}
 	RzLangPlugin *p = rz_lang_get_by_name(core->lang, argv[1]);
 	if (!p) {
 		RZ_LOG_ERROR("No interpreter with name '%s'\n", argv[1]);
