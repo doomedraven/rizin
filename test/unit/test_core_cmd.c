@@ -2818,13 +2818,17 @@ bool test_core_rpc_dispatch_and_framing(void) {
 	RzCore *core = rz_core_new();
 	mu_assert_notnull(core, "core");
 
-	// 1. ping
+	// 1. ping (with hardening telemetry & capabilities)
 	bool should_exit = true;
 	char *resp = rz_core_rpc_dispatch(core, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", &should_exit);
 	mu_assert_notnull(resp, "ping resp");
 	mu_assert_false(should_exit, "ping does not exit");
 	mu_assert_notnull(strstr(resp, "\"pong\":true"), "ping pong");
 	mu_assert_notnull(strstr(resp, "\"id\":1"), "ping id 1");
+	mu_assert_notnull(strstr(resp, "\"shell_enabled\":true"), "ping shell_enabled default true");
+	mu_assert_notnull(strstr(resp, "\"headless\":false"), "ping headless default false");
+	mu_assert_notnull(strstr(resp, "\"maxbuf\":0"), "ping maxbuf default 0");
+	mu_assert_notnull(strstr(resp, "\"suggestions\""), "ping capabilities includes suggestions");
 	free(resp);
 
 	// 2. cmd with string params and max_bytes truncation
@@ -3035,6 +3039,71 @@ bool test_core_rpc_dispatch_and_framing(void) {
 		&should_exit);
 	mu_assert_notnull(resp, "io.write bad base64 rejected");
 	mu_assert_notnull(strstr(resp, "-32602"), "io.write bad base64 invalid params");
+	free(resp);
+
+	// 9. Gap 2: timed_out field and structured command suggestion (both with and without diagnostics:true)
+	RzCmdDesc *cd_exp = rz_cmd_desc_argv_new(core->rcmd, rz_cmd_get_root(core->rcmd),
+		"test_expire_timeout", expire_timeout_handler, &expire_timeout_help);
+	mu_assert_notnull(cd_exp, "register test_expire_timeout for rpc");
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":90,\"method\":\"cmd\",\"params\":{\"cmd\":\"test_expire_timeout\",\"timeout\":5,\"diagnostics\":true}}",
+		&should_exit);
+	mu_assert_notnull(resp, "rpc timeout resp");
+	mu_assert_notnull(strstr(resp, "\"status_str\":\"ERROR\""), "rpc timeout ERROR status");
+	mu_assert_notnull(strstr(resp, "\"timed_out\":true"), "rpc timeout sets timed_out:true");
+	mu_assert_notnull(strstr(resp, "timed out after 5 s"), "rpc timeout diagnostic captured");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":91,\"method\":\"cmd\",\"params\":\"echo alive\"}",
+		&should_exit);
+	mu_assert_notnull(resp, "rpc post-timeout resp");
+	mu_assert_notnull(strstr(resp, "\"timed_out\":false"), "rpc post-timeout clears timed_out");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":92,\"method\":\"cmd\",\"params\":\"agfj_typo\"}",
+		&should_exit);
+	mu_assert_notnull(resp, "rpc suggestion without diagnostics resp");
+	mu_assert_notnull(strstr(resp, "\"suggestion\":{"), "rpc suggestion emitted on NONEXISTINGCMD");
+	mu_assert_notnull(strstr(resp, "\"command\":\"agf\""), "rpc suggestion resolves closest ancestor agf");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":93,\"method\":\"cmd\",\"params\":{\"cmd\":\"agfj_typo\",\"diagnostics\":true}}",
+		&should_exit);
+	mu_assert_notnull(resp, "rpc suggestion with diagnostics resp");
+	mu_assert_notnull(strstr(resp, "\"suggestion\":{"), "rpc suggestion emitted with diagnostics:true");
+	mu_assert_notnull(strstr(resp, "\"command\":\"agf\""), "rpc suggestion with diagnostics resolves agf");
+	mu_assert_false(core->cmd_diagnostics, "cmd_diagnostics restored to false after per-request diagnostics:true");
+	free(resp);
+
+	// 10. Gap 5: hardening telemetry in ping + --no-shell blocking shell escapes over RPC
+	rz_config_set_b(core->config, "cfg.shell", false);
+	rz_config_set_b(core->config, "cfg.headless", true);
+	rz_config_set_i(core->config, "scr.maxbuf", 65536);
+
+	resp = rz_core_rpc_dispatch(core, "{\"jsonrpc\":\"2.0\",\"id\":94,\"method\":\"ping\"}", &should_exit);
+	mu_assert_notnull(resp, "hardened ping resp");
+	mu_assert_notnull(strstr(resp, "\"shell_enabled\":false"), "ping reflects cfg.shell=false");
+	mu_assert_notnull(strstr(resp, "\"headless\":true"), "ping reflects cfg.headless=true");
+	mu_assert_notnull(strstr(resp, "\"maxbuf\":65536"), "ping reflects scr.maxbuf=65536");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":95,\"method\":\"cmd\",\"params\":{\"cmd\":\"!echo pwned\",\"diagnostics\":true}}",
+		&should_exit);
+	mu_assert_notnull(resp, "no-shell bang resp");
+	mu_assert_notnull(strstr(resp, "\"status_str\":\"ERROR\""), "no-shell blocks ! over RPC");
+	mu_assert_null(strstr(resp, "pwned"), "no-shell ! did not execute");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":96,\"method\":\"cmd\",\"params\":{\"cmd\":\"echo a | cat\",\"diagnostics\":true}}",
+		&should_exit);
+	mu_assert_notnull(resp, "no-shell pipe resp");
+	mu_assert_notnull(strstr(resp, "\"status_str\":\"ERROR\""), "no-shell blocks | over RPC");
 	free(resp);
 
 	rz_core_free(core);

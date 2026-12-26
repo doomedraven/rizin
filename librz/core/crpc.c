@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 #include <rz_core.h>
+#include "core_private.h"
 #include <rz_util/rz_base64.h>
 #include <rz_util/rz_json.h>
 #include <ctype.h>
@@ -243,12 +244,54 @@ static void rpc_write_cmdj_payload(RZ_NONNULL PJ *pj, RZ_NULLABLE char *out, siz
 	}
 }
 
+static void rpc_write_cmd_suggestion(RZ_NONNULL RzCore *core, RZ_NONNULL PJ *pj,
+	RzCmdStatus cmd_status, RZ_NONNULL const char *cmd) {
+	if (cmd_status == RZ_CMD_STATUS_OK || !core->rcmd) {
+		return;
+	}
+	if (core->last_cmd_info && core->last_cmd_info->suggestion_cmd) {
+		rz_cmd_status_suggestion_json(core->rcmd, pj, core->last_cmd_info->suggestion_cmd);
+		return;
+	}
+	if (cmd_status != RZ_CMD_STATUS_NONEXISTINGCMD && cmd_status != RZ_CMD_STATUS_WRONG_ARGS) {
+		return;
+	}
+	const char *p = cmd;
+	while (*p && isspace((unsigned char)*p)) {
+		p++;
+	}
+	const char *end = p;
+	while (*end && !isspace((unsigned char)*end) &&
+		*end != ';' && *end != '@' && *end != '|' && *end != '>' && *end != '<' && *end != '~') {
+		end++;
+	}
+	size_t tok_len = (size_t)(end - p);
+	if (tok_len == 0 || tok_len >= 128) {
+		return;
+	}
+	char tok[128];
+	memcpy(tok, p, tok_len);
+	tok[tok_len] = '\0';
+	RzCmdDesc *scd = (cmd_status == RZ_CMD_STATUS_WRONG_ARGS)
+		? rz_cmd_get_desc(core->rcmd, tok)
+		: rz_cmd_get_desc_best(core->rcmd, tok);
+	if (scd && scd->name) {
+		rz_cmd_status_suggestion_json(core->rcmd, pj, scd->name);
+	}
+}
+
 static RzCmdStatus rpc_exec_cmd_into_pj(RZ_NONNULL RzCore *core, RZ_NONNULL const char *cmd,
 	bool want_json, ut64 max_bytes, bool has_timeout, ut64 req_timeout, bool want_diag,
 	RZ_NULLABLE PJ *pj, RZ_NULLABLE RZ_OUT bool *should_exit) {
 	RpcDiagCapture diag_cap = { 0 };
+	bool prev_diag = core->cmd_diagnostics;
+	bool enabled_diag = false;
 	if (want_diag) {
 		rz_log_add_observer(rpc_diag_observer, &diag_cap);
+		if (!prev_diag) {
+			rz_core_cmd_set_diagnostics(core, true);
+			enabled_diag = true;
+		}
 	}
 	ut64 prev_timeout = core->cmd_timeout;
 	if (has_timeout) {
@@ -278,6 +321,7 @@ static RzCmdStatus rpc_exec_cmd_into_pj(RZ_NONNULL RzCore *core, RZ_NONNULL cons
 		pj_o(pj);
 		pj_ki(pj, "status", (int)cmd_status);
 		pj_ks(pj, "status_str", rz_cmd_status_tostring(cmd_status));
+		pj_kb(pj, "timed_out", core->last_cmd_timed_out);
 		pj_kb(pj, "truncated", truncated);
 		pj_kn(pj, "offset", core->offset);
 		if (want_diag) {
@@ -293,12 +337,16 @@ static RzCmdStatus rpc_exec_cmd_into_pj(RZ_NONNULL RzCore *core, RZ_NONNULL cons
 				pj_kn(pj, "diagnostics_dropped", diag_cap.dropped);
 			}
 		}
+		rpc_write_cmd_suggestion(core, pj, cmd_status, cmd);
 		if (want_json) {
 			rpc_write_cmdj_payload(pj, out, text_len, truncated);
 		} else {
 			pj_ks(pj, "output", out ? out : "");
 		}
 		pj_end(pj);
+	}
+	if (enabled_diag && !rz_config_get_b(core->config, "cfg.cmd.diagnostics")) {
+		rz_core_cmd_set_diagnostics(core, false);
 	}
 	rpc_diag_capture_fini(&diag_cap);
 	free(out);
@@ -570,6 +618,9 @@ RZ_API RZ_OWN char *rz_core_rpc_dispatch(RZ_NONNULL RzCore *core, RZ_NONNULL con
 				pj_ko(pj, "result");
 				pj_kb(pj, "pong", true);
 				pj_ks(pj, "version", RZ_VERSION);
+				pj_kb(pj, "shell_enabled", rz_config_get_b(core->config, "cfg.shell"));
+				pj_kb(pj, "headless", rz_config_get_b(core->config, "cfg.headless"));
+				pj_kN(pj, "maxbuf", (st64)rz_cons_get_max_buffer_size(core->cons));
 				pj_ka(pj, "capabilities");
 				pj_s(pj, "ping");
 				pj_s(pj, "cmd");
@@ -580,6 +631,7 @@ RZ_API RZ_OWN char *rz_core_rpc_dispatch(RZ_NONNULL RzCore *core, RZ_NONNULL con
 				pj_s(pj, "quit");
 				pj_s(pj, "timeout");
 				pj_s(pj, "diagnostics");
+				pj_s(pj, "suggestions");
 				pj_end(pj);
 				pj_end(pj);
 				pj_end(pj);

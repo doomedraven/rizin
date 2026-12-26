@@ -1964,7 +1964,8 @@ static void cmd_status_diagnostics_json(PJ *pj, const RzPVector /*<RzCoreCmdDiag
 
 #define CMD_STATUS_MAX_SUGGESTION_SUBCOMMANDS 24
 
-static void cmd_status_suggestion_json(RzCmd *cmd, PJ *pj, const char *suggestion_cmd) {
+RZ_IPI void rz_cmd_status_suggestion_json(RZ_NONNULL RzCmd *cmd, RZ_NONNULL PJ *pj, RZ_NONNULL const char *suggestion_cmd) {
+	rz_return_if_fail(cmd && pj && suggestion_cmd);
 	RzCmdDesc *scd = rz_cmd_get_desc(cmd, suggestion_cmd);
 	if (!scd) {
 		return;
@@ -2078,7 +2079,7 @@ RZ_IPI void rz_cmd_status_verbose_json(RZ_NONNULL RzCmd *cmd, RZ_NONNULL PJ *pj,
 			cmd_status_diagnostics_json(pj, &info->diagnostics);
 		}
 		if (info && info->suggestion_cmd) {
-			cmd_status_suggestion_json(cmd, pj, info->suggestion_cmd);
+			rz_cmd_status_suggestion_json(cmd, pj, info->suggestion_cmd);
 		}
 		pj_end(pj);
 	}
