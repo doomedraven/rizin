@@ -14,6 +14,11 @@
 #define OBF_CFF_MIN_INDEG     4
 #define OBF_CFF_MIN_CASES     4
 #define OBF_CFF_HUB_MIN_INDEG 6
+#define OBF_SCAN_CHUNK_BYTES  65536
+#define OBF_SCAN_OVERLAP      12
+#define OBF_SCAN_MAX_REGION   (64ULL * 1024 * 1024)
+#define OBF_SHORT_JCC_MAX_REL 32
+#define OBF_NEAR_JCC_MAX_REL  64
 
 typedef struct {
 	ut64 addr;
@@ -417,4 +422,207 @@ RZ_IPI RzCmdStatus rz_analyze_all_obfuscation_handler(RzCore *core, int argc, co
 
 RZ_IPI RzCmdStatus rz_analyze_all_obfuscation_fold_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
 	return analyze_obfuscation(core, true, state);
+}
+
+typedef struct {
+	ut64 addr;
+	ut64 target;
+	ut32 total_len;
+	ut32 junk_len;
+	const char *kind;
+	bool patched;
+} ObfRawPair;
+
+static bool patch_x86_pair(RzCore *core, ut64 addr, ut32 total_len, bool is_near, ut32 rel) {
+	ut8 patch[6 + OBF_NEAR_JCC_MAX_REL];
+	if (total_len == 0 || total_len > sizeof(patch)) {
+		return false;
+	}
+	memset(patch, 0x90, total_len);
+	if (!is_near) {
+		patch[0] = 0xeb;
+		patch[1] = (ut8)rel;
+	} else {
+		patch[0] = 0xe9;
+		rz_write_le32(patch + 1, rel + 1);
+	}
+	return rz_io_write_at(core->io, addr, patch, (int)total_len);
+}
+
+static void scan_x86_region(RzCore *core, ut64 base, ut64 region_size, bool do_patch, RzVector /*<ObfRawPair>*/ *hits) {
+	if (base == UT64_MAX || region_size < 4) {
+		return;
+	}
+	const ut64 capped = RZ_MIN(region_size, OBF_SCAN_MAX_REGION);
+	const size_t buf_cap = OBF_SCAN_CHUNK_BYTES + OBF_SCAN_OVERLAP;
+	ut8 *buf = calloc(1, buf_cap);
+	if (!buf) {
+		return;
+	}
+	ut64 off = 0;
+	while (off + 4 <= capped && !rz_interrupt_is_breaked(core->intr)) {
+		if (UT64_ADD_OVFCHK(base, off)) {
+			break;
+		}
+		ut64 avail = capped - off;
+		size_t to_read = (size_t)RZ_MIN(avail, (ut64)buf_cap);
+		memset(buf, 0, to_read);
+		if (!rz_io_read_at_mapped(core->io, base + off, buf, to_read)) {
+			break;
+		}
+		size_t step_limit = avail > (ut64)OBF_SCAN_CHUNK_BYTES ? OBF_SCAN_CHUNK_BYTES : to_read;
+		size_t i = 0;
+		while (i < step_limit && !rz_interrupt_is_breaked(core->intr)) {
+			bool matched = false;
+			bool is_near = false;
+			ut32 rel = 0;
+			ut32 total_len = 0;
+			ut32 junk_len = 0;
+			const char *kind = NULL;
+
+			// Short Jcc pair: 70..7F <r0> (op^1) <r0-2>
+			if (i + 4 <= to_read && buf[i] >= 0x70 && buf[i] <= 0x7f && buf[i + 2] == (buf[i] ^ 1)) {
+				ut32 r0 = buf[i + 1];
+				ut32 r1 = buf[i + 3];
+				if (r0 >= 2 && r0 <= OBF_SHORT_JCC_MAX_REL && r1 == r0 - 2 &&
+					off + (ut64)i + 2 + r0 <= capped) {
+					matched = true;
+					is_near = false;
+					rel = r0;
+					total_len = 2 + r0;
+					junk_len = r0 - 2;
+					kind = "short_jcc_pair";
+				}
+			}
+			// Near Jcc pair: 0F 80..8F <r0_le32> 0F (op^1) <r0-6_le32>
+			if (!matched && i + 12 <= to_read && buf[i] == 0x0f &&
+				buf[i + 1] >= 0x80 && buf[i + 1] <= 0x8f &&
+				buf[i + 6] == 0x0f && buf[i + 7] == (buf[i + 1] ^ 1)) {
+				ut32 r0 = rz_read_le32(buf + i + 2);
+				ut32 r1 = rz_read_le32(buf + i + 8);
+				if (r0 >= 6 && r0 <= OBF_NEAR_JCC_MAX_REL && r1 == r0 - 6 &&
+					off + (ut64)i + 6 + r0 <= capped) {
+					matched = true;
+					is_near = true;
+					rel = r0;
+					total_len = 6 + r0;
+					junk_len = r0 - 6;
+					kind = "near_jcc_pair";
+				}
+			}
+
+			if (matched) {
+				ut64 hit_addr = base + off + (ut64)i;
+				ObfRawPair hit = {
+					.addr = hit_addr,
+					.target = hit_addr + total_len,
+					.total_len = total_len,
+					.junk_len = junk_len,
+					.kind = kind,
+					.patched = false,
+				};
+				if (do_patch) {
+					hit.patched = patch_x86_pair(core, hit_addr, total_len, is_near, rel);
+				}
+				rz_vector_push(hits, &hit);
+				i += total_len;
+			} else {
+				i++;
+			}
+		}
+		if (avail <= (ut64)OBF_SCAN_CHUNK_BYTES) {
+			break;
+		}
+		off += OBF_SCAN_CHUNK_BYTES;
+	}
+	free(buf);
+}
+
+static RzCmdStatus scan_obfuscation(RzCore *core, bool do_patch, RzCmdStateOutput *state) {
+	if (do_patch) {
+		RzIODesc *desc = core->file ? rz_io_desc_get(core->io, core->file->fd) : NULL;
+		const bool can_write = rz_config_get_b(core->config, "io.cache") ||
+			rz_config_get_b(core->config, "io.pcache.write") ||
+			(desc && (desc->perm & RZ_PERM_W));
+		if (!can_write) {
+			RZ_LOG_ERROR("core: aaosp requires io.cache=true or write mode (-w)\n");
+			return RZ_CMD_STATUS_ERROR;
+		}
+	}
+
+	rz_cmd_state_output_array_start(state);
+	const char *arch = rz_config_get(core->config, "asm.arch");
+	if (!arch || !RZ_STR_EQ(arch, "x86")) {
+		rz_cmd_state_output_array_end(state);
+		return RZ_CMD_STATUS_OK;
+	}
+
+	RzVector hits;
+	rz_vector_init(&hits, sizeof(ObfRawPair), NULL, NULL);
+	rz_interrupt_break_push(core->intr, NULL, NULL);
+
+	bool scanned_section = false;
+	RzBinObject *obj = core->bin ? rz_bin_cur_object(core->bin) : NULL;
+	RzPVector *secs = obj ? rz_bin_object_get_sections(obj) : NULL;
+	if (secs && !rz_pvector_empty(secs)) {
+		const bool use_va = rz_config_get_b(core->config, "io.va");
+		void **it;
+		rz_pvector_foreach (secs, it) {
+			RzBinSection *sec = *it;
+			if (!(sec->perm & RZ_PERM_X)) {
+				continue;
+			}
+			ut64 addr = use_va ? sec->vaddr : sec->paddr;
+			ut64 sz = use_va ? sec->vsize : sec->size;
+			if (sz > 0) {
+				scanned_section = true;
+				scan_x86_region(core, addr, sz, do_patch, &hits);
+			}
+		}
+	}
+	rz_pvector_free(secs);
+
+	if (!scanned_section && core->file) {
+		RzIODesc *desc = rz_io_desc_get(core->io, core->file->fd);
+		if (desc) {
+			ut64 sz = rz_io_desc_size(desc);
+			if (sz > 0 && sz != UT64_MAX) {
+				scan_x86_region(core, 0, sz, do_patch, &hits);
+			}
+		}
+	}
+
+	rz_interrupt_break_pop(core->intr);
+
+	ObfRawPair *h;
+	rz_vector_foreach (&hits, h) {
+		if (state->mode == RZ_OUTPUT_MODE_JSON) {
+			PJ *pj = state->d.pj;
+			pj_o(pj);
+			pj_kn(pj, "addr", h->addr);
+			pj_kn(pj, "target", h->target);
+			pj_kn(pj, "size", h->total_len);
+			pj_kn(pj, "junk_size", h->junk_len);
+			pj_ks(pj, "kind", h->kind);
+			pj_kb(pj, "patched", h->patched);
+			pj_end(pj);
+		} else if (state->mode == RZ_OUTPUT_MODE_QUIET) {
+			rz_cons_printf(core->cons, "0x%08" PFMT64x " -> 0x%08" PFMT64x "\n", h->addr, h->target);
+		} else {
+			rz_cons_printf(core->cons, "0x%08" PFMT64x " [%s] junk=%u -> 0x%08" PFMT64x "%s\n",
+				h->addr, h->kind, h->junk_len, h->target, h->patched ? " (patched)" : "");
+		}
+	}
+
+	rz_vector_fini(&hits);
+	rz_cmd_state_output_array_end(state);
+	return RZ_CMD_STATUS_OK;
+}
+
+RZ_IPI RzCmdStatus rz_analyze_all_obfuscation_scan_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+	return scan_obfuscation(core, false, state);
+}
+
+RZ_IPI RzCmdStatus rz_analyze_all_obfuscation_scan_patch_handler(RzCore *core, int argc, const char **argv, RzCmdStateOutput *state) {
+	return scan_obfuscation(core, true, state);
 }

@@ -4391,6 +4391,22 @@ static const RzCmdDescHelp analyze_all_obfuscation_fold_help = {
 	.args = analyze_all_obfuscation_fold_args,
 };
 
+static const RzCmdDescArg analyze_all_obfuscation_scan_args[] = {
+	{ 0 },
+};
+static const RzCmdDescHelp analyze_all_obfuscation_scan_help = {
+	.summary = "Scan executable sections for raw x86 complementary jcc/jncc pairs",
+	.args = analyze_all_obfuscation_scan_args,
+};
+
+static const RzCmdDescArg analyze_all_obfuscation_scan_patch_args[] = {
+	{ 0 },
+};
+static const RzCmdDescHelp analyze_all_obfuscation_scan_patch_help = {
+	.summary = "Scan and patch raw x86 complementary jcc/jncc pairs (requires io.cache or -w)",
+	.args = analyze_all_obfuscation_scan_patch_args,
+};
+
 static const RzCmdDescDetailEntry analyze_all_preludes_Search_space_a_space_custom_space_prelude_detail_entries[] = {
 	{ .text = "e analysis.prelude='90AEF630'", .arg_str = "", .comment = "Set new prelude" },
 	{ .text = "aap", .arg_str = "", .comment = "Search for 90AEF630 and create a new function" },
@@ -23467,6 +23483,12 @@ RZ_IPI void rzshell_cmddescs_init(RzCore *core) {
 	rz_warn_if_fail(aao_cd);
 	RzCmdDesc *analyze_all_obfuscation_fold_cd = rz_cmd_desc_argv_state_new(core->rcmd, aao_cd, "aaof", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON | RZ_OUTPUT_MODE_QUIET, rz_analyze_all_obfuscation_fold_handler, &analyze_all_obfuscation_fold_help);
 	rz_warn_if_fail(analyze_all_obfuscation_fold_cd);
+
+	RzCmdDesc *analyze_all_obfuscation_scan_cd = rz_cmd_desc_argv_state_new(core->rcmd, aao_cd, "aaos", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON | RZ_OUTPUT_MODE_QUIET, rz_analyze_all_obfuscation_scan_handler, &analyze_all_obfuscation_scan_help);
+	rz_warn_if_fail(analyze_all_obfuscation_scan_cd);
+
+	RzCmdDesc *analyze_all_obfuscation_scan_patch_cd = rz_cmd_desc_argv_state_new(core->rcmd, aao_cd, "aaosp", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON | RZ_OUTPUT_MODE_QUIET, rz_analyze_all_obfuscation_scan_patch_handler, &analyze_all_obfuscation_scan_patch_help);
+	rz_warn_if_fail(analyze_all_obfuscation_scan_patch_cd);
 
 	RzCmdDesc *analyze_all_preludes_cd = rz_cmd_desc_argv_new(core->rcmd, aa_cd, "aap", rz_analyze_all_preludes_handler, &analyze_all_preludes_help);
 	rz_warn_if_fail(analyze_all_preludes_cd);
