@@ -120,6 +120,10 @@ static int rz_core_cmd_nullcallback(void *data) {
 }
 
 static int lang_run_file(RzCore *core, RzLang *lang, const char *file) {
+	if (core && core->no_shell) {
+		RZ_LOG_ERROR("core: script execution is disabled when cfg.shell=false\n");
+		return false;
+	}
 	rz_core_sysenv_begin(core);
 	return rz_lang_run_file(core->lang, file);
 }
@@ -1371,6 +1375,10 @@ err:
 }
 
 DEFINE_HANDLE_TS_FCN_AND_SYMBOL(redirect_stmt) {
+	if (state->core->no_shell) {
+		RZ_LOG_ERROR("core: file redirection is disabled when cfg.shell=false\n");
+		return RZ_CMD_STATUS_ERROR;
+	}
 	bool pipecolor = rz_config_get_b(state->core->config, "scr.color.pipe");
 	int ocolor = rz_config_get_i(state->core->config, "scr.color");
 	int scr_html = -1;
@@ -2751,6 +2759,10 @@ DEFINE_HANDLE_TS_FCN_AND_SYMBOL(html_enable_stmt) {
 }
 
 DEFINE_HANDLE_TS_FCN_AND_SYMBOL(pipe_stmt) {
+	if (state->core->no_shell) {
+		RZ_LOG_ERROR("core: shell pipes are disabled when cfg.shell=false\n");
+		return RZ_CMD_STATUS_ERROR;
+	}
 	TSNode command_rizin = ts_node_named_child(node, 0);
 	TSNode command_pipe = ts_node_named_child(node, 1);
 
@@ -3034,6 +3046,10 @@ RZ_API int rz_core_cmd_file(RzCore *core, const char *file) {
 }
 
 RZ_API int rz_core_cmd_command(RzCore *core, const char *command) {
+	if (core && core->no_shell) {
+		RZ_LOG_ERROR("core: shell command execution is disabled when cfg.shell=false\n");
+		return -1;
+	}
 	int ret, len;
 	char *buf, *rcmd;
 	rz_core_sysenv_begin(core);

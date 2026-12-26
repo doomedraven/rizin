@@ -194,6 +194,10 @@ alloc_err:
 }
 
 static RzCmdStatus system_common_handler(RzCore *core, bool force_rzcons, int argc, const char **argv) {
+	if (core->no_shell) {
+		RZ_LOG_ERROR("core: shell commands are disabled when cfg.shell=false\n");
+		return RZ_CMD_STATUS_ERROR;
+	}
 	char *out = NULL;
 	int length = 0;
 	void *bed = rz_interrupt_sleep_begin(core->intr);

@@ -915,6 +915,39 @@ static bool test_rz_color_env(void) {
 	mu_end;
 }
 
+bool test_cfg_no_shell(void) {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "core new");
+	mu_assert_true(rz_config_get_b(core->config, "cfg.shell"), "cfg.shell defaults to true");
+	mu_assert_false(core->no_shell, "no_shell defaults to false");
+
+	mu_assert_eq(rz_core_cmd_rzshell(core, "e cfg.shell=false", 0), RZ_CMD_STATUS_OK, "disable cfg.shell");
+	mu_assert_true(core->no_shell, "no_shell latched true");
+	mu_assert_false(rz_config_get_b(core->config, "cfg.shell"), "cfg.shell is false");
+
+	// One-way latch: cannot re-enable
+	mu_assert_false(rz_config_set_b(core->config, "cfg.shell", true), "cannot re-enable via API");
+	mu_assert_true(core->no_shell, "no_shell remains true");
+
+	// Debugger blocked
+	mu_assert_false(rz_config_set_b(core->config, "cfg.debug", true), "cannot enable cfg.debug");
+
+	// Shell escapes blocked
+	mu_assert_eq(rz_core_cmd_rzshell(core, "!true", 0), RZ_CMD_STATUS_ERROR, "! blocked");
+	mu_assert_eq(rz_core_cmd_rzshell(core, "!!true", 0), RZ_CMD_STATUS_ERROR, "!! blocked");
+	mu_assert_eq(rz_core_cmd_rzshell(core, "echo hi | cat", 0), RZ_CMD_STATUS_ERROR, "| pipe blocked");
+	mu_assert_eq(rz_core_cmd_rzshell(core, "echo hi > /tmp/rz_no_shell_should_not_exist", 0), RZ_CMD_STATUS_ERROR, "> redirect blocked");
+	mu_assert_eq(rz_core_cmd_rzshell(core, "echo hi >> /tmp/rz_no_shell_should_not_exist", 0), RZ_CMD_STATUS_ERROR, ">> redirect blocked");
+	mu_assert_false(rz_file_exists("/tmp/rz_no_shell_should_not_exist"), "redirect target not created");
+	mu_assert_eq(rz_core_cmd_rzshell(core, "#!c", 0), RZ_CMD_STATUS_ERROR, "#! blocked");
+	mu_assert_eq(rz_core_cmd_command(core, "true"), -1, "rz_core_cmd_command blocked");
+
+	// Normal commands and internal grep (~) still work
+	mu_assert_eq(rz_core_cmd_rzshell(core, "echo ok~ok", 0), RZ_CMD_STATUS_OK, "normal command with ~ grep still works");
+	rz_core_free(core);
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_visual_function_preview);
 	mu_run_test(test_visual_preview_cache);
@@ -939,6 +972,7 @@ int all_tests() {
 	mu_run_test(test_reopen_core_ooc);
 	mu_run_test(test_serialize_core_config_exclude_load);
 	mu_run_test(test_rz_color_env);
+	mu_run_test(test_cfg_no_shell);
 	return tests_passed != tests_run;
 }
 

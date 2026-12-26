@@ -804,6 +804,23 @@ static bool cb_timezone(void *user, void *data) {
 	return true;
 }
 
+static bool cb_cfgshell(void *user, void *data) {
+	RzCore *core = (RzCore *)user;
+	RzConfigNode *node = (RzConfigNode *)data;
+	if (!core || !node) {
+		return false;
+	}
+	bool enable = node->i_value != 0;
+	if (enable && core->no_shell) {
+		RZ_LOG_ERROR("core: cfg.shell cannot be re-enabled once disabled\n");
+		return false;
+	}
+	if (!enable) {
+		core->no_shell = true;
+	}
+	return true;
+}
+
 static bool cb_cfgdebug(void *user, void *data) {
 	RzCore *core = (RzCore *)user;
 	RzConfigNode *node = (RzConfigNode *)data;
@@ -811,6 +828,10 @@ static bool cb_cfgdebug(void *user, void *data) {
 		return false;
 	}
 	bool is_debug = node->i_value;
+	if (is_debug && core->no_shell) {
+		RZ_LOG_ERROR("core: debugger mode is disabled when cfg.shell=false\n");
+		return false;
+	}
 	if (core->io) {
 		rz_config_set_b(core->config, "io.va", !is_debug);
 	}
@@ -3248,6 +3269,7 @@ RZ_API int rz_core_config_init(RzCore *core) {
 	SETCB("time.fmt", "%Y-%m-%d %H:%M:%S %z", &cb_cfgdatefmt, "Date format (%Y-%m-%d %H:%M:%S %z)");
 	SETICB("time.zone", 0, &cb_timezone, "Time zone, in hours relative to GMT: +2, -1,..");
 	SETCB("cfg.debug", "false", &cb_cfgdebug, "Debugger mode");
+	SETCB("cfg.shell", "true", &cb_cfgshell, "Allow shell escapes (!, !!, |, >, #!) and debugging; cannot be re-enabled once set to false");
 	p = rz_sys_getenv("EDITOR");
 #if __WINDOWS__
 	rz_config_set(cfg, "cfg.editor", p ? p : "notepad");

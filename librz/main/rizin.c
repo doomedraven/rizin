@@ -12,6 +12,7 @@
 
 enum {
 	RZ_MAIN_LONG_CMD_CATALOG = RZ_GETOPT_LONG_BASE,
+	RZ_MAIN_LONG_NO_SHELL,
 };
 
 static bool is_valid_gdb_file(RzCoreFile *fh) {
@@ -131,6 +132,7 @@ static int main_help(RZ_BORROW RZ_NONNULL RzCore *core, int line) {
 			"-c",          "'cmd..'",   "Execute rizin command",
 			"-C",          "",          "File is host:port (alias for -cR+http://%%s/cmd/)",
 			"--cmd-catalog", "[json]",  "Print command tree catalog and exit",
+			"--no-shell",    "",        "Disable shell escapes (!, !!, |, >, #!) and debugging (same as locked -e cfg.shell=false)",
 			"-d",          "",          "Debug the executable 'file' or running process 'pid'",
 			"-D",          "backend",   "Enable debug mode (e cfg.debug=true)",
 			"-e",          "k=v",       "Evaluate config var",
@@ -500,6 +502,7 @@ RZ_API int rz_main_rizin(int argc, const char **argv) {
 	ut32 endianness = RZ_SYS_ENDIAN_NONE;
 	const char *s_seek = NULL;
 	bool compute_hashes = true;
+	bool no_shell = false;
 	RzList *cmds = rz_list_new();
 	RzList *evals = rz_list_new();
 	RzList *files = rz_list_new();
@@ -579,9 +582,13 @@ RZ_API int rz_main_rizin(int argc, const char **argv) {
 	RzGetoptLong cmd_catalog = {
 		"cmd-catalog", RZ_MAIN_LONG_CMD_CATALOG, &cmd_catalog_values, "json"
 	};
+	RzGetoptLong no_shell_opt = {
+		"no-shell", RZ_MAIN_LONG_NO_SHELL, NULL, NULL
+	};
 	RzVector rizin_longopts;
 	rz_vector_init(&rizin_longopts, sizeof(RzGetoptLong), NULL, NULL);
 	rz_vector_push(&rizin_longopts, &cmd_catalog);
+	rz_vector_push(&rizin_longopts, &no_shell_opt);
 
 	RzGetopt opt;
 	rz_getopt_init_long(&opt, argc, argv, "=012AMCwxfF:H:hm:E:e:nk:NdqQs:p:b:B:a:Lui:I:l:R:r:c:D:vVSTzuXt", &rizin_longopts);
@@ -594,6 +601,10 @@ RZ_API int rz_main_rizin(int argc, const char **argv) {
 			break;
 		case RZ_MAIN_LONG_CMD_CATALOG:
 			do_print_cmd_tree_json = true;
+			break;
+		case RZ_MAIN_LONG_NO_SHELL:
+			no_shell = true;
+			rz_config_set_b(r->config, "cfg.shell", false);
 			break;
 		case '?':
 			if (opt.opt == '-') {
@@ -1478,6 +1489,11 @@ RZ_API int rz_main_rizin(int argc, const char **argv) {
 		debug = r->file && iod && (r->file->fd == iod->fd) && iod->plugin &&
 			(iod->plugin->isdbg || (debug == 2 && !strcmp(iod->plugin->name, "dmp")));
 		if (debug) {
+			if (no_shell || r->no_shell) {
+				RZ_LOG_ERROR("core: debugger mode is disabled when --no-shell / cfg.shell=false\n");
+				ret = 1;
+				goto beach;
+			}
 			rz_core_setup_debugger(r, debugbackend, baddr == UT64_MAX);
 		}
 		RZ_FREE(debugbackend);

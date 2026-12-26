@@ -371,6 +371,7 @@ struct rz_core_t {
 	bool binat;
 	bool fixedbits; // will be true when using @b:
 	bool fixedarch; // will be true when using @a:
+	bool no_shell; ///< when true, block shell escapes (!, !!, |, >, #!, debug); cannot be re-enabled
 	bool fixedblock;
 	char *table_query;
 	struct rz_core_t *c2;
