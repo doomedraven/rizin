@@ -4900,7 +4900,10 @@ static int pe_msvc_year_from_linker(int major, int minor) {
 		if (minor < 30) {
 			return 2019;
 		}
-		return 2022;
+		if (minor < 50) {
+			return 2022;
+		}
+		return 2026;
 	default:
 		return 0;
 	}

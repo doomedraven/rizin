@@ -442,6 +442,9 @@ bool test_flirt_sigdb_entry_matches(void) {
 	mu_assert_true(rz_core_analysis_sigdb_entry_matches("VisualStudio2017", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.16", "windows"), "VS2017 matches 14.16");
 	mu_assert_true(rz_core_analysis_sigdb_entry_matches("VisualStudio2019", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.29", "windows"), "VS2019 matches 14.29");
 	mu_assert_true(rz_core_analysis_sigdb_entry_matches("VisualStudio2013", "pe", RZ_BIN_LANGUAGE_C, "Linker 12.00", "windows"), "VS2013 matches 12.00");
+	mu_assert_true(rz_core_analysis_sigdb_entry_matches("VisualStudio2026-xwin-x86_64", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.52", "windows"), "VS2026 matches 14.52");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("VisualStudio2022-xwin-x86_64", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.52", "windows"), "VS2022 skipped on 14.52");
+	mu_assert_false(rz_core_analysis_sigdb_entry_matches("VisualStudio2026-xwin-x86_64", "pe", RZ_BIN_LANGUAGE_C, "Linker 14.38", "windows"), "VS2026 skipped on 14.38");
 
 	// ELF OS gating
 	mu_assert_false(rz_core_analysis_sigdb_entry_matches("android-ndk", "elf", RZ_BIN_LANGUAGE_C, NULL, "linux"), "android-ndk skipped on linux");
