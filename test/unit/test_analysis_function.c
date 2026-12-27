@@ -268,6 +268,31 @@ bool test_remove_rz_prefixes(void) {
 	mu_assert_null(s, "prefixes longer than 3 should not be ignored");
 	free(s);
 
+	s = rz_analysis_function_name_guess(typedb, "flirt.ExitProcess");
+	mu_assert_notnull(s, "flirt. prefix should be ignored");
+	mu_assert_streq(s, "ExitProcess", "flirt.ExitProcess should resolve to ExitProcess");
+	free(s);
+
+	s = rz_analysis_function_name_guess(typedb, "flirt._strchr");
+	mu_assert_notnull(s, "flirt._ prefix should be ignored");
+	mu_assert_streq(s, "strchr", "flirt._strchr should resolve to strchr");
+	free(s);
+
+	s = rz_analysis_function_name_guess(typedb, "flirt.");
+	mu_assert_null(s, "bare flirt. prefix should not match");
+	free(s);
+
+	mu_assert_true(rz_analysis_function_is_autonamed("flirt.ExitProcess"), "flirt.* is autonamed");
+	mu_assert_false(rz_analysis_function_is_autonamed("ExitProcess"), "plain symbol is not autonamed");
+
+	RzAnalysis *analysis = rz_analysis_new(NULL);
+	mu_assert_notnull(analysis, "rz_analysis_new");
+	mu_assert_true(rz_analysis_noreturn_add(analysis, "custom_noret_only", UT64_MAX), "add custom noreturn");
+	RzAnalysisFunction *nf = rz_analysis_create_function(analysis, "flirt.custom_noret_only", 0x1000, RZ_ANALYSIS_FCN_TYPE_FCN);
+	mu_assert_notnull(nf, "create flirt noreturn fcn");
+	mu_assert_true(rz_analysis_noreturn_at(analysis, 0x1000), "flirt.* resolves sdb_noret-only noreturn function");
+	rz_analysis_free(analysis);
+
 	rz_type_db_free(typedb);
 	mu_end;
 }

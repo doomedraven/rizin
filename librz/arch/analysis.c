@@ -1189,7 +1189,7 @@ static bool rz_analysis_noreturn_at_name(RzAnalysis *analysis, const char *name)
 		}
 		free(tmp);
 	}
-	if (rz_str_startswith(name, "reloc.")) {
+	if (rz_str_startswith(name, "reloc.") || rz_str_startswith(name, "flirt.")) {
 		return rz_analysis_noreturn_at_name(analysis, name + 6);
 	}
 	return false;
