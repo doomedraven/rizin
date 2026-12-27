@@ -109,20 +109,20 @@ static void sigdb_entry_apply_meta(RZ_NONNULL RzSigDBEntry *entry, RZ_NULLABLE S
 		entry->meta.toolchain = rz_str_dup(val);
 	}
 	val = sdb_const_get(ns, "linker_min");
-	if (RZ_STR_ISNOTEMPTY(val)) {
-		sigdb_parse_linker_ver(val, &entry->meta.linker_min);
+	if (RZ_STR_ISNOTEMPTY(val) && !sigdb_parse_linker_ver(val, &entry->meta.linker_min)) {
+		RZ_LOG_WARN("sigdb: invalid linker_min '%s' for %s\n", val, entry->short_path ? entry->short_path : entry->base_name);
 	}
 	val = sdb_const_get(ns, "linker_max");
-	if (RZ_STR_ISNOTEMPTY(val)) {
-		sigdb_parse_linker_ver(val, &entry->meta.linker_max);
+	if (RZ_STR_ISNOTEMPTY(val) && !sigdb_parse_linker_ver(val, &entry->meta.linker_max)) {
+		RZ_LOG_WARN("sigdb: invalid linker_max '%s' for %s\n", val, entry->short_path ? entry->short_path : entry->base_name);
 	}
 	val = sdb_const_get(ns, "linker_prefer_min");
-	if (RZ_STR_ISNOTEMPTY(val)) {
-		sigdb_parse_linker_ver(val, &entry->meta.linker_prefer_min);
+	if (RZ_STR_ISNOTEMPTY(val) && !sigdb_parse_linker_ver(val, &entry->meta.linker_prefer_min)) {
+		RZ_LOG_WARN("sigdb: invalid linker_prefer_min '%s' for %s\n", val, entry->short_path ? entry->short_path : entry->base_name);
 	}
 	val = sdb_const_get(ns, "linker_prefer_max");
-	if (RZ_STR_ISNOTEMPTY(val)) {
-		sigdb_parse_linker_ver(val, &entry->meta.linker_prefer_max);
+	if (RZ_STR_ISNOTEMPTY(val) && !sigdb_parse_linker_ver(val, &entry->meta.linker_prefer_max)) {
+		RZ_LOG_WARN("sigdb: invalid linker_prefer_max '%s' for %s\n", val, entry->short_path ? entry->short_path : entry->base_name);
 	}
 }
 

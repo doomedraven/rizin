@@ -1178,6 +1178,157 @@ bool test_flirt_skip_bulk_analysis(void) {
 	mu_end;
 }
 
+bool test_flirt_sig_stream_long_name_and_empty_cands(void) {
+	RzBuffer *sig_buf = rz_buf_new_empty(0);
+	mu_assert_notnull(sig_buf, "sig_buf");
+
+	const ut8 hdr_prefix[] = {
+		'I',
+		'D',
+		'A',
+		'S',
+		'G',
+		'N',
+		10,
+		RZ_FLIRT_SIG_ARCH_386,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0x00,
+		0x00,
+		0x00,
+		0x00,
+		0x00,
+		0x00,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		8,
+		0x00,
+		0x00,
+		0x02,
+		0x00,
+		0x00,
+		0x00,
+		0x20,
+		0x00,
+		0x00,
+		0x00,
+		'l',
+		'o',
+		'n',
+		'g',
+		'n',
+		'a',
+		'm',
+		'e',
+	};
+	rz_buf_append_bytes(sig_buf, hdr_prefix, sizeof(hdr_prefix));
+
+	const ut8 tree_hdr[] = {
+		0x01,
+		0x04,
+		0x00,
+		0x55,
+		0x48,
+		0x89,
+		0xe5,
+		0x00,
+	};
+	rz_buf_append_bytes(sig_buf, tree_hdr, sizeof(tree_hdr));
+
+	const ut8 mod1_hdr[] = { 0x04, 0x11, 0x11, 0x20, 0x00 };
+	rz_buf_append_bytes(sig_buf, mod1_hdr, sizeof(mod1_hdr));
+	ut8 long_name[1100];
+	memset(long_name, 'A', sizeof(long_name));
+	rz_buf_append_bytes(sig_buf, long_name, sizeof(long_name));
+	ut8 more_mod_flag = 0x10;
+	rz_buf_append_bytes(sig_buf, &more_mod_flag, 1);
+
+	const ut8 mod2[] = {
+		0x00,
+		0x00,
+		0x00,
+		0x20,
+		0x00,
+		'a',
+		'f',
+		't',
+		'e',
+		'r',
+		'_',
+		'l',
+		'o',
+		'n',
+		'g',
+		'_',
+		's',
+		'y',
+		'm',
+		0x00,
+	};
+	rz_buf_append_bytes(sig_buf, mod2, sizeof(mod2));
+
+	ut64 sig_len = rz_buf_size(sig_buf);
+	ut8 *sig_bytes = malloc(sig_len);
+	mu_assert_notnull(sig_bytes, "sig_bytes");
+	mu_assert_eq(rz_buf_read_at(sig_buf, 0, sig_bytes, sig_len), (st64)sig_len, "read sig");
+	rz_buf_free(sig_buf);
+
+	char *tmp = rz_file_temp("rz_test_flirt_longname");
+	mu_assert_notnull(tmp, "rz_file_temp");
+	char *sig_path = rz_str_newf("%s.sig", tmp);
+	free(tmp);
+	mu_assert_notnull(sig_path, "sig_path");
+	mu_assert_true(rz_file_dump(sig_path, sig_bytes, (int)sig_len, false), "dump longname sig");
+	free(sig_bytes);
+
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "rz_core_new");
+	RzCoreFile *cf = rz_core_file_open(core, "malloc://64", RZ_PERM_RWX, 0);
+	mu_assert_notnull(cf, "open malloc://64");
+	rz_core_bin_load(core, "malloc://64", 0);
+	ut8 code[64];
+	memset(code, 0x90, sizeof(code));
+	code[0] = 0x55;
+	code[1] = 0x48;
+	code[2] = 0x89;
+	code[3] = 0xe5;
+	code[31] = 0xc3;
+	mu_assert_true(rz_io_write_at(core->io, 0, code, sizeof(code)), "write code");
+	RzAnalysisFunction *f = rz_analysis_create_function(core->analysis, "fcn.00000000", 0, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb = rz_analysis_create_block(core->analysis, 0, sizeof(code));
+	mu_assert_notnull(f, "create fcn");
+	mu_assert_notnull(bb, "create bb");
+	rz_analysis_function_add_block(f, bb);
+	rz_analysis_block_unref(bb);
+
+	mu_assert_true(rz_sign_flirt_apply(core->analysis, sig_path, RZ_FLIRT_SIG_ARCH_386), "apply longname sig");
+	f = rz_analysis_get_function_at(core->analysis, 0);
+	mu_assert_notnull(f, "fcn at 0");
+	mu_assert_streq(f->name, "flirt.after_long_sym", "module after >1024-byte name matched cleanly");
+	mu_assert_true(rz_sign_flirt_apply(core->analysis, sig_path, RZ_FLIRT_SIG_ARCH_386), "apply with 0 candidates returns true");
+
+	rz_file_rm(sig_path);
+	free(sig_path);
+	rz_core_free(core);
+	mu_end;
+}
+
 int all_tests() {
 	test_flirt_pat_run(parse_signature);
 	test_flirt_pat_run(parse_comment);
@@ -1196,6 +1347,7 @@ int all_tests() {
 	mu_run_test(test_flirt_skip_tagged_lib_function);
 	mu_run_test(test_flirt_sig_stream_apply_parity);
 	mu_run_test(test_flirt_sig_stream_apply_truncated);
+	mu_run_test(test_flirt_sig_stream_long_name_and_empty_cands);
 	mu_run_test(test_flirt_sigdb_meta_load);
 	mu_run_test(test_flirt_skip_bulk_analysis);
 	return tests_passed != tests_run;

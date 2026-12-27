@@ -1124,9 +1124,9 @@ static void function_store(RZ_NONNULL Sdb *db, const char *key, RzAnalysisFuncti
 	}
 	if (function->is_lib) {
 		pj_kb(j, "lib", true);
-	}
-	if (function->lib_name) {
-		pj_ks(j, "lib_name", function->lib_name);
+		if (function->lib_name) {
+			pj_ks(j, "lib_name", function->lib_name);
+		}
 	}
 
 	pj_ka(j, "bbs");

@@ -1279,7 +1279,7 @@ RZ_API bool rz_analysis_noreturn_at_name(RZ_NONNULL RzAnalysis *analysis, RZ_NON
 		}
 		free(tmp);
 	}
-	if (rz_str_startswith(name, "reloc.")) {
+	if (rz_str_startswith(name, "reloc.") || rz_str_startswith(name, "flirt.")) {
 		return rz_analysis_noreturn_at_name(analysis, name + 6);
 	}
 	return false;
