@@ -5318,315 +5318,26 @@ RZ_API void rz_core_analysis_sigdb_print(RZ_NONNULL RzCore *core, RZ_NONNULL RzT
 	rz_list_free(sigdb);
 }
 
-#define SIGDB_GNU_LD_LINKER_MAJOR   2
-#define SIGDB_MSVC_MIN_LINKER_MAJOR 8
-#define SIGDB_MSVC_MAX_LINKER_MAJOR 19
-#define SIGDB_MSVC_V14_LINKER_MAJOR 14
-#define SIGDB_MSVC_V14_2017_MINOR   10
-#define SIGDB_MSVC_V14_2019_MINOR   20
-#define SIGDB_MSVC_V14_2022_MINOR   30
-#define SIGDB_MSVC_V14_2026_MINOR   50
-#define SIGDB_MSVC_MIN_YEAR         2005
-#define SIGDB_MSVC_V14_MIN_YEAR     2015
-#define SIGDB_MSVC_MAX_YEAR         2030
-#define SIGDB_YEAR_DIGITS           4
-#define SIGDB_DECIMAL_BASE          10
-
-typedef enum {
-	SIGDB_PE_TOOLCHAIN_UNKNOWN = 0,
-	SIGDB_PE_TOOLCHAIN_GNU_LD,
-	SIGDB_PE_TOOLCHAIN_MSVC,
-} SigDbPeToolchain;
-
-typedef struct {
-	RzBinLanguage base_lang;
-	bool is_pe;
-	bool is_elf;
-	bool has_os;
-	bool is_android_os;
-	SigDbPeToolchain pe_toolchain;
-	int pe_msvc_year;
-	int pe_msvc_min_year;
-} SigDbTargetInfo;
-
-static int pe_msvc_year_from_linker(unsigned int major, unsigned int minor, int *min_year) {
-	switch (major) {
-	case 8: return 2005;
-	case 9: return 2008;
-	case 10: return 2010;
-	case 11: return 2012;
-	case 12: return 2013;
-	case SIGDB_MSVC_V14_LINKER_MAJOR:
-		if (minor == 0) {
-			// lld-link (Rust/Clang/Zig) also emits Linker 14.00 regardless of VS CRT year.
-			// Skip pre-v140 packs while failing open across v14x (VS2015-VS2026).
-			if (min_year) {
-				*min_year = SIGDB_MSVC_V14_MIN_YEAR;
-			}
-			return 0;
-		}
-		if (minor < SIGDB_MSVC_V14_2017_MINOR) {
-			return 2015;
-		}
-		if (minor < SIGDB_MSVC_V14_2019_MINOR) {
-			return 2017;
-		}
-		if (minor < SIGDB_MSVC_V14_2022_MINOR) {
-			return 2019;
-		}
-		if (minor < SIGDB_MSVC_V14_2026_MINOR) {
-			return 2022;
-		}
-		return 2026;
-	default:
-		return 0;
-	}
-}
-
-static bool sigdb_parse_linker_version(RZ_NONNULL const char *compiler, unsigned int *major_out, unsigned int *minor_out) {
-	const char *linker = rz_str_casestr(compiler, "linker ");
-	if (!linker) {
-		return false;
-	}
-	const char *p = linker + sizeof("linker ") - 1;
-	if (!IS_DIGIT((ut8)*p)) {
-		return false;
-	}
-	char *end = NULL;
-	unsigned long major = strtoul(p, &end, SIGDB_DECIMAL_BASE);
-	if (!end || *end != '.' || !IS_DIGIT((ut8)end[1]) || major > UINT_MAX) {
-		return false;
-	}
-	char *end2 = NULL;
-	unsigned long minor = strtoul(end + 1, &end2, SIGDB_DECIMAL_BASE);
-	if (!end2 || end2 == end + 1 || minor > UINT_MAX) {
-		return false;
-	}
-	*major_out = (unsigned int)major;
-	*minor_out = (unsigned int)minor;
-	return true;
-}
-
-static int sigdb_parse_msvc_year(RZ_NONNULL const char *base_name) {
-	static const char *const prefixes[] = { "visualstudio", "msvc" };
-	for (size_t i = 0; i < RZ_ARRAY_SIZE(prefixes); i++) {
-		const char *p = rz_str_casestr(base_name, prefixes[i]);
-		if (!p) {
-			continue;
-		}
-		p += strlen(prefixes[i]);
-		while (*p == '-' || *p == '_') {
-			p++;
-		}
-		int year = 0;
-		size_t d = 0;
-		for (; d < SIGDB_YEAR_DIGITS && IS_DIGIT((ut8)p[d]); d++) {
-			year = year * SIGDB_DECIMAL_BASE + (p[d] - '0');
-		}
-		if (d == SIGDB_YEAR_DIGITS && !IS_DIGIT((ut8)p[d]) &&
-			year >= SIGDB_MSVC_MIN_YEAR && year <= SIGDB_MSVC_MAX_YEAR) {
-			return year;
-		}
-	}
-	return 0;
-}
-
-static void sigdb_target_info_init(SigDbTargetInfo *info, RZ_NONNULL const char *bin_name, RzBinLanguage lang, RZ_NULLABLE const char *compiler, RZ_NULLABLE const char *os) {
-	memset(info, 0, sizeof(*info));
-	info->base_lang = RZ_BIN_LANGUAGE_MASK(lang);
-	info->is_pe = RZ_STR_EQ(bin_name, "pe");
-	info->is_elf = RZ_STR_EQ(bin_name, "elf");
-
-	if (info->is_pe) {
-		unsigned int major = 0;
-		unsigned int minor = 0;
-		if (RZ_STR_ISNOTEMPTY(compiler) && sigdb_parse_linker_version(compiler, &major, &minor)) {
-			if (major == SIGDB_GNU_LD_LINKER_MAJOR) {
-				info->pe_toolchain = SIGDB_PE_TOOLCHAIN_GNU_LD;
-			} else if (major >= SIGDB_MSVC_MIN_LINKER_MAJOR && major <= SIGDB_MSVC_MAX_LINKER_MAJOR) {
-				info->pe_toolchain = SIGDB_PE_TOOLCHAIN_MSVC;
-				info->pe_msvc_year = pe_msvc_year_from_linker(major, minor, &info->pe_msvc_min_year);
-			}
-		} else if (info->base_lang == RZ_BIN_LANGUAGE_MSVC) {
-			info->pe_toolchain = SIGDB_PE_TOOLCHAIN_MSVC;
-		}
-	} else if (info->is_elf && RZ_STR_ISNOTEMPTY(os)) {
-		info->has_os = true;
-		info->is_android_os = rz_str_casestr(os, "android") != NULL;
-	}
-}
-
-static bool sigdb_entry_matches_target(RZ_NONNULL const char *base_name, const SigDbTargetInfo *target) {
-	if (rz_str_casestr(base_name, "c++") &&
-		target->base_lang != RZ_BIN_LANGUAGE_CXX &&
-		target->base_lang != RZ_BIN_LANGUAGE_RUST &&
-		target->base_lang != RZ_BIN_LANGUAGE_MSVC) {
-		// C++ libs can create many false positives, especially on C binaries.
-		return false;
-	}
-
-	// Only reject language-specific packs when a distinct non-C language was
-	// positively detected, because rz_bin_language_detect() defaults stripped
-	// PE/ELF/Mach-O binaries to RZ_BIN_LANGUAGE_C.
-	if (target->base_lang != RZ_BIN_LANGUAGE_UNKNOWN && target->base_lang != RZ_BIN_LANGUAGE_C) {
-		if ((rz_str_casestr(base_name, "delphi") || rz_str_casestr(base_name, "borland")) &&
-			target->base_lang != RZ_BIN_LANGUAGE_PASCAL) {
-			return false;
-		}
-		if ((rz_str_casestr(base_name, "golang") || !rz_str_ncasecmp(base_name, "go-", sizeof("go-") - 1)) &&
-			target->base_lang != RZ_BIN_LANGUAGE_GO) {
-			return false;
-		}
-		if (rz_str_casestr(base_name, "rust") && target->base_lang != RZ_BIN_LANGUAGE_RUST) {
-			return false;
-		}
-		if ((!rz_str_ncasecmp(base_name, "nim-", sizeof("nim-") - 1) || rz_str_casestr(base_name, "nimlib")) &&
-			target->base_lang != RZ_BIN_LANGUAGE_NIM) {
-			return false;
-		}
-	}
-
-	if (target->is_pe && target->pe_toolchain != SIGDB_PE_TOOLCHAIN_UNKNOWN) {
-		const bool is_vs_sig = rz_str_casestr(base_name, "visualstudio") != NULL ||
-			rz_str_casestr(base_name, "msvc") != NULL;
-		const bool is_mingw_sig = rz_str_casestr(base_name, "mingw") != NULL ||
-			rz_str_casestr(base_name, "libgcc") != NULL ||
-			rz_str_casestr(base_name, "ucrt64") != NULL ||
-			rz_str_casestr(base_name, "clangarm64") != NULL ||
-			rz_str_casestr(base_name, "clang64") != NULL ||
-			rz_str_casestr(base_name, "clang32") != NULL;
-		if (target->pe_toolchain == SIGDB_PE_TOOLCHAIN_GNU_LD) {
-			if (is_vs_sig && target->base_lang != RZ_BIN_LANGUAGE_MSVC) {
-				return false;
-			}
-		} else if (target->pe_toolchain == SIGDB_PE_TOOLCHAIN_MSVC) {
-			if (is_mingw_sig) {
-				return false;
-			}
-			const int sig_year = sigdb_parse_msvc_year(base_name);
-			if (sig_year) {
-				if (target->pe_msvc_year && sig_year != target->pe_msvc_year) {
-					return false;
-				}
-				if (target->pe_msvc_min_year && sig_year < target->pe_msvc_min_year) {
-					return false;
-				}
-			}
-		}
-	} else if (target->is_elf && target->has_os) {
-		const bool is_android_sig = rz_str_casestr(base_name, "android") != NULL;
-		if (is_android_sig && !target->is_android_os) {
-			return false;
-		}
-		if (target->is_android_os &&
-			(rz_str_casestr(base_name, "ubuntu") ||
-				rz_str_casestr(base_name, "debian") ||
-				rz_str_casestr(base_name, "fedora") ||
-				rz_str_casestr(base_name, "glibc") ||
-				rz_str_casestr(base_name, "musl"))) {
-			return false;
-		}
-	}
-
-	return true;
-}
-
-#undef SIGDB_DECIMAL_BASE
-#undef SIGDB_YEAR_DIGITS
-#undef SIGDB_MSVC_MAX_YEAR
-#undef SIGDB_MSVC_V14_MIN_YEAR
-#undef SIGDB_MSVC_MIN_YEAR
-#undef SIGDB_MSVC_V14_2026_MINOR
-#undef SIGDB_MSVC_V14_2022_MINOR
-#undef SIGDB_MSVC_V14_2019_MINOR
-#undef SIGDB_MSVC_V14_2017_MINOR
-#undef SIGDB_MSVC_V14_LINKER_MAJOR
-#undef SIGDB_MSVC_MAX_LINKER_MAJOR
-#undef SIGDB_MSVC_MIN_LINKER_MAJOR
-#undef SIGDB_GNU_LD_LINKER_MAJOR
-
-/**
- * \brief Return whether a sigdb entry matches the detected binary language, compiler, and OS.
- *
- * Used during automatic sigdb application when no explicit filter is given.
- * Unrecognized or missing metadata fails open so signatures are still considered.
- *
- * \param base_name Signature base filename (without directory, e.g. \c "VisualStudio2022.sig").
- * \param bin_name  Normalized binary format name (e.g. \c "pe", \c "elf").
- * \param lang      Detected binary language (\ref RzBinLanguage).
- * \param compiler  Optional compiler/linker string from \c RzBinInfo.
- * \param os        Optional OS string from \c RzBinInfo.
- * \return true if the signature should be applied, false if it should be skipped.
- */
-RZ_API bool rz_core_analysis_sigdb_entry_matches(RZ_NONNULL const char *base_name, RZ_NONNULL const char *bin_name, RzBinLanguage lang, RZ_NULLABLE const char *compiler, RZ_NULLABLE const char *os) {
-	rz_return_val_if_fail(base_name && bin_name, false);
-	SigDbTargetInfo target;
-	sigdb_target_info_init(&target, bin_name, lang, compiler, os);
-	return sigdb_entry_matches_target(base_name, &target);
-}
-
-// The caller sets the level of why nothing is applied: aaa only applies the
-// signatures where it can, while asking for them makes it an error.
-static bool sigdb_apply(RzCore *core, int *n_applied, const char *filter, RzLogLevel level) {
-	const char *bin = NULL;
-	const char *arch = NULL;
-	ut64 bits = 32;
-	RzSigDBEntry *sig = NULL;
-	RzList *sigdb = NULL;
-	RzListIter *iter = NULL;
-	RzBinObject *obj = NULL;
-
-	int n_flags_new, n_flags_old;
-	ut8 arch_id = RZ_FLIRT_SIG_ARCH_ANY;
-	bool failed = false;
-	bool found = false;
-
-	if (n_applied) {
-		*n_applied = 0;
-	}
-	if (RZ_STR_ISEMPTY(filter)) {
-		obj = core->bin ? rz_bin_cur_object(core->bin) : NULL;
-		if ((!obj || !obj->plugin)) {
-			RZ_LOG(level, NULL, "core: Cannot apply signatures due to unknown bin type\n");
-			return false;
-		} else if (!strcmp(obj->plugin->name, "elf64")) {
-			bin = "elf";
-		} else if (!strcmp(obj->plugin->name, "pe64")) {
-			bin = "pe";
-		} else if (!strcmp(obj->plugin->name, "coff")) {
-			// coff files are used also for PE, we can use the same signatures.
-			bin = "pe";
-		} else {
-			bin = obj->plugin->name;
-		}
-	}
-
-	arch = rz_config_get(core->config, "asm.arch");
-	bits = rz_config_get_i(core->config, "asm.bits");
-	arch_id = rz_core_flirt_arch_from_name(arch);
-	if (RZ_STR_ISEMPTY(filter) && arch_id >= RZ_FLIRT_SIG_ARCH_ANY) {
-		RZ_LOG(level, NULL, "core: Cannot apply signatures due to unknown FLIRT arch (%s)\n", arch);
-		return false;
-	}
-
-	// Checked once here, rather than by each signature file.
-	if (rz_analysis_function_list_size(core->analysis) < 1) {
-		RZ_LOG(level, NULL, "FLIRT: There are no analyzed functions. Have you run 'aa'?\n");
-		return false;
-	}
-
-	sigdb = rz_core_analysis_sigdb_list(core, false);
-	if (!sigdb) {
-		return false;
-	}
-
-	n_flags_old = rz_flag_count(core->flags, "flirt");
 	const bool use_filter = rz_config_get_b(core->config, "flirt.sigdb.filter");
-	SigDbTargetInfo target = { 0 };
+	RzSigDBTarget target = { 0 };
 	if (RZ_STR_ISEMPTY(filter) && use_filter) {
-		const char *compiler = (obj && obj->info) ? obj->info->compiler : NULL;
-		const char *os = (obj && obj->info) ? obj->info->os : NULL;
-		sigdb_target_info_init(&target, bin, obj->lang, compiler, os);
+		const RzBinLanguage base_lang = RZ_BIN_LANGUAGE_MASK(obj->lang);
+		const RzBinInfo *binfo = obj->info;
+		target.lang = rz_bin_language_to_string(base_lang);
+		if (binfo) {
+			target.os = binfo->os;
+			target.toolchain = binfo->toolchain;
+			target.linker.major = binfo->linker_version.major;
+			target.linker.minor = binfo->linker_version.minor;
+			target.linker.has_major = binfo->linker_version.has_major;
+			target.linker.has_minor = binfo->linker_version.has_minor;
+		}
+		if (!target.toolchain && base_lang == RZ_BIN_LANGUAGE_MSVC) {
+			target.toolchain = "msvc";
+		}
+		// rz_sign_sigdb_list() already sets sigdb->sorted = true for alphabetical order.
+		sigdb->sorted = false;
+		rz_list_sort(sigdb, sigdb_apply_score_cmp, &target);
 	}
 	rz_list_foreach (sigdb, iter, sig) {
 		if (rz_interrupt_is_breaked(core->intr)) {
@@ -5638,7 +5349,7 @@ static bool sigdb_apply(RzCore *core, int *n_applied, const char *filter, RzLogL
 				continue;
 			}
 			found = true;
-			if (use_filter && !sigdb_entry_matches_target(sig->base_name, &target)) {
+			if (use_filter && !rz_sign_sigdb_entry_matches(sig, &target)) {
 				RZ_LOG_DEBUG("Skipping %s signature file (filtered by target metadata)\n", sig->short_path);
 				continue;
 			}

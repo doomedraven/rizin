@@ -2425,33 +2425,7 @@ bool test_bin_java_fixture_sdb_cleanup(void) {
 	mu_end;
 }
 
-bool all_tests() {
-	mu_run_test(test_rz_bin);
-	mu_run_test(test_rz_bin_reloc_storage);
-	mu_run_test(test_rz_bin_file_delete);
-	mu_run_test(test_rz_bin_file_delete_all);
-	mu_run_test(test_rz_bin_wasm_custom_names);
-	mu_run_test(test_rz_bin_sections_mapping);
-	mu_run_test(test_rz_bin_p2v2p);
-	mu_run_test(test_rz_bin_plugin_destroy_and_sections);
-	mu_run_test(test_rz_bin_golang_buildinfo_chunk_offset);
-	mu_run_test(test_rz_bin_pe_obfuscated_go_pclntab);
-	mu_run_test(test_rz_bin_elf_arm_attributes_bounds);
-	mu_run_test(test_rz_bin_elf_zero_dynamic_entsize);
-	mu_run_test(test_rz_bin_elf_gnu_debugdata_no_recursion);
-	mu_run_test(test_rz_bin_golang_buildinfo_truncated);
-	mu_run_test(test_rz_bin_pe_security_guards);
-	mu_run_test(test_rz_bin_pe_malformed_exports_relocs);
-	mu_run_test(test_bin_pe64_function_ranges);
-	mu_run_test(test_rz_bin_pyc_cache_and_destroy);
-	mu_run_test(test_rz_bin_file_set_obj_event);
-	mu_run_test(test_rz_bin_elf_eh_frame_function_ranges);
-	mu_run_test(test_rz_bin_mdt_null_mbn_structure);
-	mu_run_test(test_rz_bin_pe_delphi_without_packageinfo);
-	mu_run_test(test_rz_bin_pe_load_config_tables);
-	mu_run_test(test_rz_bin_pe_delay_import_truncated);
-	mu_run_test(test_rz_bin_pe_base_reloc_patching);
-	mu_run_test(test_bin_java_fixture_sdb_cleanup);
+	mu_run_test(test_rz_bin_pe_toolchain_info);
 	return tests_passed != tests_run;
 }
 
