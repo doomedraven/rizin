@@ -621,6 +621,218 @@ bool test_flirt_skip_tagged_lib_function(void) {
 	mu_end;
 }
 
+bool test_flirt_sig_stream_apply_parity(void) {
+	// Multi-branch .sig exercising:
+	// - shared 32-byte leading pattern split into 2 CRC groups (AD0D vs 8721)
+	// - same-CRC tail-byte discrimination past byte 64 (lazy full_buf read)
+	// - wildcard first byte (..9090...)
+	// - unmatched subtree skipped without allocations
+	// - multi-function module (:0000 + :0020), duplicate name suffix (_1),
+	//   already-flirt function preservation, and non-target function preservation
+	const char *pat =
+		"554889E590909090909090909090909090909090909090909090909090909090 04 AD0D 0050 :0000 crc1_tail_a ^0010 ref_a "
+		"9090909090909090909090909090909090909090909090909090909090909090AA\n"
+		"554889E590909090909090909090909090909090909090909090909090909090 04 AD0D 0050 :0000 crc1_tail_b ^0010 ref_b "
+		"9090909090909090909090909090909090909090909090909090909090909090BB\n"
+		"554889E590909090909090909090909090909090909090909090909090909090 04 8721 0040 :0000 crc2_fn\n"
+		"..4883EC289090909090909090909090909090909090909090909090909090C3 00 0000 0020 :0000 wild_fn\n"
+		"41574156909090909090909090909090909090909090909090909090909090C3 00 0000 0040 :0000 multi_a :0020 multi_b\n"
+		"DEADBEEF909090909090909090909090909090909090909090909090909090C3 04 1234 0040 :0000 never_matches ^0008 dead_ref\n"
+		"---\n";
+
+	RzBuffer *pat_buf = rz_buf_new_with_string(pat);
+	mu_assert_notnull(pat_buf, "pat_buf");
+	RzFlirtNode *node = rz_sign_flirt_parse_string_pattern_from_buffer(pat_buf, RZ_FLIRT_NODE_OPTIMIZE_NORMAL, NULL);
+	mu_assert_notnull(node, "parse optimized pat");
+
+	for (int deflated = 0; deflated <= 1; deflated++) {
+		RzBuffer *sig_buf = rz_buf_new_with_bytes(NULL, 0);
+		mu_assert_notnull(sig_buf, "sig_buf");
+		RzFlirtCompressedOptions opts = {
+			.version = 10,
+			.arch = RZ_FLIRT_SIG_ARCH_386,
+			.file = RZ_FLIRT_SIG_FILE_ALL,
+			.os = RZ_FLIRT_SIG_OS_ALL,
+			.app = RZ_FLIRT_SIG_APP_ALL,
+			.deflate = deflated != 0,
+			.libname = "stream_parity",
+		};
+		mu_assert_true(rz_sign_flirt_write_compressed_pattern_to_buffer(node, sig_buf, &opts), "write sig");
+		ut64 sig_len = rz_buf_size(sig_buf);
+		ut8 *sig_bytes = malloc(sig_len);
+		mu_assert_notnull(sig_bytes, "sig_bytes");
+		mu_assert_eq(rz_buf_read_at(sig_buf, 0, sig_bytes, sig_len), (st64)sig_len, "read sig bytes");
+		rz_buf_free(sig_buf);
+
+		char *tmp = rz_file_temp("rz_test_flirt_stream");
+		mu_assert_notnull(tmp, "rz_file_temp");
+		char *sig_path = rz_str_newf("%s.sig", tmp);
+		free(tmp);
+		mu_assert_notnull(sig_path, "sig_path");
+		mu_assert_true(rz_file_dump(sig_path, sig_bytes, (int)sig_len, false), "dump sig");
+		free(sig_bytes);
+
+		ut8 mem[0x300];
+		memset(mem, 0x90, sizeof(mem));
+		// 0x000: crc1_tail_b (size 0x50, crc bytes 11223344, tail byte 0xBB at 32+4+32 = 0x44)
+		static const ut8 p55[] = { 0x55, 0x48, 0x89, 0xe5 };
+		static const ut8 crc1[] = { 0x11, 0x22, 0x33, 0x44 };
+		static const ut8 crc2[] = { 0x55, 0x66, 0x77, 0x88 };
+		memcpy(mem + 0x000, p55, sizeof(p55));
+		memcpy(mem + 0x000 + 32, crc1, sizeof(crc1));
+		mem[0x000 + 32 + 4 + 32] = 0xBB;
+
+		// 0x060: crc2_fn (size 0x40, crc bytes 55667788)
+		memcpy(mem + 0x060, p55, sizeof(p55));
+		memcpy(mem + 0x060 + 32, crc2, sizeof(crc2));
+
+		// 0x0c0: duplicate of crc2_fn -> should get flirt.crc2_fn_1
+		memcpy(mem + 0x0c0, p55, sizeof(p55));
+		memcpy(mem + 0x0c0 + 32, crc2, sizeof(crc2));
+
+		// 0x120: wild_fn (leading byte 0x40 matches wildcard ..)
+		static const ut8 pwild[] = { 0x40, 0x48, 0x83, 0xec, 0x28 };
+		memcpy(mem + 0x120, pwild, sizeof(pwild));
+		mem[0x120 + 0x1f] = 0xc3;
+
+		// 0x160 + 0x180: multi_a + multi_b
+		static const ut8 pmulti[] = { 0x41, 0x57, 0x41, 0x56 };
+		memcpy(mem + 0x160, pmulti, sizeof(pmulti));
+		mem[0x160 + 0x1f] = 0xc3;
+		mem[0x180 + 0x1f] = 0xc3;
+
+		// 0x1c0: already-matched flirt function -> must stay flirt.keep_me
+		memcpy(mem + 0x1c0, p55, sizeof(p55));
+		memcpy(mem + 0x1c0 + 32, crc2, sizeof(crc2));
+
+		// 0x220: non-target function -> must remain fcn.00000220
+		mem[0x220] = 0xcc;
+		mem[0x220 + 0x1f] = 0xc3;
+
+		RzCore *core = rz_core_new();
+		mu_assert_notnull(core, "rz_core_new");
+		RzCoreFile *cf = rz_core_file_open(core, "malloc://768", RZ_PERM_RWX, 0);
+		mu_assert_notnull(cf, "open malloc://768");
+		rz_core_bin_load(core, "malloc://768", 0);
+		rz_config_set(core->config, "asm.arch", "x86");
+		rz_config_set_i(core->config, "asm.bits", 64);
+		mu_assert_true(rz_io_write_at(core->io, 0, mem, sizeof(mem)), "write mem");
+
+		const struct {
+			ut64 addr;
+			ut64 size;
+			const char *name;
+		} defs[] = {
+			{ 0x000, 0x50, "fcn.00000000" },
+			{ 0x060, 0x40, "fcn.00000060" },
+			{ 0x0c0, 0x40, "fcn.000000c0" },
+			{ 0x120, 0x20, "fcn.00000120" },
+			{ 0x160, 0x20, "fcn.00000160" },
+			{ 0x180, 0x20, "fcn.00000180" },
+			{ 0x1c0, 0x40, "flirt.keep_me" },
+			{ 0x220, 0x20, "fcn.00000220" },
+		};
+		for (size_t i = 0; i < RZ_ARRAY_SIZE(defs); i++) {
+			RzAnalysisFunction *f = rz_analysis_create_function(core->analysis, defs[i].name, defs[i].addr, RZ_ANALYSIS_FCN_TYPE_FCN);
+			RzAnalysisBlock *bb = rz_analysis_create_block(core->analysis, defs[i].addr, defs[i].size);
+			mu_assert_notnull(f, "create fcn");
+			mu_assert_notnull(bb, "create bb");
+			rz_analysis_function_add_block(f, bb);
+			rz_analysis_block_unref(bb);
+		}
+
+		// Arch mismatch must fail cleanly without modifying functions.
+		mu_assert_false(rz_sign_flirt_apply(core->analysis, sig_path, RZ_FLIRT_SIG_ARCH_ARM), "arch mismatch fails");
+		mu_assert_true(rz_sign_flirt_apply(core->analysis, sig_path, RZ_FLIRT_SIG_ARCH_386), "stream apply succeeds");
+		rz_file_rm(sig_path);
+		free(sig_path);
+
+		mu_assert_streq(rz_analysis_get_function_at(core->analysis, 0x000)->name, "flirt.crc1_tail_b", "tail byte past 64B matched");
+		mu_assert_streq(rz_analysis_get_function_at(core->analysis, 0x060)->name, "flirt.crc2_fn", "second CRC group matched");
+		mu_assert_streq(rz_analysis_get_function_at(core->analysis, 0x0c0)->name, "flirt.crc2_fn_1", "duplicate name suffixed");
+		mu_assert_streq(rz_analysis_get_function_at(core->analysis, 0x120)->name, "flirt.wild_fn", "wildcard first byte matched");
+		mu_assert_streq(rz_analysis_get_function_at(core->analysis, 0x160)->name, "flirt.multi_a", "multi-func primary matched");
+		mu_assert_streq(rz_analysis_get_function_at(core->analysis, 0x180)->name, "flirt.multi_b", "multi-func secondary matched");
+		mu_assert_streq(rz_analysis_get_function_at(core->analysis, 0x1c0)->name, "flirt.keep_me", "existing flirt function preserved");
+		mu_assert_streq(rz_analysis_get_function_at(core->analysis, 0x220)->name, "fcn.00000220", "non-target function unchanged");
+
+		rz_core_free(core);
+	}
+
+	rz_sign_flirt_node_free(node);
+	rz_buf_free(pat_buf);
+	mu_end;
+}
+
+bool test_flirt_sig_stream_apply_truncated(void) {
+	const char *pat =
+		"554889E5909090909090909090909090909090909090909090909090909090C3 04 1111 0040 :0000 mod_a ^0010 ref_a AABBCCDD\n"
+		"554889E5909090909090909090909090909090909090909090909090909090C3 04 1111 0040 :0000 mod_b ^0010 ref_b 11223344\n"
+		"DEADBEEF909090909090909090909090909090909090909090909090909090C3 04 2222 0040 :0000 mod_skip\n"
+		"---\n";
+	RzBuffer *pat_buf = rz_buf_new_with_string(pat);
+	mu_assert_notnull(pat_buf, "pat_buf");
+	RzFlirtNode *node = rz_sign_flirt_parse_string_pattern_from_buffer(pat_buf, RZ_FLIRT_NODE_OPTIMIZE_NORMAL, NULL);
+	mu_assert_notnull(node, "parse pat");
+
+	RzBuffer *sig_buf = rz_buf_new_with_bytes(NULL, 0);
+	mu_assert_notnull(sig_buf, "sig_buf");
+	RzFlirtCompressedOptions opts = {
+		.version = 10,
+		.arch = RZ_FLIRT_SIG_ARCH_386,
+		.file = RZ_FLIRT_SIG_FILE_ALL,
+		.os = RZ_FLIRT_SIG_OS_ALL,
+		.app = RZ_FLIRT_SIG_APP_ALL,
+		.deflate = false,
+		.libname = "stream_trunc",
+	};
+	mu_assert_true(rz_sign_flirt_write_compressed_pattern_to_buffer(node, sig_buf, &opts), "write sig");
+	ut64 full_len = rz_buf_size(sig_buf);
+	ut8 *sig_bytes = malloc(full_len);
+	mu_assert_notnull(sig_bytes, "sig_bytes");
+	mu_assert_eq(rz_buf_read_at(sig_buf, 0, sig_bytes, full_len), (st64)full_len, "read sig");
+	rz_buf_free(sig_buf);
+
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "rz_core_new");
+	RzCoreFile *cf = rz_core_file_open(core, "malloc://64", RZ_PERM_RWX, 0);
+	mu_assert_notnull(cf, "open malloc://64");
+	rz_core_bin_load(core, "malloc://64", 0);
+	ut8 code[64];
+	memset(code, 0x90, sizeof(code));
+	code[0] = 0x55;
+	code[1] = 0x48;
+	code[2] = 0x89;
+	code[3] = 0xe5;
+	code[31] = 0xc3;
+	mu_assert_true(rz_io_write_at(core->io, 0, code, sizeof(code)), "write code");
+	RzAnalysisFunction *f = rz_analysis_create_function(core->analysis, "fcn.00000000", 0, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb = rz_analysis_create_block(core->analysis, 0, sizeof(code));
+	mu_assert_notnull(f, "create fcn");
+	mu_assert_notnull(bb, "create bb");
+	rz_analysis_function_add_block(f, bb);
+	rz_analysis_block_unref(bb);
+
+	char *tmp = rz_file_temp("rz_test_flirt_stream_trunc");
+	mu_assert_notnull(tmp, "rz_file_temp");
+	char *sig_path = rz_str_newf("%s.sig", tmp);
+	free(tmp);
+	mu_assert_notnull(sig_path, "sig_path");
+
+	for (ut64 trunc_len = 0; trunc_len < full_len; trunc_len++) {
+		mu_assert_true(rz_file_dump(sig_path, sig_bytes, (int)trunc_len, false), "dump trunc sig");
+		mu_assert_false(rz_sign_flirt_apply(core->analysis, sig_path, RZ_FLIRT_SIG_ARCH_386),
+			"truncated .sig must fail cleanly in streaming apply");
+	}
+	rz_file_rm(sig_path);
+	free(sig_path);
+	free(sig_bytes);
+	rz_core_free(core);
+	rz_sign_flirt_node_free(node);
+	rz_buf_free(pat_buf);
+	mu_end;
+}
+
 int all_tests() {
 	test_flirt_pat_run(parse_signature);
 	test_flirt_pat_run(parse_comment);
@@ -637,6 +849,8 @@ int all_tests() {
 	mu_run_test(test_flirt_sigdb_entry_matches);
 	mu_run_test(test_flirt_sigdb_filter_config);
 	mu_run_test(test_flirt_skip_tagged_lib_function);
+	mu_run_test(test_flirt_sig_stream_apply_parity);
+	mu_run_test(test_flirt_sig_stream_apply_truncated);
 	return tests_passed != tests_run;
 }
 
