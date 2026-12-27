@@ -269,6 +269,23 @@ bool test_remove_rz_prefixes(void) {
 	mu_assert_null(s, "prefixes longer than 3 should not be ignored");
 	free(s);
 
+	s = rz_analysis_function_name_guess(typedb, "flirt.ExitProcess");
+	mu_assert_notnull(s, "flirt. prefix should be ignored");
+	mu_assert_streq(s, "ExitProcess", "flirt.ExitProcess should resolve to ExitProcess");
+	free(s);
+
+	s = rz_analysis_function_name_guess(typedb, "flirt._strchr");
+	mu_assert_notnull(s, "flirt._ prefix should be ignored");
+	mu_assert_streq(s, "strchr", "flirt._strchr should resolve to strchr");
+	free(s);
+
+	s = rz_analysis_function_name_guess(typedb, "flirt.");
+	mu_assert_null(s, "bare flirt. prefix should not match");
+	free(s);
+
+	mu_assert_true(rz_analysis_function_is_autonamed("flirt.ExitProcess"), "flirt.* is autonamed");
+	mu_assert_false(rz_analysis_function_is_autonamed("ExitProcess"), "plain symbol is not autonamed");
+
 	rz_type_db_free(typedb);
 	mu_end;
 }

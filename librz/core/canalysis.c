@@ -5094,6 +5094,41 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 		}
 	}
 
+	if (!go_recovered && rz_config_get_b(core->config, "analysis.apply.signature")) {
+		int n_applied = 0;
+		rz_core_notify_begin(core, "Applying signatures from sigdb");
+		// Quiet: a binary they cannot apply to is no error of the analysis.
+		sigdb_apply(core, &n_applied, NULL, RZ_LOGLVL_INFO);
+		rz_core_notify_done(core, "Applied %d FLIRT signatures via sigdb", n_applied);
+		rz_core_task_yield(&core->tasks);
+		if (rz_interrupt_is_breaked(core->intr)) {
+			return false;
+		}
+	}
+
+	notify = "Propagate noreturn information";
+	rz_core_notify_begin(core, "%s", notify);
+	rz_core_analysis_propagate_noreturn(core, UT64_MAX);
+	rz_core_notify_done(core, "%s", notify);
+	rz_core_task_yield(&core->tasks);
+	if (rz_interrupt_is_breaked(core->intr)) {
+		return false;
+	}
+
+	if (didAap) {
+		// functions which ran past noreturn calls before covered these
+		notify = "Find function preludes after noreturn calls";
+		rz_core_notify_begin(core, "%s", notify);
+		char *old_search_in = code_ranges_begin(core, "search.in", "io.maps");
+		(void)rz_core_search_preludes(core, false); // "aap"
+		code_ranges_end(core, "search.in", old_search_in);
+		rz_core_notify_done(core, "%s", notify);
+		rz_core_task_yield(&core->tasks);
+		if (rz_interrupt_is_breaked(core->intr)) {
+			return false;
+		}
+	}
+
 	if (rz_config_get_i(core->config, "analysis.autoname")) {
 		notify = "Speculatively constructing a function name "
 			 "for fcn.* and sym.func.* functions (aan)";
@@ -5117,35 +5152,6 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 		notify = "Type matching analysis for all functions";
 		rz_core_notify_begin(core, "%s", notify);
 		rz_core_analysis_types_propagation(core);
-		rz_core_notify_done(core, "%s", notify);
-		rz_core_task_yield(&core->tasks);
-		RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
-	}
-
-	if (!go_recovered && rz_config_get_b(core->config, "analysis.apply.signature")) {
-		int n_applied = 0;
-		rz_core_notify_begin(core, "Applying signatures from sigdb");
-		// Quiet: a binary they cannot apply to is no error of the analysis.
-		sigdb_apply(core, &n_applied, NULL, RZ_LOGLVL_INFO);
-		rz_core_notify_done(core, "Applied %d FLIRT signatures via sigdb", n_applied);
-		rz_core_task_yield(&core->tasks);
-		RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
-	}
-
-	notify = "Propagate noreturn information";
-	rz_core_notify_begin(core, "%s", notify);
-	rz_core_analysis_propagate_noreturn(core, UT64_MAX);
-	rz_core_notify_done(core, "%s", notify);
-	rz_core_task_yield(&core->tasks);
-	RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
-
-	if (didAap) {
-		// functions which ran past noreturn calls before covered these
-		notify = "Find function preludes after noreturn calls";
-		rz_core_notify_begin(core, "%s", notify);
-		char *old_search_in = code_ranges_begin(core, "search.in", "io.maps");
-		(void)rz_core_search_preludes(core, false); // "aap"
-		code_ranges_end(core, "search.in", old_search_in);
 		rz_core_notify_done(core, "%s", notify);
 		rz_core_task_yield(&core->tasks);
 		RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
@@ -5318,6 +5324,78 @@ RZ_API void rz_core_analysis_sigdb_print(RZ_NONNULL RzCore *core, RZ_NONNULL RzT
 	rz_list_free(sigdb);
 }
 
+static int sigdb_apply_score_cmp(const void *a, const void *b, void *user) {
+	const RzSigDBEntry *sa = a;
+	const RzSigDBEntry *sb = b;
+	const RzSigDBTarget *target = user;
+	const int score_a = rz_sign_sigdb_entry_score(sa, target);
+	const int score_b = rz_sign_sigdb_entry_score(sb, target);
+	if (score_a != score_b) {
+		return score_a > score_b ? -1 : 1;
+	}
+	return strcmp(sa->short_path, sb->short_path);
+}
+
+// The caller sets the level of why nothing is applied: aaa only applies the
+// signatures where it can, while asking for them makes it an error.
+static bool sigdb_apply(RzCore *core, int *n_applied, const char *filter, RzLogLevel level) {
+	const char *bin = NULL;
+	const char *arch = NULL;
+	ut64 bits = 32;
+	RzSigDBEntry *sig = NULL;
+	RzList *sigdb = NULL;
+	RzListIter *iter = NULL;
+	RzBinObject *obj = NULL;
+
+	int n_flags_new, n_flags_old;
+	ut8 arch_id = RZ_FLIRT_SIG_ARCH_ANY;
+	bool failed = false;
+	bool found = false;
+
+	if (n_applied) {
+		*n_applied = 0;
+	}
+	if (RZ_STR_ISEMPTY(filter)) {
+		obj = core->bin ? rz_bin_cur_object(core->bin) : NULL;
+		if ((!obj || !obj->plugin)) {
+			RZ_LOG(level, NULL, "core: Cannot apply signatures due to unknown bin type\n");
+			return false;
+		} else if (!strcmp(obj->plugin->name, "elf64")) {
+			bin = "elf";
+		} else if (!strcmp(obj->plugin->name, "pe64")) {
+			bin = "pe";
+		} else if (!strcmp(obj->plugin->name, "coff")) {
+			// coff files are used also for PE, we can use the same signatures.
+			bin = "pe";
+		} else {
+			bin = obj->plugin->name;
+		}
+	}
+
+	arch = rz_config_get(core->config, "asm.arch");
+	bits = rz_config_get_i(core->config, "asm.bits");
+	if (RZ_STR_ISEMPTY(filter) && RZ_STR_EQ(arch, "arm") && bits == 16) {
+		// ARM Thumb binaries use 32-bit addresses and match arm/32 sigdb packs.
+		bits = 32;
+	}
+	arch_id = rz_core_flirt_arch_from_name(arch);
+	if (RZ_STR_ISEMPTY(filter) && arch_id >= RZ_FLIRT_SIG_ARCH_ANY) {
+		RZ_LOG(level, NULL, "core: Cannot apply signatures due to unknown FLIRT arch (%s)\n", arch);
+		return false;
+	}
+
+	// Checked once here, rather than by each signature file.
+	if (rz_analysis_function_list_size(core->analysis) < 1) {
+		RZ_LOG(level, NULL, "FLIRT: There are no analyzed functions. Have you run 'aa'?\n");
+		return false;
+	}
+
+	sigdb = rz_core_analysis_sigdb_list(core, false);
+	if (!sigdb) {
+		return false;
+	}
+
+	n_flags_old = rz_flag_count(core->flags, "flirt");
 	const bool use_filter = rz_config_get_b(core->config, "flirt.sigdb.filter");
 	RzSigDBTarget target = { 0 };
 	if (RZ_STR_ISEMPTY(filter) && use_filter) {
@@ -5639,6 +5717,10 @@ RZ_API bool rz_analysis_add_device_peripheral_map(RzBinObject *o, RzAnalysis *an
 	return true;
 }
 
+static bool fcn_is_flirt_library(RZ_NONNULL const RzAnalysisFunction *fcn) {
+	return fcn->name && rz_str_startswith(fcn->name, "flirt.");
+}
+
 RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
 	RzReg *rreg = rz_analysis_get_reg(core->analysis);
 	RzAnalysisEsil *esil = rz_analysis_get_esil(core->analysis);
@@ -5671,9 +5753,14 @@ RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {
 	HtUU *loop_table = ht_uu_new();
 	RzSetS *unknown_funcs = rz_set_s_new(HT_STR_DUP);
 
+	const bool skip_flirt = rz_config_get_b(core->config, "analysis.flirt.skip");
+
 	// Iterating Reverse so that we get function in top-bottom call order
 	rz_list_foreach_prev(fcns, it, fcn) {
 		if (!fcn->bbs || rz_pvector_empty(fcn->bbs)) {
+			continue;
+		}
+		if (skip_flirt && fcn_is_flirt_library(fcn)) {
 			continue;
 		}
 		int ret = rz_core_seek(core, fcn->addr, true);

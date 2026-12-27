@@ -83,7 +83,7 @@ if get_option('enable_tests')
     'event': [],
     'file': [],
     'flags': [rz_flag_dep],
-    'flirt': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_io_dep, rz_sign_dep],
+    'flirt': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_flag_dep, rz_io_dep, rz_sign_dep],
     'float': [],
     'glob': [],
     'graph': [],

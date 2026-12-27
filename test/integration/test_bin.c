@@ -2425,6 +2425,128 @@ bool test_bin_java_fixture_sdb_cleanup(void) {
 	mu_end;
 }
 
+static RzBinFile *open_pe_slurp(RzBin *bin, const char *path) {
+	RzBuffer *buf = rz_buf_new_slurp(path);
+	if (!buf) {
+		return NULL;
+	}
+	RzBinOptions opt;
+	rz_bin_options_init(&opt, -1, 0, 0, false);
+	opt.filename = path;
+	RzBinFile *bf = rz_bin_open_buf(bin, buf, &opt);
+	rz_buf_free(buf);
+	return bf;
+}
+
+bool test_rz_bin_pe_toolchain_info(void) {
+	RzBin *bin = rz_bin_new();
+	mu_assert_notnull(bin, "rz_bin_new");
+
+	// MSVC 14.29 (VS2019) with Rich header
+	RzBinFile *bf = open_pe_slurp(bin, "bins/pe/hello_world_arm/hello_world_arm.exe");
+	mu_assert_notnull(bf, "open hello_world_arm.exe");
+	const RzBinInfo *info = rz_bin_object_get_info(bf->o);
+	mu_assert_notnull(info, "hello_world_arm info");
+	mu_assert_streq(info->toolchain, "msvc", "VS2019 toolchain");
+	mu_assert_true(info->linker_version.has_major && info->linker_version.has_minor, "VS2019 exact linker");
+	mu_assert_eq(info->linker_version.major, 14, "VS2019 major");
+	mu_assert_eq(info->linker_version.minor, 29, "VS2019 minor");
+	rz_bin_file_delete(bin, bf);
+
+	// Genuine VS2015 Linker 14.00 with Rich header -> exact 14.00 + msvc
+	bf = open_pe_slurp(bin, "bins/pe/badlogger.exe");
+	mu_assert_notnull(bf, "open badlogger.exe");
+	info = rz_bin_object_get_info(bf->o);
+	mu_assert_notnull(info, "badlogger info");
+	mu_assert_streq(info->toolchain, "msvc", "VS2015 with Rich header is msvc");
+	mu_assert_true(info->linker_version.has_major && info->linker_version.has_minor, "VS2015 exact minor");
+	mu_assert_eq(info->linker_version.major, 14, "VS2015 major");
+	mu_assert_eq(info->linker_version.minor, 0, "VS2015 minor");
+	rz_bin_file_delete(bin, bf);
+
+	// Same Linker 14.00 without Rich header (lld-link style) -> major-only 14.* and open toolchain
+	size_t bad_sz = 0;
+	ut8 *bad_data = (ut8 *)rz_file_slurp("bins/pe/badlogger.exe", &bad_sz);
+	mu_assert_notnull(bad_data, "slurp badlogger.exe");
+	const ut32 zero_rich = 0;
+	bf = open_patched_pe(bin, bad_data, bad_sz, 232, &zero_rich, 1);
+	free(bad_data);
+	mu_assert_notnull(bf, "open badlogger without Rich");
+	info = rz_bin_object_get_info(bf->o);
+	mu_assert_notnull(info, "lld-link info");
+	mu_assert_null(info->toolchain, "14.00 without Rich leaves toolchain open");
+	mu_assert_true(info->linker_version.has_major, "14.00 without Rich keeps major");
+	mu_assert_false(info->linker_version.has_minor, "14.00 without Rich leaves minor wildcard");
+	mu_assert_eq(info->linker_version.major, 14, "14.00 without Rich major=14");
+	rz_bin_file_delete(bin, bf);
+
+	// GNU ld 02.21 without Rich header
+	bf = open_pe_slurp(bin, "bins/pe/base.exe");
+	mu_assert_notnull(bf, "open base.exe");
+	info = rz_bin_object_get_info(bf->o);
+	mu_assert_notnull(info, "base info");
+	mu_assert_streq(info->toolchain, "gnu", "GNU ld toolchain");
+	mu_assert_true(info->linker_version.has_major && info->linker_version.has_minor, "GNU ld exact linker");
+	mu_assert_eq(info->linker_version.major, 2, "GNU ld major");
+	mu_assert_eq(info->linker_version.minor, 21, "GNU ld minor");
+	rz_bin_file_delete(bin, bf);
+
+	// PE with 0.0 linker version and no Rich header -> unknown
+	bf = open_pe_slurp(bin, "bins/pe/normal.exe");
+	mu_assert_notnull(bf, "open normal.exe");
+	info = rz_bin_object_get_info(bf->o);
+	mu_assert_notnull(info, "normal info");
+	mu_assert_null(info->toolchain, "0.0 linker toolchain is NULL");
+	mu_assert_false(info->linker_version.has_major, "0.0 linker has_major=false");
+	rz_bin_file_delete(bin, bf);
+
+	// Legacy Android ELF without .note.android.ident detected via /system/bin/linker PT_INTERP
+	bf = open_pe_slurp(bin, "bins/abi_bins/elf/platforms/arm-linux-androideabi-echo");
+	mu_assert_notnull(bf, "open arm-linux-androideabi-echo");
+	info = rz_bin_object_get_info(bf->o);
+	mu_assert_notnull(info, "android elf info");
+	mu_assert_streq(info->os, "android", "Android ELF detected via PT_INTERP");
+	rz_bin_file_delete(bin, bf);
+
+	// Standard Linux ARM ELF stays linux
+	bf = open_pe_slurp(bin, "bins/abi_bins/elf/platforms/arm-linux-gnueabi-echo");
+	mu_assert_notnull(bf, "open arm-linux-gnueabi-echo");
+	info = rz_bin_object_get_info(bf->o);
+	mu_assert_notnull(info, "linux arm elf info");
+	mu_assert_streq(info->os, "linux", "Linux ARM ELF stays linux");
+	rz_bin_file_delete(bin, bf);
+
+	rz_bin_free(bin);
+	mu_end;
+}
+
+bool all_tests() {
+	mu_run_test(test_rz_bin);
+	mu_run_test(test_rz_bin_reloc_storage);
+	mu_run_test(test_rz_bin_file_delete);
+	mu_run_test(test_rz_bin_file_delete_all);
+	mu_run_test(test_rz_bin_wasm_custom_names);
+	mu_run_test(test_rz_bin_sections_mapping);
+	mu_run_test(test_rz_bin_p2v2p);
+	mu_run_test(test_rz_bin_plugin_destroy_and_sections);
+	mu_run_test(test_rz_bin_golang_buildinfo_chunk_offset);
+	mu_run_test(test_rz_bin_pe_obfuscated_go_pclntab);
+	mu_run_test(test_rz_bin_elf_arm_attributes_bounds);
+	mu_run_test(test_rz_bin_elf_zero_dynamic_entsize);
+	mu_run_test(test_rz_bin_elf_gnu_debugdata_no_recursion);
+	mu_run_test(test_rz_bin_golang_buildinfo_truncated);
+	mu_run_test(test_rz_bin_pe_security_guards);
+	mu_run_test(test_rz_bin_pe_malformed_exports_relocs);
+	mu_run_test(test_bin_pe64_function_ranges);
+	mu_run_test(test_rz_bin_pyc_cache_and_destroy);
+	mu_run_test(test_rz_bin_file_set_obj_event);
+	mu_run_test(test_rz_bin_elf_eh_frame_function_ranges);
+	mu_run_test(test_rz_bin_mdt_null_mbn_structure);
+	mu_run_test(test_rz_bin_pe_delphi_without_packageinfo);
+	mu_run_test(test_rz_bin_pe_load_config_tables);
+	mu_run_test(test_rz_bin_pe_delay_import_truncated);
+	mu_run_test(test_rz_bin_pe_base_reloc_patching);
+	mu_run_test(test_bin_java_fixture_sdb_cleanup);
 	mu_run_test(test_rz_bin_pe_toolchain_info);
 	return tests_passed != tests_run;
 }
