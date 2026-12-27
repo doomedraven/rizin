@@ -55,17 +55,12 @@ static bool buf_mmap_fini(RzBuffer *b) {
 
 static bool buf_mmap_resize(RzBuffer *b, ut64 newsize) {
 	struct buf_mmap_priv *priv = get_priv_mmap(b);
-	ut8 *t = rz_file_mmap_resize(priv->mmap, newsize);
-	if (!t && (newsize > 0 || priv->mmap->fd == -1)) {
-		priv->bytes_priv.buf = NULL;
-		priv->bytes_priv.length = 0;
-		b->fd = -1;
-		return false;
-	}
-	priv->bytes_priv.buf = t;
-	priv->bytes_priv.length = newsize;
+	bool res = rz_file_mmap_resize(priv->mmap, newsize);
+	// the mapping can change even when the resize fails, so always follow it.
+	priv->bytes_priv.buf = priv->mmap->buf;
+	priv->bytes_priv.length = priv->mmap->len;
 	b->fd = priv->mmap->fd;
-	return true;
+	return res;
 }
 
 static ut8 *buf_mmap_get_whole_buf(RzBuffer *b, ut64 *size) {

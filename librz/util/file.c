@@ -1016,7 +1016,6 @@ RZ_API bool rz_file_mmap_fini(RZ_BORROW RZ_NONNULL RzMmap *m) {
 	m->len = 0;
 	return res;
 }
-
 #if __WINDOWS__
 static RzMmap *file_mmap(RzMmap *m) {
 	bool is_write = (m->perm & O_WRONLY) || (m->perm & O_RDWR);
@@ -1134,31 +1133,49 @@ RZ_API void rz_file_mmap_free(RZ_NULLABLE RzMmap *m) {
 }
 
 /**
- * \brief Resize the backing file of \p m to \p newsize bytes and remap it.
+ * \brief Resizes the file mapped by \p m to \p newsize bytes and maps it again.
  *
- * Returns \c NULL both on error (in which case \p m is closed) and on a
- * successful resize to \p newsize == 0.
- *
- * \param m The mmap handle to resize.
- * \param newsize The new file size in bytes.
- * \return Pointer to the remapped buffer, or \c NULL on error or when \p newsize is 0.
+ * \param m The mapping to resize
+ * \param newsize The new size of the file in bytes
+ * \return True when the file was resized and mapped again (the mapped buffer is \p m->buf,
+ *         which is NULL when \p newsize is 0), false otherwise. When it fails, \p m is still
+ *         valid and can be freed with rz_file_mmap_free(). On Unix, if the file cannot
+ *         be truncated, the previous mapping is left untouched; if the file was truncated
+ *         but cannot be mapped again, \p m is left empty (no buffer and length 0).
  */
-RZ_API RZ_NULLABLE RZ_BORROW void *rz_file_mmap_resize(RZ_BORROW RZ_NONNULL RzMmap *m, ut64 newsize) {
-	rz_return_val_if_fail(m, NULL);
-	if (!rz_file_mmap_fini(m)) {
-		return NULL;
-	}
+RZ_API bool rz_file_mmap_resize(RZ_NONNULL RzMmap *m, ut64 newsize) {
+	rz_return_val_if_fail(m, false);
+#if __UNIX__
+	// The file is truncated before touching the mapping, so that a failure
+	// leaves the current mapping (and the buffers pointing to it) valid.
 	if (!rz_sys_truncate(m->filename, newsize)) {
-		return NULL;
+		return false;
 	}
+	rz_file_mmap_fini(m);
+#else
+	if (newsize > (ut64)INT64_MAX) {
+		// the size does not fit in a file offset, keep the current mapping.
+		return false;
+	}
+	// a mapped file cannot be resized, so the mapping is released first.
+	rz_file_mmap_fini(m);
+	if (!rz_sys_truncate(m->filename, newsize)) {
+		// map the file again with its old size, so the buffers stay valid.
+		m->fd = rz_sys_open(m->filename, m->perm, m->mode);
+		if (m->fd != -1) {
+			file_mmap(m);
+		}
+		return false;
+	}
+#endif
 	m->fd = rz_sys_open(m->filename, m->perm, m->mode);
 	if (m->fd == -1) {
-		return NULL;
+		return false;
 	}
 	if (!file_mmap(m)) {
-		return NULL;
+		return false;
 	}
-	return m->buf;
+	return true;
 }
 
 RZ_API char *rz_file_temp(const char *prefix) {

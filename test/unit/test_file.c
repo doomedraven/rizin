@@ -105,7 +105,7 @@ bool test_rz_file_mmap(void) {
 
 	m = rz_file_mmap(filename, O_RDWR, 0644, 0xdead0000);
 	mu_assert_notnull(m, "reopen after zero resize");
-	mu_assert_notnull(rz_file_mmap_resize(m, 0x10), "resize back from 0");
+	mu_assert_true(rz_file_mmap_resize(m, 0x10), "resize back from 0");
 	memcpy(m->buf, "1234567890ABCDEF", 0x10);
 	rz_file_mmap_free(m);
 
@@ -118,10 +118,10 @@ bool test_rz_file_mmap(void) {
 
 	m = rz_file_mmap(filename, O_RDWR, 0644, 0);
 	mu_assert_notnull(m, "reopen for grow/shrink resize");
-	mu_assert_notnull(rz_file_mmap_resize(m, 0x20), "resize grow");
+	mu_assert_true(rz_file_mmap_resize(m, 0x20), "resize grow");
 	mu_assert_eq(m->len, 0x20, "grown mmap len");
 	mu_assert_memeq(m->buf, (const ut8 *)"1234567890ABCDEF", 0x10, "grown preserves prefix");
-	mu_assert_notnull(rz_file_mmap_resize(m, 0x8), "resize shrink");
+	mu_assert_true(rz_file_mmap_resize(m, 0x8), "resize shrink");
 	mu_assert_eq(m->len, 0x8, "shrunk mmap len");
 	mu_assert_memeq(m->buf, (const ut8 *)"12345678", 0x8, "shrunk preserves prefix");
 	mu_assert_true(rz_file_mmap_fini(m), "rz_file_mmap_fini succeeds");
@@ -151,13 +151,13 @@ bool test_rz_file_mmap(void) {
 	m = rz_file_mmap(filename, O_RDWR, 0644, 0xdead0000);
 	mu_assert_notnull(m, "open for open-failure resize test");
 	m->perm = O_RDWR | O_CREAT | O_EXCL;
-	mu_assert_null(rz_file_mmap_resize(m, 0x10), "resize fails cleanly when reopen fails");
+	mu_assert_false(rz_file_mmap_resize(m, 0x10), "resize fails cleanly when reopen fails");
 	rz_file_mmap_free(m);
 
 	m = rz_file_mmap(filename, O_RDWR, 0644, 0);
 	mu_assert_notnull(m, "open for mmap-failure resize test");
 	m->perm = O_WRONLY;
-	mu_assert_null(rz_file_mmap_resize(m, 0x10), "resize fails cleanly when remap fails");
+	mu_assert_false(rz_file_mmap_resize(m, 0x10), "resize fails cleanly when remap fails");
 	mu_assert_eq(m->fd, -1, "fd closed after remap failure");
 	mu_assert_null(m->buf, "buf cleared after remap failure");
 	mu_assert_eq(m->len, 0, "len cleared after remap failure");
