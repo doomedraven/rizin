@@ -742,9 +742,11 @@ static inline bool does_arch_destroys_dst(const char *arch) {
 
 /**
  * \brief Gives the offset of the frame pointer set by an operation from the stack pointer
- * \param analysis The analysis, for the names of the registers and the bits
+ * \param analysis The analysis, for the bits
  * \param op The operation
  * \param sp The stack pointer before \p op, relative to the one at the entry of the function, or RZ_STACK_ADDR_INVALID
+ * \param bp_reg Name of the base pointer register, or NULL
+ * \param sp_reg Name of the stack pointer register, or NULL
  * \param arch_destroys_dst true when the architecture sets the frame pointer with three operands
  *        instructions, i.e. `add fp, sp, #imm` (see does_arch_destroys_dst())
  * \param is_m68k true for m68k, whose `link` pushes the old frame pointer before setting it
@@ -752,10 +754,8 @@ static inline bool does_arch_destroys_dst(const char *arch) {
  * \return true when \p op sets the frame pointer to the stack pointer plus a constant and \p sp is known,
  *         otherwise \p bp_off is unchanged
  */
-static bool op_get_bp_off(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisOp *op, RzStackAddr sp, bool arch_destroys_dst, bool is_m68k, RZ_NONNULL RZ_OUT st64 *bp_off) {
+static bool op_get_bp_off(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisOp *op, RzStackAddr sp, RZ_NULLABLE const char *bp_reg, RZ_NULLABLE const char *sp_reg, bool arch_destroys_dst, bool is_m68k, RZ_NONNULL RZ_OUT st64 *bp_off) {
 	rz_return_val_if_fail(analysis && op && bp_off, false);
-	const char *bp_reg = rz_reg_get_name(analysis->reg, RZ_REG_NAME_BP);
-	const char *sp_reg = rz_reg_get_name(analysis->reg, RZ_REG_NAME_SP);
 	if (sp == RZ_STACK_ADDR_INVALID || sp == ST64_MIN || !op_is_set_bp(op, bp_reg, sp_reg)) {
 		return false;
 	}
@@ -849,6 +849,11 @@ static void block_update_bp_off(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAn
 	if (sp_entry == RZ_STACK_ADDR_INVALID || !block->size || !block->ninstr) {
 		return;
 	}
+	const char *bp_reg = rz_reg_get_name(analysis->reg, RZ_REG_NAME_BP);
+	const char *sp_reg = rz_reg_get_name(analysis->reg, RZ_REG_NAME_SP);
+	if (!bp_reg || !sp_reg) {
+		return;
+	}
 	// zeroed: the read does not fill the unmapped bytes
 	ut8 *buf = RZ_NEWS0(ut8, block->size);
 	if (!buf) {
@@ -874,7 +879,7 @@ static void block_update_bp_off(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAn
 		RzAnalysisOp op = { 0 };
 		rz_analysis_op_init(&op);
 		if (rz_analysis_op(analysis, &op, addr, buf + idx, block->size - idx, RZ_ANALYSIS_OP_MASK_VAL) > 0) {
-			op_get_bp_off(analysis, &op, sp, arch_destroys_dst, is_m68k, &fcn->bp_off);
+			op_get_bp_off(analysis, &op, sp, bp_reg, sp_reg, arch_destroys_dst, is_m68k, &fcn->bp_off);
 		}
 		rz_analysis_op_fini(&op);
 	}
@@ -1947,6 +1952,10 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 		}
 	}
 
+	const char *bp_reg = rz_reg_get_name(analysis->reg, RZ_REG_NAME_BP);
+	const char *sp_reg = rz_reg_get_name(analysis->reg, RZ_REG_NAME_SP);
+	const bool has_stack_regs = bp_reg && sp_reg;
+
 	while (true) {
 		ut32 at_delta;
 		ut64 at;
@@ -1987,10 +1996,6 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 			// RET_END causes infinite loops somehow
 			gotoBeach(RZ_ANALYSIS_RET_END);
 		}
-
-		const char *bp_reg = rz_reg_get_name(analysis->reg, RZ_REG_NAME_BP);
-		const char *sp_reg = rz_reg_get_name(analysis->reg, RZ_REG_NAME_SP);
-		bool has_stack_regs = bp_reg && sp_reg;
 
 		if (analysis->opt.nopskip && fcn->addr == at) {
 			RzFlagItem *fi = analysis->flb.get_at(analysis->flb.f, addr, false);
@@ -2149,7 +2154,7 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 			}
 			rz_analysis_extract_vars(analysis, fcn, &op, sp);
 		}
-		op_get_bp_off(analysis, &op, sp, arch_destroys_dst, is_m68k, &fcn->bp_off);
+		op_get_bp_off(analysis, &op, sp, bp_reg, sp_reg, arch_destroys_dst, is_m68k, &fcn->bp_off);
 		if (is_x86 && analysis->bits != 16 && op.type == RZ_ANALYSIS_OP_TYPE_CALL &&
 			op.size == 5 && op.jump == op.addr + op.size) {
 			// A call to the next instruction saves the PC without a return.
