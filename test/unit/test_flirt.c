@@ -774,6 +774,126 @@ bool test_flirt_sigdb_filter_config(void) {
 	mu_end;
 }
 
+bool test_flirt_skip_bulk_analysis(void) {
+	// Three x86-64 functions:
+	// - 0x00: fcn.00000000 (user): reads rsi (reg var), sets edi=1, calls 0x40 (flirt.callee)
+	// - 0x20: flirt.lib_helper (FLIRT): reads rsi (reg var), sets edi=2, calls 0x40 (flirt.callee)
+	// - 0x40: flirt.callee (FLIRT, typed in typedb as `int callee(int x)`): mov eax, edi; ret
+	// Both callers keep register variable recovery (`vars`), and user callers receive typedb
+	// propagation from `flirt.callee`; only ESIL type propagation (`aaft`) inside `flirt.*`
+	// bodies is skipped when `analysis.flirt.skip=true`.
+	static const ut8 user_body[] = {
+		0x48,
+		0x89,
+		0xf0, // 0x00: mov rax, rsi
+		0xbf,
+		0x01,
+		0x00,
+		0x00,
+		0x00, // 0x03: mov edi, 1
+		0xe8,
+		0x33,
+		0x00,
+		0x00,
+		0x00, // 0x08: call 0x40
+		0xc3, // 0x0d: ret
+	};
+	static const ut8 lib_body[] = {
+		0x48,
+		0x89,
+		0xf0, // 0x20: mov rax, rsi
+		0xbf,
+		0x02,
+		0x00,
+		0x00,
+		0x00, // 0x23: mov edi, 2
+		0xe8,
+		0x13,
+		0x00,
+		0x00,
+		0x00, // 0x28: call 0x40
+		0xc3, // 0x2d: ret
+	};
+	static const ut8 callee_body[] = {
+		0x89,
+		0xf8, // 0x40: mov eax, edi
+		0xc3, // 0x42: ret
+	};
+	ut8 code[0x60];
+	memset(code, 0x90, sizeof(code));
+	memcpy(code + 0x00, user_body, sizeof(user_body));
+	memcpy(code + 0x20, lib_body, sizeof(lib_body));
+	memcpy(code + 0x40, callee_body, sizeof(callee_body));
+
+	for (int skip = 1; skip >= 0; skip--) {
+		RzCore *core = rz_core_new();
+		mu_assert_notnull(core, "rz_core_new");
+		RzCoreFile *cf = rz_core_file_open(core, "malloc://96", RZ_PERM_RWX, 0);
+		mu_assert_notnull(cf, "open malloc://96");
+		rz_core_bin_load(core, "malloc://96", 0);
+		rz_config_set(core->config, "asm.arch", "x86");
+		rz_config_set_i(core->config, "asm.bits", 64);
+		rz_config_set_b(core->config, "analysis.apply.signature", false);
+		if (skip) {
+			mu_assert_true(rz_config_get_b(core->config, "analysis.flirt.skip"), "analysis.flirt.skip defaults true");
+		}
+		rz_config_set_b(core->config, "analysis.flirt.skip", skip != 0);
+		mu_assert_true(rz_analysis_cc_set(core->analysis, "rax amd64(rdi, rsi)"), "set amd64 cc");
+		rz_config_set(core->config, "analysis.cc", "amd64");
+		mu_assert_eq(rz_core_cmd0_rzshell(core, "td \"int callee(int x);\""), RZ_CMD_STATUS_OK, "define callee prototype");
+		mu_assert_true(rz_io_write_at(core->io, 0, code, sizeof(code)), "write code");
+
+		RzAnalysisFunction *f_user = rz_analysis_create_function(core->analysis, "fcn.00000000", 0x00, RZ_ANALYSIS_FCN_TYPE_FCN);
+		RzAnalysisBlock *bb_user = rz_analysis_create_block(core->analysis, 0x00, sizeof(user_body));
+		mu_assert_notnull(f_user, "create user fcn");
+		mu_assert_notnull(bb_user, "create user bb");
+		rz_analysis_function_add_block(f_user, bb_user);
+		rz_analysis_block_unref(bb_user);
+
+		RzAnalysisFunction *f_lib = rz_analysis_create_function(core->analysis, "flirt.lib_helper", 0x20, RZ_ANALYSIS_FCN_TYPE_FCN);
+		RzAnalysisBlock *bb_lib = rz_analysis_create_block(core->analysis, 0x20, sizeof(lib_body));
+		mu_assert_notnull(f_lib, "create flirt fcn");
+		mu_assert_notnull(bb_lib, "create flirt bb");
+		rz_analysis_function_add_block(f_lib, bb_lib);
+		rz_analysis_block_unref(bb_lib);
+
+		RzAnalysisFunction *f_callee = rz_analysis_create_function(core->analysis, "flirt.callee", 0x40, RZ_ANALYSIS_FCN_TYPE_FCN);
+		RzAnalysisBlock *bb_callee = rz_analysis_create_block(core->analysis, 0x40, sizeof(callee_body));
+		mu_assert_notnull(f_callee, "create callee fcn");
+		mu_assert_notnull(bb_callee, "create callee bb");
+		rz_analysis_function_add_block(f_callee, bb_callee);
+		rz_analysis_block_unref(bb_callee);
+
+		mu_assert_true(rz_core_analysis_everything(core, false, NULL), "rz_core_analysis_everything");
+
+		f_user = rz_analysis_get_function_at(core->analysis, 0x00);
+		f_lib = rz_analysis_get_function_at(core->analysis, 0x20);
+		mu_assert_notnull(f_user, "user fcn exists");
+		mu_assert_notnull(f_lib, "flirt fcn exists");
+
+		// Register variable recovery still runs on both user and FLIRT functions
+		RzList *user_regs = rz_analysis_var_list(f_user, RZ_ANALYSIS_VAR_STORAGE_REG);
+		RzList *lib_regs = rz_analysis_var_list(f_lib, RZ_ANALYSIS_VAR_STORAGE_REG);
+		mu_assert_false(rz_list_empty(user_regs), "user function always gets reg vars");
+		mu_assert_false(rz_list_empty(lib_regs), "flirt.* function preserves reg vars for callers");
+		rz_list_free(user_regs);
+		rz_list_free(lib_regs);
+
+		// User caller always receives typedb callsite type propagation from flirt.callee;
+		// internal ESIL propagation inside flirt.lib_helper is gated by analysis.flirt.skip
+		RzAnalysisMetaItem *user_vt = rz_meta_get_at(core->analysis, 0x03, RZ_META_TYPE_VARTYPE, NULL);
+		RzAnalysisMetaItem *lib_vt = rz_meta_get_at(core->analysis, 0x23, RZ_META_TYPE_VARTYPE, NULL);
+		mu_assert_notnull(user_vt, "user caller always gets typedb arg propagation from flirt.callee");
+		if (skip) {
+			mu_assert_null(lib_vt, "flirt.* body skips ESIL type propagation when analysis.flirt.skip=true");
+		} else {
+			mu_assert_notnull(lib_vt, "flirt.* body runs ESIL type propagation when analysis.flirt.skip=false");
+		}
+		rz_core_free(core);
+	}
+	mu_end;
+}
+
 int all_tests() {
 	test_flirt_pat_run(parse_signature);
 	test_flirt_pat_run(parse_comment);
@@ -790,6 +910,7 @@ int all_tests() {
 	mu_run_test(test_flirt_sigdb_entry_matches);
 	mu_run_test(test_flirt_sigdb_meta_load);
 	mu_run_test(test_flirt_sigdb_filter_config);
+	mu_run_test(test_flirt_skip_bulk_analysis);
 	return tests_passed != tests_run;
 }
 
