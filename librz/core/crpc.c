@@ -227,7 +227,7 @@ static void rpc_write_cmdj_payload(RZ_NONNULL PJ *pj, RZ_NULLABLE char *out, siz
 		out[end] = '\0';
 		pj_kb(pj, "json_valid", true);
 		pj_k(pj, "data");
-		pj_raw(pj, out + start);
+		pj_j(pj, out + start);
 		return;
 	}
 
@@ -403,6 +403,32 @@ static RZ_OWN char *rpc_handle_io_read(RZ_NONNULL RzCore *core, RZ_NULLABLE cons
 	return pj_drain(pj);
 }
 
+static bool rpc_is_valid_base64(RZ_NONNULL const char *s, size_t len) {
+	if (len == 0 || (len % 4) != 0) {
+		return false;
+	}
+	size_t pad = 0;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (c == '=') {
+			pad++;
+			if (pad > 2 || i < len - 2) {
+				return false;
+			}
+			continue;
+		}
+		if (pad > 0) {
+			return false;
+		}
+		bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+			(c >= '0' && c <= '9') || c == '+' || c == '/';
+		if (!ok) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static RZ_OWN char *rpc_handle_io_write(RZ_NONNULL RzCore *core, RZ_NULLABLE const RzJson *id_node,
 	RZ_NULLABLE const RzJson *params, bool is_notification) {
 	if (!params || params->type != RZ_JSON_OBJECT) {
@@ -415,9 +441,12 @@ static RZ_OWN char *rpc_handle_io_write(RZ_NONNULL RzCore *core, RZ_NULLABLE con
 		return is_notification ? NULL : rpc_make_error(id_node, RPC_ERR_INVALID_PARAMS, "Invalid addr or data_b64");
 	}
 	size_t b64_len = strlen(b64_node->str_value);
-	// Reject oversized base64 inputs before allocation.
+	// Reject oversized or non-RFC-4648 base64 inputs before allocation.
 	if (b64_len > ((RPC_MAX_IO_BYTES / 3u) + 2u) * 4u) {
 		return is_notification ? NULL : rpc_make_error(id_node, RPC_ERR_INVALID_PARAMS, "data_b64 exceeds 1 MiB limit");
+	}
+	if (!rpc_is_valid_base64(b64_node->str_value, b64_len)) {
+		return is_notification ? NULL : rpc_make_error(id_node, RPC_ERR_INVALID_PARAMS, "Invalid base64 payload");
 	}
 	size_t max_decoded = 1 + (3 * (b64_len / 4)) + (3 * ((b64_len % 4) + 1)) / 4;
 	ut8 *buf = malloc(max_decoded);

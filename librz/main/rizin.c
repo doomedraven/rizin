@@ -586,6 +586,17 @@ RZ_API int rz_main_rizin(int argc, const char **argv) {
 	sigaddset(&sigBlockMask, SIGWINCH);
 	rz_signal_sigmask(SIG_BLOCK, &sigBlockMask, NULL);
 #endif
+#if __UNIX__
+	for (int i = 1; i < argc; i++) {
+		if (!strcmp(argv[i], "--")) {
+			break;
+		}
+		if (!strcmp(argv[i], "--rpc")) {
+			rz_sys_signal(SIGINT, SIG_IGN);
+			break;
+		}
+	}
+#endif
 
 	rz_sys_env_init();
 	// Create rz-run profile with startup environ

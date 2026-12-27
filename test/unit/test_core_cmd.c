@@ -2995,8 +2995,17 @@ bool test_core_rpc_dispatch_and_framing(void) {
 		"{\"jsonrpc\":\"2.0\",\"id\":71,\"method\":\"batch\",\"params\":[\"echo alpha\",\"echo beta\"]}",
 		&should_exit);
 	mu_assert_notnull(resp, "batch array shorthand resp");
+	mu_assert_true(rz_json_validate(resp), "batch array shorthand valid json");
 	mu_assert_notnull(strstr(resp, "\"executed\":2"), "batch shorthand executed 2");
 	mu_assert_notnull(strstr(resp, "\"stopped_on_error\":false"), "batch shorthand no error");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":73,\"method\":\"batch\",\"params\":{\"cmds\":[\"omlj\",\"omlj\"],\"json\":true}}",
+		&should_exit);
+	mu_assert_notnull(resp, "batch json:true resp");
+	mu_assert_true(rz_json_validate(resp), "batch json:true produces strictly valid RFC 8259 JSON");
+	mu_assert_notnull(strstr(resp, "\"executed\":2"), "batch json:true executed 2");
 	free(resp);
 
 	resp = rz_core_rpc_dispatch(core,
@@ -3035,10 +3044,17 @@ bool test_core_rpc_dispatch_and_framing(void) {
 	free(resp);
 
 	resp = rz_core_rpc_dispatch(core,
-		"{\"jsonrpc\":\"2.0\",\"id\":83,\"method\":\"io.write\",\"params\":{\"addr\":0,\"data_b64\":\"!!!invalid!!!\"}}",
+		"{\"jsonrpc\":\"2.0\",\"id\":83,\"method\":\"io.write\",\"params\":{\"addr\":0,\"data_b64\":\"@@@invalid@@@\"}}",
 		&should_exit);
 	mu_assert_notnull(resp, "io.write bad base64 rejected");
 	mu_assert_notnull(strstr(resp, "-32602"), "io.write bad base64 invalid params");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":84,\"method\":\"io.write\",\"params\":{\"addr\":0,\"data_b64\":\"AA=A\"}}",
+		&should_exit);
+	mu_assert_notnull(resp, "io.write mid-padding base64 rejected");
+	mu_assert_notnull(strstr(resp, "-32602"), "io.write mid-padding base64 invalid params");
 	free(resp);
 
 	// 9. Gap 2: timed_out field and structured command suggestion (both with and without diagnostics:true)
