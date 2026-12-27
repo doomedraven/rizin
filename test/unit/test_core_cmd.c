@@ -3253,6 +3253,83 @@ static bool test_core_rpc_pagination_and_streaming(void) {
 	mu_assert_true(txt_chunks >= 2, "cmd f streamed into >= 2 chunks at 1024 bytes");
 	mu_assert_true(saw_301, "saw final response for 301");
 	mu_assert_true(saw_302, "saw final response for 302");
+	free(buf);
+
+	// 6. Edge cases: offset >= total, max_bytes < 1 element, duplicate fields dedup, invalid params (-32602)
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":204,\"method\":\"cmdj\",\"params\":{\"cmd\":\"flj\",\"offset\":9999,\"limit\":5}}",
+		&should_exit);
+	mu_assert_notnull(resp, "offset>=total resp");
+	mu_assert_true(rz_json_validate(resp), "offset>=total valid json");
+	mu_assert_notnull(strstr(resp, "\"returned\":0"), "offset>=total returned 0");
+	mu_assert_notnull(strstr(resp, "\"has_more\":false"), "offset>=total has_more false");
+	mu_assert_notnull(strstr(resp, "\"data\":[]"), "offset>=total empty array");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":205,\"method\":\"cmdj\",\"params\":{\"cmd\":\"flj\",\"max_bytes\":8}}",
+		&should_exit);
+	mu_assert_notnull(resp, "tiny max_bytes resp");
+	mu_assert_true(rz_json_validate(resp), "tiny max_bytes valid json");
+	mu_assert_notnull(strstr(resp, "\"json_valid\":true"), "tiny max_bytes keeps json_valid true");
+	mu_assert_notnull(strstr(resp, "\"returned\":0"), "tiny max_bytes returned 0");
+	mu_assert_notnull(strstr(resp, "\"has_more\":true"), "tiny max_bytes has_more true");
+	mu_assert_notnull(strstr(resp, "\"data\":[]"), "tiny max_bytes empty array");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":206,\"method\":\"cmdj\",\"params\":{\"cmd\":\"flj\",\"limit\":1,\"fields\":[\"name\",\"name\"]}}",
+		&should_exit);
+	mu_assert_notnull(resp, "dup fields resp");
+	mu_assert_true(rz_json_validate(resp), "dup fields valid json");
+	const char *first_name = strstr(resp, "\"name\":");
+	mu_assert_notnull(first_name, "dup fields has name key");
+	mu_assert_null(strstr(first_name + 7, "\"name\":"), "dup fields deduplicated");
+	free(resp);
+
+	const char *bad_param_reqs[] = {
+		"{\"jsonrpc\":\"2.0\",\"id\":210,\"method\":\"cmdj\",\"params\":{\"cmd\":\"flj\",\"offset\":-1}}",
+		"{\"jsonrpc\":\"2.0\",\"id\":211,\"method\":\"cmdj\",\"params\":{\"cmd\":\"flj\",\"limit\":-5}}",
+		"{\"jsonrpc\":\"2.0\",\"id\":212,\"method\":\"cmdj\",\"params\":{\"cmd\":\"flj\",\"fields\":\"name\"}}",
+		"{\"jsonrpc\":\"2.0\",\"id\":213,\"method\":\"cmdj\",\"params\":{\"cmd\":\"flj\",\"stream\":123}}",
+		"{\"jsonrpc\":\"2.0\",\"id\":214,\"method\":\"cmdj\",\"params\":{\"cmd\":\"flj\",\"chunk_bytes\":0}}",
+		"{\"jsonrpc\":\"2.0\",\"id\":215,\"method\":\"cmd\",\"params\":{\"cmd\":\"fl\",\"max_bytes\":-4}}",
+	};
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(bad_param_reqs); i++) {
+		resp = rz_core_rpc_dispatch(core, bad_param_reqs[i], &should_exit);
+		mu_assert_notnull(resp, bad_param_reqs[i]);
+		mu_assert_notnull(strstr(resp, "-32602"), bad_param_reqs[i]);
+		free(resp);
+	}
+
+	// 7. Content-Length framed streaming + empty streamed array (chunks: 0, data: [])
+	in = tmpfile();
+	out = tmpfile();
+	mu_assert_notnull(in, "framed tmpfile in");
+	mu_assert_notnull(out, "framed tmpfile out");
+	const char *f_req1 = "{\"jsonrpc\":\"2.0\",\"id\":401,\"method\":\"cmdj\",\"params\":{\"cmd\":\"flj\",\"fields\":[\"name\"],\"stream\":true,\"chunk_bytes\":1024}}";
+	const char *f_req2 = "{\"jsonrpc\":\"2.0\",\"id\":402,\"method\":\"cmdj\",\"params\":{\"cmd\":\"flj\",\"offset\":9999,\"stream\":true}}";
+	const char *f_req3 = "{\"jsonrpc\":\"2.0\",\"id\":403,\"method\":\"quit\"}";
+	fprintf(in, "Content-Length: %zu\r\n\r\n%s", strlen(f_req1), f_req1);
+	fprintf(in, "Content-Length: %zu\r\n\r\n%s", strlen(f_req2), f_req2);
+	fprintf(in, "Content-Length: %zu\r\n\r\n%s", strlen(f_req3), f_req3);
+	rewind(in);
+
+	mu_assert_eq(rz_core_rpc_loop(core, in, out), 0, "framed streaming loop exit 0");
+	fflush(out);
+	out_sz = ftell(out);
+	mu_assert_true(out_sz > 0, "framed streaming produced output");
+	rewind(out);
+	buf = calloc(1, (size_t)out_sz + 1);
+	mu_assert_notnull(buf, "alloc framed out buf");
+	nread = fread(buf, 1, (size_t)out_sz, out);
+	buf[nread] = '\0';
+	fclose(in);
+	fclose(out);
+	mu_assert_notnull(strstr(buf, "Content-Length:"), "framed streaming uses Content-Length headers");
+	mu_assert_notnull(strstr(buf, "\"method\":\"rizin.chunk\""), "framed streaming emits rizin.chunk");
+	mu_assert_notnull(strstr(buf, "\"id\":402"), "empty streamed array final response present");
+	mu_assert_notnull(strstr(buf, "\"chunks\":0"), "empty streamed array emits 0 chunks");
 
 	free(buf);
 	rz_core_free(core);

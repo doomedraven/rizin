@@ -306,34 +306,65 @@ static void rpc_write_json_projected(RZ_NONNULL PJ *pj, RZ_NONNULL const RzJson 
 	pj_end(pj);
 }
 
-static void rpc_extract_common_opts(RZ_NONNULL const RzJson *params, RZ_NONNULL RpcCmdParams *opts) {
+static bool rpc_extract_common_opts(RZ_NONNULL const RzJson *params, RZ_NONNULL RpcCmdParams *opts) {
 	const RzJson *mb_node = rz_json_get(params, "max_bytes");
-	if (mb_node && mb_node->type == RZ_JSON_INTEGER && mb_node->num.s_value > 0) {
+	if (mb_node) {
+		if (mb_node->type != RZ_JSON_INTEGER || mb_node->num.s_value < 0) {
+			return false;
+		}
 		opts->max_bytes = (ut64)mb_node->num.s_value;
 	}
 	const RzJson *to_node = rz_json_get(params, "timeout");
-	if (to_node && to_node->type == RZ_JSON_INTEGER && to_node->num.dbl_value >= 0) {
+	if (to_node) {
+		if (to_node->type != RZ_JSON_INTEGER || to_node->num.dbl_value < 0) {
+			return false;
+		}
 		opts->has_timeout = true;
 		opts->timeout = to_node->num.u_value;
 	}
 	const RzJson *diag_node = rz_json_get(params, "diagnostics");
-	if (diag_node && diag_node->type == RZ_JSON_BOOLEAN) {
+	if (diag_node) {
+		if (diag_node->type != RZ_JSON_BOOLEAN) {
+			return false;
+		}
 		opts->want_diag = (bool)diag_node->num.u_value;
 	}
 	const RzJson *off_node = rz_json_get(params, "offset");
-	if (off_node && off_node->type == RZ_JSON_INTEGER && off_node->num.s_value >= 0) {
+	if (off_node) {
+		if (off_node->type != RZ_JSON_INTEGER || off_node->num.s_value < 0) {
+			return false;
+		}
 		opts->page_offset = (ut64)off_node->num.s_value;
 		opts->has_page_opts = true;
 	}
 	const RzJson *lim_node = rz_json_get(params, "limit");
-	if (lim_node && lim_node->type == RZ_JSON_INTEGER && lim_node->num.s_value > 0) {
+	if (lim_node) {
+		if (lim_node->type != RZ_JSON_INTEGER || lim_node->num.s_value < 0) {
+			return false;
+		}
 		opts->page_limit = (ut64)lim_node->num.s_value;
 		opts->has_page_opts = true;
 	}
 	const RzJson *fields_node = rz_json_get(params, "fields");
-	if (fields_node && fields_node->type == RZ_JSON_ARRAY) {
-		for (const RzJson *it = fields_node->children.first; it && opts->n_fields < RPC_MAX_FIELDS; it = it->next) {
-			if (it->type == RZ_JSON_STRING && !RZ_STR_ISEMPTY(it->str_value)) {
+	if (fields_node) {
+		if (fields_node->type != RZ_JSON_ARRAY) {
+			return false;
+		}
+		for (const RzJson *it = fields_node->children.first; it; it = it->next) {
+			if (it->type != RZ_JSON_STRING || RZ_STR_ISEMPTY(it->str_value)) {
+				return false;
+			}
+			bool dup = false;
+			for (size_t i = 0; i < opts->n_fields; i++) {
+				if (RZ_STR_EQ(opts->fields[i], it->str_value)) {
+					dup = true;
+					break;
+				}
+			}
+			if (!dup) {
+				if (opts->n_fields >= RPC_MAX_FIELDS) {
+					return false;
+				}
 				opts->fields[opts->n_fields++] = it->str_value;
 			}
 		}
@@ -342,12 +373,18 @@ static void rpc_extract_common_opts(RZ_NONNULL const RzJson *params, RZ_NONNULL 
 		}
 	}
 	const RzJson *stream_node = rz_json_get(params, "stream");
-	if (stream_node && stream_node->type == RZ_JSON_BOOLEAN) {
+	if (stream_node) {
+		if (stream_node->type != RZ_JSON_BOOLEAN) {
+			return false;
+		}
 		opts->stream = (bool)stream_node->num.u_value;
 	}
 	opts->chunk_bytes = RPC_DEFAULT_CHUNK_BYTES;
 	const RzJson *cb_node = rz_json_get(params, "chunk_bytes");
-	if (cb_node && cb_node->type == RZ_JSON_INTEGER && cb_node->num.s_value > 0) {
+	if (cb_node) {
+		if (cb_node->type != RZ_JSON_INTEGER || cb_node->num.s_value <= 0) {
+			return false;
+		}
 		ut64 req_cb = (ut64)cb_node->num.s_value;
 		if (req_cb < RPC_MIN_CHUNK_BYTES) {
 			req_cb = RPC_MIN_CHUNK_BYTES;
@@ -356,6 +393,7 @@ static void rpc_extract_common_opts(RZ_NONNULL const RzJson *params, RZ_NONNULL 
 		}
 		opts->chunk_bytes = (size_t)req_cb;
 	}
+	return true;
 }
 
 static bool rpc_extract_cmd_param(RZ_NULLABLE const RzJson *params, RZ_NONNULL RZ_OUT RpcCmdParams *opts) {
@@ -374,8 +412,7 @@ static bool rpc_extract_cmd_param(RZ_NULLABLE const RzJson *params, RZ_NONNULL R
 			return false;
 		}
 		opts->cmd = cmd_node->str_value;
-		rpc_extract_common_opts(params, opts);
-		return true;
+		return rpc_extract_common_opts(params, opts);
 	}
 	return false;
 }
@@ -412,7 +449,7 @@ static void rpc_write_text_stream_or_inline(RZ_NONNULL PJ *pj, RZ_NULLABLE const
 			size_t rem = emit_len - pos;
 			size_t step = rem > chunk_bytes ? rpc_utf8_prefix_len(s + pos, rem, chunk_bytes) : rem;
 			if (step == 0) {
-				step = rem;
+				step = rem > chunk_bytes ? chunk_bytes : rem;
 			}
 			if (!rpc_emit_text_chunk(sctx, seq, s + pos, step)) {
 				break;
@@ -468,24 +505,21 @@ static void rpc_write_cmdj_array(RZ_NONNULL PJ *pj, RZ_NONNULL const RzJson *arr
 		ut64 chunk_count = 0;
 		size_t chunk_used = 2;
 		PJ *chunk_pj = pj_new();
+		PJ *item_pj = pj_new();
 		if (chunk_pj) {
 			pj_a(chunk_pj);
 		}
-		for (; it; it = it->next) {
+		for (; it && item_pj; it = it->next) {
 			if (limit > 0 && returned >= limit) {
 				has_more = true;
 				break;
 			}
-			PJ *item_pj = pj_new();
-			if (!item_pj) {
-				break;
-			}
+			pj_reset(item_pj);
 			rpc_write_json_projected(item_pj, it, opts->fields, opts->n_fields);
 			const char *item_str = pj_string(item_pj);
 			size_t item_len = item_str ? strlen(item_str) : 0;
 			size_t total_need = item_len + (returned > 0 ? 1 : 0);
 			if (max_bytes > 0 && total_budget + total_need > max_bytes) {
-				pj_free(item_pj);
 				has_more = true;
 				break;
 			}
@@ -494,32 +528,28 @@ static void rpc_write_cmdj_array(RZ_NONNULL PJ *pj, RZ_NONNULL const RzJson *arr
 				pj_end(chunk_pj);
 				const char *arr_str = pj_string(chunk_pj);
 				bool ok = rpc_emit_array_chunk(sctx, seq, chunk_start, chunk_count, arr_str ? arr_str : "[]");
-				pj_free(chunk_pj);
-				chunk_pj = ok ? pj_new() : NULL;
-				if (chunk_pj) {
-					pj_a(chunk_pj);
-				}
 				seq++;
 				chunk_start = start_off + returned;
 				chunk_count = 0;
 				chunk_used = 2;
 				chunk_need = item_len;
 				if (!ok) {
-					pj_free(item_pj);
 					break;
 				}
+				pj_reset(chunk_pj);
+				pj_a(chunk_pj);
 			}
 			if (chunk_pj && item_str) {
 				pj_j(chunk_pj, item_str);
 				chunk_used += chunk_need;
 				chunk_count++;
 			}
-			pj_free(item_pj);
 			total_budget += total_need;
 			returned++;
 		}
+		pj_free(item_pj);
 		if (chunk_pj) {
-			if (chunk_count > 0) {
+			if (chunk_count > 0 && !sctx->io_err) {
 				pj_end(chunk_pj);
 				const char *arr_str = pj_string(chunk_pj);
 				if (rpc_emit_array_chunk(sctx, seq, chunk_start, chunk_count, arr_str ? arr_str : "[]")) {
@@ -546,32 +576,36 @@ static void rpc_write_cmdj_array(RZ_NONNULL PJ *pj, RZ_NONNULL const RzJson *arr
 		pj_ks(pj, "output", "");
 		return;
 	}
+	PJ *item_pj = max_bytes > 0 ? pj_new() : NULL;
 	pj_a(arr_pj);
 	for (; it; it = it->next) {
 		if (limit > 0 && returned >= limit) {
 			has_more = true;
 			break;
 		}
-		PJ *item_pj = pj_new();
-		if (!item_pj) {
-			break;
+		if (max_bytes > 0) {
+			if (!item_pj) {
+				break;
+			}
+			pj_reset(item_pj);
+			rpc_write_json_projected(item_pj, it, opts->fields, opts->n_fields);
+			const char *item_str = pj_string(item_pj);
+			size_t item_len = item_str ? strlen(item_str) : 0;
+			size_t needed = item_len + (returned > 0 ? 1 : 0);
+			if (total_budget + needed > max_bytes) {
+				has_more = true;
+				break;
+			}
+			if (item_str) {
+				pj_j(arr_pj, item_str);
+			}
+			total_budget += needed;
+		} else {
+			rpc_write_json_projected(arr_pj, it, opts->fields, opts->n_fields);
 		}
-		rpc_write_json_projected(item_pj, it, opts->fields, opts->n_fields);
-		const char *item_str = pj_string(item_pj);
-		size_t item_len = item_str ? strlen(item_str) : 0;
-		size_t needed = item_len + (returned > 0 ? 1 : 0);
-		if (max_bytes > 0 && total_budget + needed > max_bytes) {
-			pj_free(item_pj);
-			has_more = true;
-			break;
-		}
-		if (item_str) {
-			pj_j(arr_pj, item_str);
-		}
-		pj_free(item_pj);
-		total_budget += needed;
 		returned++;
 	}
+	pj_free(item_pj);
 	pj_end(arr_pj);
 
 	pj_kb(pj, "truncated", has_more);
@@ -624,7 +658,7 @@ static void rpc_write_cmdj_payload(RZ_NONNULL PJ *pj, RZ_NULLABLE char *out, siz
 	if (!parsed) {
 		bool truncated = false;
 		pj_kb(pj, "json_valid", false);
-		rpc_write_text_stream_or_inline(pj, text, text_len, opts->max_bytes,
+		rpc_write_text_stream_or_inline(pj, text, strlen(text), opts->max_bytes,
 			opts->stream, opts->chunk_bytes, sctx, &truncated);
 		return;
 	}
@@ -926,7 +960,9 @@ static RZ_OWN char *rpc_handle_batch(RZ_NONNULL RzCore *core, RZ_NULLABLE const 
 		if (jn && jn->type == RZ_JSON_BOOLEAN) {
 			want_json = (bool)jn->num.u_value;
 		}
-		rpc_extract_common_opts(params, &opts);
+		if (!rpc_extract_common_opts(params, &opts)) {
+			return is_notification ? NULL : rpc_make_error(id_node, RPC_ERR_INVALID_PARAMS, "Invalid batch options");
+		}
 		opts.stream = false; // batch results are always inline in results[]
 	}
 
@@ -984,26 +1020,6 @@ static RZ_OWN char *rpc_handle_batch(RZ_NONNULL RzCore *core, RZ_NULLABLE const 
 	return pj_drain(pj);
 }
 
-/**
- * \brief Dispatch a single JSON-RPC 2.0 request against \p core.
- *
- * Supported methods:
- * - `ping` / `rizin.ping`: returns `{pong: true, version: "...", capabilities: [...]}`
- * - `cmd` / `rizin.cmd`: executes command string (`params` as string or `{cmd, max_bytes, timeout, diagnostics}`),
- *   returns `{output, status, status_str, truncated, offset}`
- * - `cmdj` / `rizin.cmdj`: executes command string, validates strict RFC 8259 JSON, and embeds
- *   the JSON value in `data` (`json_valid: true`) or falls back to `output` (`json_valid: false`)
- * - `batch` / `rizin.batch`: executes an array of commands (`params` as `[...]` or
- *   `{cmds, stop_on_error, json, max_bytes, timeout, diagnostics}`), returning `{results, executed, stopped_on_error, offset}`
- * - `io.read` / `rizin.io.read`: reads `1..1048576` raw bytes at `addr` as base64 (`{addr, size, mapped, data_b64}`)
- * - `io.write` / `rizin.io.write`: writes base64 payload at `addr` (`{addr, size, written}`)
- * - `quit` / `shutdown`: sets `*should_exit = true` and returns `{ok: true}`
- *
- * \param core The RzCore instance.
- * \param request_json Raw JSON-RPC 2.0 request text.
- * \param should_exit Optional output flag set to true on `quit`/`shutdown` or `RZ_CMD_STATUS_EXIT`.
- * \return Owned JSON-RPC 2.0 response string, or NULL for notifications (no `id` field) or OOM.
- */
 static RZ_OWN char *rpc_dispatch_ex(RZ_NONNULL RzCore *core, RZ_NONNULL const char *request_json,
 	RZ_NULLABLE RZ_OUT bool *should_exit, RZ_NULLABLE FILE *stream_out, bool stream_framed,
 	RZ_NULLABLE RZ_OUT bool *stream_io_err) {
@@ -1147,6 +1163,32 @@ static RZ_OWN char *rpc_dispatch_ex(RZ_NONNULL RzCore *core, RZ_NONNULL const ch
 	return resp;
 }
 
+/**
+ * \brief Dispatch a single JSON-RPC 2.0 request against \p core.
+ *
+ * Supported methods:
+ * - `ping` / `rizin.ping`: returns `{pong: true, version: "...", capabilities: [...]}`
+ * - `cmd` / `rizin.cmd`: executes command string (`params` as string or
+ *   `{cmd, max_bytes, timeout, diagnostics, stream, chunk_bytes}`), returns
+ *   `{output, status, status_str, timed_out, truncated, offset}` (plus `total_bytes` on
+ *   truncation/streaming; emits `rizin.chunk` notifications when `stream: true` in `rz_core_rpc_loop()`)
+ * - `cmdj` / `rizin.cmdj`: executes command string, validates strict RFC 8259 JSON, and embeds
+ *   the JSON value in `data` (`json_valid: true`) or falls back to `output` (`json_valid: false`).
+ *   Supports `offset`, `limit`, `fields` (up to 64 unique keys), element-boundary `max_bytes`
+ *   (preserving valid JSON arrays with `page: {offset, total, returned, has_more, next_offset}`),
+ *   and `stream` / `chunk_bytes` (`rizin.chunk` array/text notifications).
+ * - `batch` / `rizin.batch`: executes an array of commands (`params` as `[...]` or
+ *   `{cmds, stop_on_error, json, max_bytes, timeout, diagnostics, offset, limit, fields}`),
+ *   returning `{results, executed, stopped_on_error, offset}`
+ * - `io.read` / `rizin.io.read`: reads `1..1048576` raw bytes at `addr` as base64 (`{addr, size, mapped, data_b64}`)
+ * - `io.write` / `rizin.io.write`: writes base64 payload at `addr` (`{addr, size, written}`)
+ * - `quit` / `shutdown`: sets `*should_exit = true` and returns `{ok: true}`
+ *
+ * \param core The RzCore instance.
+ * \param request_json Raw JSON-RPC 2.0 request text.
+ * \param should_exit Optional output flag set to true on `quit`/`shutdown` or `RZ_CMD_STATUS_EXIT`.
+ * \return Owned JSON-RPC 2.0 response string, or NULL for notifications (no `id` field) or OOM.
+ */
 RZ_API RZ_OWN char *rz_core_rpc_dispatch(RZ_NONNULL RzCore *core, RZ_NONNULL const char *request_json, RZ_NULLABLE RZ_OUT bool *should_exit) {
 	return rpc_dispatch_ex(core, request_json, should_exit, NULL, false, NULL);
 }
