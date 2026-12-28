@@ -289,9 +289,17 @@ bool test_rz_bv_to_ut(void) {
 	mu_assert_eq(rz_bv_to_ut64(be80), 0x456789abcdeffed0ULL, "be 76-bit padded bv to_ut64");
 	rz_bv_free(be80);
 
+	RzBitVector sbv = { 0 };
+	mu_assert_true(rz_bv_init(&sbv, 70), "init stack 70-bit bv");
+	rz_bv_set_from_bytes_le(&sbv, pattern, 0, 70);
+	mu_assert_eq(rz_bv_to_ut8(&sbv), 0x01, "stack 70-bit bv to_ut8");
+	mu_assert_eq(rz_bv_to_ut16(&sbv), 0x2301, "stack 70-bit bv to_ut16");
+	mu_assert_eq(rz_bv_to_ut32(&sbv), 0x67452301, "stack 70-bit bv to_ut32");
+	mu_assert_eq(rz_bv_to_ut64(&sbv), 0xefcdab8967452301ULL, "stack 70-bit bv to_ut64");
+	rz_bv_fini(&sbv);
+
 	mu_end;
 }
-
 bool test_rz_bv_logic_large(void) {
 	RzBitVector *x, *y, *z;
 	RzBitVector *result;

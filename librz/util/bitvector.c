@@ -2147,6 +2147,7 @@ RZ_API ut8 rz_bv_to_ut8(RZ_NONNULL const RzBitVector *x) {
 	if (x->len <= 64) {
 		return (ut8)x->bits.small_u & UT8_MAX;
 	}
+	rz_return_val_if_fail(x->bits.large_a, 0);
 	return x->bits.large_a[0];
 }
 
@@ -2160,6 +2161,7 @@ RZ_API ut16 rz_bv_to_ut16(RZ_NONNULL const RzBitVector *x) {
 	if (x->len <= 64) {
 		return (ut16)x->bits.small_u & UT16_MAX;
 	}
+	rz_return_val_if_fail(x->bits.large_a, 0);
 	return rz_read_le16(x->bits.large_a);
 }
 
@@ -2173,6 +2175,7 @@ RZ_API ut32 rz_bv_to_ut32(RZ_NONNULL const RzBitVector *x) {
 	if (x->len <= 64) {
 		return (ut32)x->bits.small_u & UT32_MAX;
 	}
+	rz_return_val_if_fail(x->bits.large_a, 0);
 	return rz_read_le32(x->bits.large_a);
 }
 
@@ -2186,6 +2189,7 @@ RZ_API ut64 rz_bv_to_ut64(RZ_NONNULL const RzBitVector *x) {
 	if (x->len <= 64) {
 		return x->bits.small_u;
 	}
+	rz_return_val_if_fail(x->bits.large_a, 0);
 	return rz_read_le64(x->bits.large_a);
 }
 
