@@ -120,7 +120,7 @@ RZ_API int rz_search_begin(RzSearch *s);
 
 /* pattern search */
 RZ_API void rz_search_pattern_size(RzSearch *s, int size);
-RZ_API bool rz_search_pattern(RzSearch *s, ut64 from, ut64 to);
+RZ_API bool rz_search_pattern(RZ_NONNULL RzSearch *s, ut64 from, ut64 to);
 
 #endif // RZ_API
 
@@ -217,6 +217,7 @@ typedef enum {
 	RZ_SEARCH_COLLECTION_CRYPTOGRAPHIC_ECC,
 	RZ_SEARCH_COLLECTION_CRYPTOGRAPHIC_PKCS8_PRIVKEY,
 	RZ_SEARCH_COLLECTION_CRYPTOGRAPHIC_X509,
+	RZ_SEARCH_COLLECTION_CRYPTOGRAPHIC_PGP,
 	RZ_SEARCH_COLLECTION_CRYPTOGRAPHIC_CONSTANTS,
 
 	// Always the last element to define enum size
