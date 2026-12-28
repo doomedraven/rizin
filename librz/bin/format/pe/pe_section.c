@@ -45,6 +45,9 @@ void PE_(rz_bin_pe_check_sections)(RzBinPEObj *bin, struct rz_bin_pe_section_t *
 				if (addr_beg <= entry->paddr && entry->paddr < addr_end) {
 					if (!sections[j].vsize) {
 						sections[j].vsize = sections[j].size;
+						if (!sections[j].raw_vsize) {
+							sections[j].raw_vsize = sections[j].vsize;
+						}
 					}
 					addr_beg = sections[j].vaddr + base_addr;
 					addr_end = addr_beg + sections[j].vsize;
@@ -65,8 +68,9 @@ void PE_(rz_bin_pe_check_sections)(RzBinPEObj *bin, struct rz_bin_pe_section_t *
 				strcpy((char *)sections[i].name, "blob");
 				sections[i].paddr = entry->paddr;
 				sections[i].vaddr = entry->vaddr - base_addr;
-				sections[i].size = sections[i].vsize = new_section_size;
+				sections[i].size = sections[i].vsize = sections[i].raw_vsize = new_section_size;
 				sections[i].perm = new_perm;
+				sections[i].flags = new_perm;
 			}
 			goto out_function;
 		}
@@ -81,6 +85,9 @@ void PE_(rz_bin_pe_check_sections)(RzBinPEObj *bin, struct rz_bin_pe_section_t *
 		if (addr_beg <= entry->paddr && entry->paddr < addr_end) {
 			if (!sections[i].vsize) {
 				sections[i].vsize = sections[i].size;
+				if (!sections[i].raw_vsize) {
+					sections[i].raw_vsize = sections[i].vsize;
+				}
 			}
 			addr_beg = sections[i].vaddr + base_addr;
 			addr_end = addr_beg + sections[i].vsize;
@@ -91,19 +98,25 @@ void PE_(rz_bin_pe_check_sections)(RzBinPEObj *bin, struct rz_bin_pe_section_t *
 		}
 	}
 	// we need to create another section in order to load the entrypoint
-	void *ss = realloc(sections, (bin->num_sections + 2) * sizeof(struct rz_bin_pe_section_t));
+	if (bin->num_sections < 0) {
+		goto out_function;
+	}
+	void *ss = realloc(sections, ((size_t)bin->num_sections + 2) * sizeof(struct rz_bin_pe_section_t));
 	if (!ss) {
 		goto out_function;
 	}
 	bin->sections = sections = ss;
 	i = bin->num_sections;
+	memset(&sections[i], 0, 2 * sizeof(struct rz_bin_pe_section_t));
 	sections[i].last = 0;
 	strcpy((char *)sections[i].name, "blob");
 	sections[i].paddr = entry->paddr;
 	sections[i].vaddr = entry->vaddr - base_addr;
-	sections[i].size = sections[i].vsize = new_section_size;
+	sections[i].size = sections[i].vsize = sections[i].raw_vsize = new_section_size;
 	sections[i].perm = new_perm;
+	sections[i].flags = new_perm;
 	sections[i + 1].last = 1;
+	bin->num_sections++;
 	*sects = sections;
 out_function:
 	free(entry);
