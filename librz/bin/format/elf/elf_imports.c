@@ -616,30 +616,36 @@ static bool filter_defined_dynamic(ELFOBJ *bin, Elf_(Sym) * symbol, bool is_dyna
 }
 
 static bool is_jump_slot_reloc(ut16 machine, int type) {
-	switch (machine) {
-	case EM_AARCH64:
-		return type == R_AARCH64_JUMP_SLOT || type == R_ARM_JUMP_SLOT;
-	case EM_ARM:
-		return type == R_ARM_JUMP_SLOT;
-	case EM_X86_64:
-		return type == R_X86_64_JUMP_SLOT;
-	case EM_386:
-		return type == R_386_JMP_SLOT;
-	case EM_RISCV:
-		return type == R_RISCV_JUMP_SLOT;
-	case EM_QDSP6:
-		return type == R_HEX_JMP_SLOT;
-	case EM_SPARC:
-	case EM_SPARCV9:
-	case EM_SPARC32PLUS:
-		return type == R_SPARC_JMP_SLOT;
-	case EM_ALPHA:
-		return type == R_ALPHA_JMP_SLOT;
-	default:
-		return false;
+	static const struct {
+		ut16 machine;
+		int type;
+	} jump_slots[] = {
+		{ EM_AARCH64, R_AARCH64_JUMP_SLOT },
+		{ EM_AARCH64, R_ARM_JUMP_SLOT },
+		{ EM_ARM, R_ARM_JUMP_SLOT },
+		{ EM_X86_64, R_X86_64_JUMP_SLOT },
+		{ EM_386, R_386_JMP_SLOT },
+		{ EM_RISCV, R_RISCV_JUMP_SLOT },
+		{ EM_QDSP6, R_HEX_JMP_SLOT },
+		{ EM_SPARC, R_SPARC_JMP_SLOT },
+		{ EM_SPARCV9, R_SPARC_JMP_SLOT },
+		{ EM_SPARC32PLUS, R_SPARC_JMP_SLOT },
+		{ EM_ALPHA, R_ALPHA_JMP_SLOT },
+	};
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(jump_slots); i++) {
+		if (jump_slots[i].machine == machine && jump_slots[i].type == type) {
+			return true;
+		}
 	}
+	return false;
 }
 
+/**
+ * \brief Append PLT import entries for defined dynamic symbols with a JUMP_SLOT relocation.
+ *
+ * \param bin The Elf object.
+ * \param ret Vector of symbols to append to.
+ */
 void Elf_(rz_bin_elf_append_interposed_plt_symbols)(RZ_NONNULL ELFOBJ *bin, RZ_NONNULL RzPVector /*<RzBinSymbol *>*/ *ret) {
 	rz_return_if_fail(bin && ret);
 	if (!Elf_(rz_bin_elf_has_dt_dynamic)(bin) || !Elf_(rz_bin_elf_has_relocs)(bin)) {
@@ -699,7 +705,6 @@ beach:
 	ht_up_free(jump_relocs);
 	rz_set_u_free(seen);
 }
-
 RZ_OWN RzVector /*<RzBinElfSymbol>*/ *Elf_(rz_bin_elf_analyse_imports)(RZ_NONNULL ELFOBJ *bin) {
 	rz_return_val_if_fail(bin, NULL);
 
