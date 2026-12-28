@@ -632,6 +632,16 @@ bool test_bin_set_export_info(void) {
 	mu_end;
 }
 
+static void emit_x64_go_lea_mov(ut8 *code, ut64 pc, ut64 str_addr, ut32 str_len) {
+	st32 disp = (st32)((st64)str_addr - (st64)(pc + 7));
+	code[0] = 0x48;
+	code[1] = 0x8d;
+	code[2] = 0x05;
+	rz_write_le32(code + 3, (ut32)disp);
+	code[7] = 0xbb;
+	rz_write_le32(code + 8, str_len);
+}
+
 bool test_golang_oversized_bb_strings(void) {
 	const size_t total = 0x12000;
 	ut8 *mem = malloc(total);
