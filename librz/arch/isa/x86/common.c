@@ -338,6 +338,29 @@ bool x86_il_is_gpr(X86Reg reg) {
 	return false;
 }
 
+static ut8 get_extreg_size(X86Reg reg);
+
+/**
+ * \brief Get size of \p reg
+ *
+ * \param reg
+ */
+ut8 x86_il_get_reg_size(X86Reg reg) {
+	for (unsigned int i = 0; i < GPR_FAMILY_COUNT; i++) {
+		if (reg == gpr_hregs[i] || reg == gpr_lregs[i]) {
+			return 8;
+		} else if (reg == gpr_xregs[i]) {
+			return 16;
+		} else if (reg == gpr_eregs[i]) {
+			return 32;
+		} else if (reg == gpr_rregs[i]) {
+			return 64;
+		}
+	}
+
+	return get_extreg_size(reg);
+}
+
 /**
  * \brief  Get the higher 8 bits (8-16) of register \p reg
  *
@@ -570,29 +593,11 @@ int get_extreg_ind(X86Reg reg) {
 	return -1;
 }
 
-/**
- * \brief Get size of \p reg
- *
- * \param reg
- */
-ut8 x86_il_get_reg_size(X86Reg reg) {
-	for (unsigned int i = 0; i < GPR_FAMILY_COUNT; i++) {
-		if (reg == gpr_hregs[i] || reg == gpr_lregs[i]) {
-			return 8;
-		} else if (reg == gpr_xregs[i]) {
-			return 16;
-		} else if (reg == gpr_eregs[i]) {
-			return 32;
-		} else if (reg == gpr_rregs[i]) {
-			return 64;
-		}
-	}
-
+static ut8 get_extreg_size(X86Reg reg) {
 	int ind = get_extreg_ind(reg);
 	if (ind != -1) {
 		return extreg_lookup_table[ind].size;
 	}
-
 	return 0;
 }
 
