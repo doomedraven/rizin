@@ -640,6 +640,37 @@ static bool test_rz_reg_value_fastpaths(void) {
 		mu_assert_false(rz_reg_set_value(reg, &bad_zero, 1), "set item->size==0 fails");
 		mu_assert_false(rz_reg_set_value(reg, iunaligned, 0x55), "set non-byte-aligned multi-bit fails");
 
+		// Invalid arena indices and undersized arena bounds must fail without OOB fallback
+		RzRegItem bad_arena = *i32;
+		bad_arena.arena = -1;
+		mu_assert_eq(rz_reg_get_value(reg, &bad_arena), 0, "get negative arena returns 0");
+		mu_assert_false(rz_reg_set_value(reg, &bad_arena, 1), "set negative arena fails");
+		bad_arena.arena = RZ_REG_TYPE_LAST;
+		mu_assert_eq(rz_reg_get_value(reg, &bad_arena), 0, "get out-of-range arena returns 0");
+		mu_assert_false(rz_reg_set_value(reg, &bad_arena, 1), "set out-of-range arena fails");
+
+		RzRegItem oob_small = *i64;
+		oob_small.offset = (reg->regset[i64->arena].arena->size - 4) * 8;
+		mu_assert_eq(rz_reg_get_value(reg, &oob_small), 0, "get undersized 64-bit reg returns 0");
+		mu_assert_false(rz_reg_set_value(reg, &oob_small, 0xdeadbeef), "set undersized 64-bit reg fails");
+
+		RzRegItem oob_wide = *i64;
+		oob_wide.size = 128;
+		oob_wide.offset = (reg->regset[i64->arena].arena->size - 8) * 8;
+		mu_assert_eq(rz_reg_get_value(reg, &oob_wide), 0, "get undersized 128-bit reg returns 0");
+		mu_assert_false(rz_reg_set_value(reg, &oob_wide, 0xdeadbeef), "set undersized 128-bit reg fails");
+
+		RzRegItem oob_flag = *icf;
+		oob_flag.offset = reg->regset[icf->arena].arena->size * 8 + 1;
+		mu_assert_eq(rz_reg_get_value(reg, &oob_flag), 0, "get undersized flag returns 0");
+		mu_assert_false(rz_reg_set_value(reg, &oob_flag, 1), "set undersized flag fails");
+
+		RzRegArena *saved_arena = reg->regset[i32->arena].arena;
+		reg->regset[i32->arena].arena = NULL;
+		mu_assert_eq(rz_reg_get_value(reg, i32), 0, "get with NULL arena returns 0");
+		mu_assert_false(rz_reg_set_value(reg, i32, 0x1234), "set with NULL arena fails");
+		reg->regset[i32->arena].arena = saved_arena;
+
 		// Compare against rz_reg_get_bv() for parity
 		RzBitVector *bv64 = rz_reg_get_bv(reg, i64);
 		mu_assert_eq(rz_bv_to_ut64(bv64), 0x0123456789abcdefULL, "bv parity r64");
@@ -734,7 +765,6 @@ static bool test_rz_reg_profile_gen(void) {
 	rz_reg_free(reg3);
 	mu_end;
 }
-
 int all_tests() {
 	mu_run_test(test_rz_reg_set_profile_string);
 	mu_run_test(test_rz_reg_set_profile_string_fields);

@@ -52,57 +52,58 @@ RZ_API RZ_OWN RzBitVector *rz_reg_get_bv(RZ_NONNULL RzReg *reg, RZ_NONNULL RzReg
  */
 RZ_API ut64 rz_reg_get_value(RZ_NONNULL RzReg *reg, RZ_NONNULL RzRegItem *item) {
 	rz_return_val_if_fail(reg && item, 0);
-	if (item->offset < 0 || item->size <= 0) {
+	if (item->offset < 0 || item->size <= 0 ||
+		item->arena < 0 || item->arena >= RZ_REG_TYPE_LAST) {
 		return 0ll;
 	}
 	RzRegArena *arena = reg->regset[item->arena].arena;
-	if (arena && arena->bytes && arena->size >= 0) {
-		ut32 byte_off = (ut32)item->offset >> RZ_REG_BYTE_SHIFT;
-		ut32 bit_off = (ut32)item->offset & RZ_REG_BYTE_MASK;
-		ut32 nbytes = ((ut32)item->size + bit_off + RZ_REG_BYTE_MASK) >> RZ_REG_BYTE_SHIFT;
-		if (byte_off <= (ut32)arena->size && nbytes <= (ut32)arena->size - byte_off) {
-			if (item->size == 1 && bit_off) {
-				return (arena->bytes[byte_off] >> bit_off) & 1;
-			}
-			if (!bit_off && item->size <= RZ_REG_FAST_MAX_BITS) {
-				const ut8 *buf = arena->bytes + byte_off;
-				if (!reg->big_endian) {
-					switch (item->size) {
-					case 8:
-						return buf[0];
-					case 16:
-						return rz_read_le16(buf);
-					case 32:
-						return rz_read_le32(buf);
-					case 64:
-						return rz_read_le64(buf);
-					default: {
-						ut64 val = 0;
-						for (ut32 i = 0; i < nbytes; i++) {
-							val |= (ut64)buf[i] << (i * RZ_REG_BITS_PER_BYTE);
-						}
-						return val & (UT64_MAX >> (RZ_REG_FAST_MAX_BITS - item->size));
-					}
-					}
-				} else if (!(item->size & RZ_REG_BYTE_MASK)) {
-					switch (item->size) {
-					case 8:
-						return buf[0];
-					case 16:
-						return rz_read_be16(buf);
-					case 32:
-						return rz_read_be32(buf);
-					case 64:
-						return rz_read_be64(buf);
-					default: {
-						ut64 val = 0;
-						for (ut32 i = 0; i < nbytes; i++) {
-							val = (val << RZ_REG_BITS_PER_BYTE) | buf[i];
-						}
-						return val;
-					}
-					}
+	ut32 byte_off = (ut32)item->offset >> RZ_REG_BYTE_SHIFT;
+	ut32 bit_off = (ut32)item->offset & RZ_REG_BYTE_MASK;
+	ut32 nbytes = ((ut32)item->size + bit_off + RZ_REG_BYTE_MASK) >> RZ_REG_BYTE_SHIFT;
+	if (!arena || !arena->bytes || arena->size < 0 ||
+		byte_off > (ut32)arena->size || nbytes > (ut32)arena->size - byte_off) {
+		return 0ll;
+	}
+	if (item->size == 1 && bit_off) {
+		return (arena->bytes[byte_off] >> bit_off) & 1;
+	}
+	if (!bit_off && item->size <= RZ_REG_FAST_MAX_BITS) {
+		const ut8 *buf = arena->bytes + byte_off;
+		if (!reg->big_endian) {
+			switch (item->size) {
+			case 8:
+				return buf[0];
+			case 16:
+				return rz_read_le16(buf);
+			case 32:
+				return rz_read_le32(buf);
+			case 64:
+				return rz_read_le64(buf);
+			default: {
+				ut64 val = 0;
+				for (ut32 i = 0; i < nbytes; i++) {
+					val |= (ut64)buf[i] << (i * RZ_REG_BITS_PER_BYTE);
 				}
+				return val & (UT64_MAX >> (RZ_REG_FAST_MAX_BITS - item->size));
+			}
+			}
+		} else if (!(item->size & RZ_REG_BYTE_MASK)) {
+			switch (item->size) {
+			case 8:
+				return buf[0];
+			case 16:
+				return rz_read_be16(buf);
+			case 32:
+				return rz_read_be32(buf);
+			case 64:
+				return rz_read_be64(buf);
+			default: {
+				ut64 val = 0;
+				for (ut32 i = 0; i < nbytes; i++) {
+					val = (val << RZ_REG_BITS_PER_BYTE) | buf[i];
+				}
+				return val;
+			}
 			}
 		}
 	}
@@ -232,7 +233,18 @@ RZ_API bool rz_reg_set_value(RZ_NONNULL RzReg *reg, RZ_NONNULL RzRegItem *item, 
 		RZ_LOG_ERROR("reg: failed to allocate RzBitVector for register write\n");
 		return false;
 	}
-	if (item->offset & RZ_REG_BYTE_MASK) {
+	if (item->arena < 0 || item->arena >= RZ_REG_TYPE_LAST) {
+		return false;
+	}
+	RzRegArena *arena = reg->regset[item->arena].arena;
+	ut32 byte_off = (ut32)item->offset >> RZ_REG_BYTE_SHIFT;
+	ut32 bit_off = (ut32)item->offset & RZ_REG_BYTE_MASK;
+	ut32 nbytes = ((ut32)item->size + bit_off + RZ_REG_BYTE_MASK) >> RZ_REG_BYTE_SHIFT;
+	if (!arena || !arena->bytes || arena->size < 0 ||
+		byte_off > (ut32)arena->size || nbytes > (ut32)arena->size - byte_off) {
+		return false;
+	}
+	if (bit_off) {
 		if (item->size == 1) {
 			return reg_set_value(reg, item, value & 1);
 		}
@@ -240,61 +252,55 @@ RZ_API bool rz_reg_set_value(RZ_NONNULL RzReg *reg, RZ_NONNULL RzRegItem *item, 
 		return false;
 	}
 	if (item->size <= RZ_REG_FAST_MAX_BITS) {
-		RzRegArena *arena = reg->regset[item->arena].arena;
-		ut32 byte_off = (ut32)item->offset >> RZ_REG_BYTE_SHIFT;
-		ut32 nbytes = ((ut32)item->size + RZ_REG_BYTE_MASK) >> RZ_REG_BYTE_SHIFT;
-		if (arena && arena->bytes && arena->size >= 0 &&
-			byte_off <= (ut32)arena->size && nbytes <= (ut32)arena->size - byte_off) {
-			ut8 *buf = arena->bytes + byte_off;
-			ut64 masked = item->size == RZ_REG_FAST_MAX_BITS ? value : (value & (UT64_MAX >> (RZ_REG_FAST_MAX_BITS - item->size)));
-			if (!reg->big_endian) {
-				switch (item->size) {
-				case 8:
-					buf[0] = (ut8)masked;
-					return true;
-				case 16:
-					rz_write_le16(buf, (ut16)masked);
-					return true;
-				case 32:
-					rz_write_le32(buf, (ut32)masked);
-					return true;
-				case 64:
-					rz_write_le64(buf, masked);
-					return true;
-				default:
-					for (ut32 i = 0; i < nbytes; i++) {
-						if (i + 1 == nbytes && (item->size & RZ_REG_BYTE_MASK)) {
-							buf[i] &= (ut8)((UT8_MAX << (item->size & RZ_REG_BYTE_MASK)) & UT8_MAX);
-							buf[i] |= (ut8)(masked & UT8_MAX);
-						} else {
-							buf[i] = (ut8)(masked & UT8_MAX);
-						}
-						masked >>= RZ_REG_BITS_PER_BYTE;
-					}
-					return true;
-				}
-			} else if (!(item->size & RZ_REG_BYTE_MASK)) {
-				switch (item->size) {
-				case 8:
-					buf[0] = (ut8)masked;
-					return true;
-				case 16:
-					rz_write_be16(buf, (ut16)masked);
-					return true;
-				case 32:
-					rz_write_be32(buf, (ut32)masked);
-					return true;
-				case 64:
-					rz_write_be64(buf, masked);
-					return true;
-				default:
-					for (ut32 i = nbytes - 1; i > 0; i--) {
+		ut8 *buf = arena->bytes + byte_off;
+		ut64 masked = item->size == RZ_REG_FAST_MAX_BITS ? value : (value & (UT64_MAX >> (RZ_REG_FAST_MAX_BITS - item->size)));
+		if (!reg->big_endian) {
+			switch (item->size) {
+			case 8:
+				buf[0] = (ut8)masked;
+				return true;
+			case 16:
+				rz_write_le16(buf, (ut16)masked);
+				return true;
+			case 32:
+				rz_write_le32(buf, (ut32)masked);
+				return true;
+			case 64:
+				rz_write_le64(buf, masked);
+				return true;
+			default:
+				for (ut32 i = 0; i < nbytes; i++) {
+					if (i + 1 == nbytes && (item->size & RZ_REG_BYTE_MASK)) {
+						buf[i] &= (ut8)((UT8_MAX << (item->size & RZ_REG_BYTE_MASK)) & UT8_MAX);
+						buf[i] |= (ut8)(masked & UT8_MAX);
+					} else {
 						buf[i] = (ut8)(masked & UT8_MAX);
-						masked >>= RZ_REG_BITS_PER_BYTE;
 					}
-					buf[0] = (ut8)(masked & UT8_MAX);
-					return true;
+					masked >>= RZ_REG_BITS_PER_BYTE;
 				}
+				return true;
+			}
+		} else if (!(item->size & RZ_REG_BYTE_MASK)) {
+			switch (item->size) {
+			case 8:
+				buf[0] = (ut8)masked;
+				return true;
+			case 16:
+				rz_write_be16(buf, (ut16)masked);
+				return true;
+			case 32:
+				rz_write_be32(buf, (ut32)masked);
+				return true;
+			case 64:
+				rz_write_be64(buf, masked);
+				return true;
+			default:
+				for (ut32 i = nbytes - 1; i > 0; i--) {
+					buf[i] = (ut8)(masked & UT8_MAX);
+					masked >>= RZ_REG_BITS_PER_BYTE;
+				}
+				buf[0] = (ut8)(masked & UT8_MAX);
+				return true;
 			}
 		}
 	}
