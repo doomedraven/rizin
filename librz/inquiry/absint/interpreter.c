@@ -146,6 +146,8 @@ RZ_API void rz_absint_instance_free(RZ_OWN RZ_NULLABLE RzAbsIntInstance *inst) {
 	free(inst);
 }
 
+#define VAL_POOL_MAX 64
+
 static inline RZ_OWN RzAbsIntVal *val_pool_acquire(RzAbsIntInstance *inst) {
 	RzPVector *pool = &inst->val_pool;
 	if (RZ_LIKELY(pool->v.len > 0)) {
@@ -161,6 +163,10 @@ static inline void val_pool_release(RzAbsIntInstance *inst, RZ_NULLABLE RzAbsInt
 		return;
 	}
 	RzPVector *pool = &inst->val_pool;
+	if (pool->v.len >= VAL_POOL_MAX) {
+		val_domain(inst)->val_free(val);
+		return;
+	}
 	if (RZ_LIKELY(pool->v.len < pool->v.capacity)) {
 		((void **)pool->v.a)[pool->v.len++] = val;
 		return;
@@ -204,7 +210,6 @@ static inline void state_pool_release(RzAbsIntInstance *inst, RZ_NULLABLE RzAbsI
 		rz_absint_state_free(inst, state);
 	}
 }
-
 /*
  * \brief Register a newly discovered state
  *
