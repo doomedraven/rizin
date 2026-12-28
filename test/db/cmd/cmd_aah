@@ -1,6 +1,7 @@
 NAME=aah list and single-hash lookup
 FILE=--
 CMDS=<<EOF
+e analysis.apihash.db=/nonexistent
 echo --- aahlq ---
 aahlq
 echo --- aahlj ---

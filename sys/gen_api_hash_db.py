@@ -296,7 +296,11 @@ def _parse_pe_headers(data):
         PE32_MAGIC: PE32_DATADIR_OFFSET,
         PE32PLUS_MAGIC: PE32PLUS_DATADIR_OFFSET,
     }.get(magic)
-    if dd_rel is None or opt_off + dd_rel + 8 > sec_off:
+    if (
+        dd_rel is None
+        or opt_off + dd_rel + 8 > sec_off
+        or struct.unpack_from("<I", data, opt_off + dd_rel - 4)[0] < 1
+    ):
         return None
     export_rva, export_size = struct.unpack_from("<II", data, opt_off + dd_rel)
     if export_rva == 0 or export_size == 0:
@@ -331,8 +335,11 @@ def extract_pe_exports(pe_path):
         )
         if end <= name_off:
             continue
-        name = data[name_off:end].decode("ascii", errors="ignore").strip()
-        if name:
+        try:
+            name = data[name_off:end].decode("ascii").strip()
+        except UnicodeDecodeError:
+            continue
+        if name and all(0x20 <= ord(ch) < 0x7F for ch in name):
             exports.add(name)
     return exports
 
@@ -347,7 +354,11 @@ def collect_pe_exports(pe_paths, export_map, filter_stems=None):
             dll_name = path.name.lower()
             if not _dll_allowed(dll_name, filter_stems):
                 continue
-            exports = extract_pe_exports(path)
+            try:
+                exports = extract_pe_exports(path)
+            except OSError as exc:
+                print(f"warning: skipping {path}: {exc}", file=sys.stderr)
+                continue
             if exports:
                 _add_exports(export_map, dll_name, exports)
 

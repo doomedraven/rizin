@@ -12,6 +12,7 @@
 #include <rz_util/rz_strbuf.h>
 #include <rz_vector.h>
 #include <ctype.h>
+#include <errno.h>
 #include <fcntl.h>
 
 #define API_HASH_MAX_DIGEST_SIZE  8
@@ -25,6 +26,7 @@
 #define API_HASH_SYS_EXT          ".sys"
 #define API_HASH_SDB_EXT          ".sdb"
 #define API_HASH_TXT_EXT          ".txt"
+#define API_HASH_SDB_TXT_EXT      ".sdb.txt"
 #define API_HASH_RZAH_EXT         ".rzah"
 #define API_HASH_DIR_NAME         "api_hash"
 #define API_HASH_CFG_DB           "analysis.apihash.db"
@@ -206,7 +208,17 @@ static int api_hash_match_cmp(const void *a, const void *b, void *user) {
 	if (c != 0) {
 		return c;
 	}
-	return strcmp(ma->name, mb->name);
+	c = strcmp(ma->name, mb->name);
+	if (c != 0) {
+		return c;
+	}
+	if (ma->hash != mb->hash) {
+		return ma->hash < mb->hash ? -1 : 1;
+	}
+	if (ma->bits != mb->bits) {
+		return ma->bits < mb->bits ? -1 : 1;
+	}
+	return 0;
 }
 
 static void api_hash_matches_sort_dedup(RzPVector /*<RzCoreApiHashMatch *>*/ *matches) {
@@ -219,7 +231,7 @@ static void api_hash_matches_sort_dedup(RzPVector /*<RzCoreApiHashMatch *>*/ *ma
 	for (size_t r = 1; r < n; r++) {
 		RzCoreApiHashMatch *prev = rz_pvector_at(matches, w - 1);
 		RzCoreApiHashMatch *cur = rz_pvector_at(matches, r);
-		if (api_hash_match_cmp(prev, cur, NULL) == 0 && prev->hash == cur->hash) {
+		if (api_hash_match_cmp(prev, cur, NULL) == 0) {
 			rz_core_api_hash_match_free(cur);
 			continue;
 		}
@@ -331,8 +343,15 @@ static void rzah_db_free(void *ptr) {
 }
 
 static RzahDb *rzah_db_open(const char *path) {
+	if (!rz_file_is_regular(path)) {
+		return NULL;
+	}
 	RzMmap *mm = rz_file_mmap(path, O_RDONLY, 0, 0);
-	if (!mm || !mm->buf || mm->len == UT64_MAX || mm->len < RZAH_HEADER_SIZE) {
+	if (!mm) {
+		return NULL;
+	}
+	if (!mm->buf || mm->len == UT64_MAX || mm->len < RZAH_HEADER_SIZE) {
+		RZ_LOG_WARN("api_hash: ignoring invalid RZAH database '%s'\n", path);
 		rz_file_mmap_free(mm);
 		return NULL;
 	}
@@ -535,7 +554,8 @@ static void rzah_search_table(const RzahDb *db, ut64 buckets_off, ut64 entries_o
 	}
 	ut32 bidx = is64 ? (ut32)(needle >> 48) : (ut32)((needle >> 16) & 0xFFFFU);
 	ut32 lo = rz_read_le32(db->buf + buckets_off + ((ut64)bidx * sizeof(ut32)));
-	ut32 hi = rz_read_le32(db->buf + buckets_off + (((ut64)bidx + 1) * sizeof(ut32)));
+	ut32 bucket_hi = rz_read_le32(db->buf + buckets_off + (((ut64)bidx + 1) * sizeof(ut32)));
+	ut32 hi = bucket_hi;
 	while (lo < hi) {
 		ut32 mid = lo + (hi - lo) / 2;
 		const ut8 *e = db->buf + entries_off + ((ut64)mid * elem_sz);
@@ -546,7 +566,7 @@ static void rzah_search_table(const RzahDb *db, ut64 buckets_off, ut64 entries_o
 			hi = mid;
 		}
 	}
-	for (ut32 i = lo; i < count; i++) {
+	for (ut32 i = lo; i < bucket_hi; i++) {
 		const ut8 *e = db->buf + entries_off + ((ut64)i * elem_sz);
 		ut64 hv = is64 ? rz_read_le64(e) : (ut64)rz_read_le32(e);
 		if (hv != needle) {
@@ -673,7 +693,7 @@ static RzPVector /*<RzahDb *>*/ *rzah_dbs_load(RzCore *core, RZ_NULLABLE const R
 	}
 	if (options && RZ_STR_ISNOTEMPTY(options->api_hash_dir)) {
 		rzah_load_path(dbs, options->api_hash_dir);
-	} else if (!options || (RZ_STR_ISEMPTY(options->db_path) && RZ_STR_ISEMPTY(options->dll_dir))) {
+	} else if (RZ_STR_ISEMPTY(cfg_db) && (!options || RZ_STR_ISEMPTY(options->dll_dir))) {
 		rzah_load_default_dirs(core, dbs);
 	}
 	return dbs;
@@ -701,19 +721,30 @@ static bool rzah_targets_cb(void *user, const ut64 key, const void *value) {
 	return true;
 }
 
-static bool api_hash_is_builtin_name(RzHash *hash, const char *name) {
+static bool api_hash_is_builtin_compatible(RzHash *hash, const char *name, ut64 seed, bool has_seed) {
 	if (RZ_STR_ISEMPTY(name)) {
 		return false;
 	}
-	if (RZ_STR_EQ(name, API_HASH_ALGO_MURMUR3_SH)) {
-		return true;
+	if (has_seed) {
+		return seed <= UT32_MAX &&
+			(RZ_STR_EQ(name, API_HASH_ALGO_MURMUR3) || RZ_STR_EQ(name, API_HASH_ALGO_XXHASH32));
 	}
 	for (size_t i = 0; i < RZ_ARRAY_SIZE(builtin_algos); i++) {
 		if (RZ_STR_EQ(name, builtin_algos[i].name)) {
 			return true;
 		}
 	}
-	return rz_hash_plugin_by_name(hash, name) != NULL;
+	const RzHashPlugin *plugin = rz_hash_plugin_by_name(hash, name);
+	if (!plugin) {
+		return false;
+	}
+	void *ctx = plugin->context_new();
+	if (!ctx) {
+		return false;
+	}
+	RzHashSize dsize = plugin->digest_size(ctx);
+	plugin->context_free(ctx);
+	return dsize == sizeof(ut32) || dsize == sizeof(ut64);
 }
 
 static bool api_hash_parse_algo_filter(RZ_NULLABLE const char *algo_name, ut32 opt_seed,
@@ -727,19 +758,38 @@ static bool api_hash_parse_algo_filter(RZ_NULLABLE const char *algo_name, ut32 o
 	}
 	const char *colon = strchr(algo_name, ':');
 	if (colon) {
+		if (colon == algo_name) {
+			RZ_LOG_ERROR("api_hash: empty algorithm name in '%s'\n", algo_name);
+			return false;
+		}
+		const char *seed_str = colon + 1;
+		if (RZ_STR_ISEMPTY(seed_str) || isspace((unsigned char)seed_str[0]) ||
+			seed_str[0] == '-' || seed_str[0] == '+') {
+			RZ_LOG_ERROR("api_hash: invalid seed '%s'\n", seed_str);
+			return false;
+		}
+		errno = 0;
 		char *end = NULL;
-		unsigned long long val = strtoull(colon + 1, &end, 0);
-		if (!end || end == colon + 1 || *end != '\0') {
-			RZ_LOG_ERROR("api_hash: invalid seed '%s'\n", colon + 1);
+		unsigned long long val = strtoull(seed_str, &end, 0);
+		if (errno == ERANGE || !end || end == seed_str || *end != '\0') {
+			RZ_LOG_ERROR("api_hash: invalid seed '%s'\n", seed_str);
 			return false;
 		}
 		*out_seed = (ut64)val;
 		*out_has_seed = true;
 		*out_base = rz_str_ndup(algo_name, (size_t)(colon - algo_name));
+	} else {
+		*out_base = rz_str_dup(algo_name);
+	}
+	if (!*out_base) {
+		return false;
+	}
+	if (RZ_STR_EQ(*out_base, API_HASH_ALGO_MURMUR3_SH)) {
+		free(*out_base);
+		*out_base = rz_str_dup(API_HASH_ALGO_MURMUR3);
 		return *out_base != NULL;
 	}
-	*out_base = rz_str_dup(algo_name);
-	return *out_base != NULL;
+	return true;
 }
 
 static bool api_hash_compute_raw(const RzHashPlugin *plugin, void *ctx, ApiHashReadMode mode,
@@ -1087,7 +1137,8 @@ static bool api_hash_load_export_sdb_dir(ApiHashDict *dict, const char *dir_path
 	RzListIter *it;
 	char *fname;
 	rz_list_foreach (files, it, fname) {
-		if (rz_str_endswith_icase(fname, API_HASH_TXT_EXT)) {
+		if (rz_str_endswith_icase(fname, API_HASH_TXT_EXT) &&
+			!rz_str_endswith_icase(fname, API_HASH_SDB_TXT_EXT)) {
 			char *wl_path = rz_file_path_join(dir_path, fname);
 			if (wl_path) {
 				loaded_any |= api_hash_load_wordlist(dict, wl_path, filter_stem);
@@ -1548,7 +1599,7 @@ RZ_API RZ_OWN RzCoreApiHashDb *rz_core_api_hash_db_new(RZ_NONNULL RzCore *core,
 	}
 	bool in_rzah = !select_all && rzah_dbs_has_algo(rzah_dbs, algo_base, filter_seed, has_seed);
 	bool has_builtin = false;
-	if (select_all || !in_rzah || api_hash_is_builtin_name(core->hash, algo_base)) {
+	if (select_all || !in_rzah || api_hash_is_builtin_compatible(core->hash, algo_base, filter_seed, has_seed)) {
 		has_builtin = api_hash_resolve_algo(core->hash, algo_name, opt_seed, algos);
 	}
 	if (!has_builtin && !in_rzah) {
@@ -1568,6 +1619,9 @@ RZ_API RZ_OWN RzCoreApiHashDb *rz_core_api_hash_db_new(RZ_NONNULL RzCore *core,
 	db->has_seed = has_seed;
 	if (options && RZ_STR_ISNOTEMPTY(options->dll_filter)) {
 		db->dll_filter_stem = api_hash_strip_ext_lower(options->dll_filter);
+		if (!db->dll_filter_stem) {
+			goto err;
+		}
 	}
 
 	if (has_builtin && !rz_pvector_empty(algos)) {
@@ -1723,7 +1777,7 @@ static RzPVector /*<RzCoreApiHashMatch *>*/ *api_hash_resolve_targets(RzCore *co
 	}
 	bool in_rzah = !select_all && rzah_dbs_has_algo(rzah_dbs, algo_base, filter_seed, has_seed);
 	bool has_builtin = false;
-	if (select_all || !in_rzah || api_hash_is_builtin_name(core->hash, algo_base)) {
+	if (select_all || !in_rzah || api_hash_is_builtin_compatible(core->hash, algo_base, filter_seed, has_seed)) {
 		has_builtin = api_hash_resolve_algo(core->hash, algo_name, opt_seed, algos);
 	}
 	if (!has_builtin && !in_rzah) {
@@ -1741,6 +1795,9 @@ static RzPVector /*<RzCoreApiHashMatch *>*/ *api_hash_resolve_targets(RzCore *co
 	}
 	if (options && RZ_STR_ISNOTEMPTY(options->dll_filter)) {
 		dll_filter_stem = api_hash_strip_ext_lower(options->dll_filter);
+		if (!dll_filter_stem) {
+			goto err;
+		}
 	}
 	if (!rz_pvector_empty(rzah_dbs)) {
 		RzahTargetsCtx rctx = {
