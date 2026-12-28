@@ -371,8 +371,8 @@ RZ_API RZ_OWN RzBinDwarfInfo *rz_bin_dwarf_info_from_buf(
 	}
 	RzBinDwarfInfo *info = RZ_NEW0(RzBinDwarfInfo);
 	RET_NULL_IF_FAIL(info);
-	ERR_IF_FAIL(info_init(info));
 	info->R = R;
+	ERR_IF_FAIL(info_init(info));
 
 	DebugInfoContext ctx = {
 		.info = info,

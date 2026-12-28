@@ -190,6 +190,11 @@ static bool test_dwarf_loclists_dump_encoding(void) {
 	mu_assert_notnull(loc_buf, "loc buf");
 	buf_append_le64(loc_buf, 0x0); // begin offset
 	buf_append_le64(loc_buf, 0x10); // end offset
+	buf_append_le16(loc_buf, 9); // expr length
+	buf_append_u8(loc_buf, DW_OP_addr); // operand size comes from the CU encoding
+	buf_append_le64(loc_buf, 0x1122334455667788ULL);
+	buf_append_le64(loc_buf, 0x10); // second entry begin offset
+	buf_append_le64(loc_buf, 0x20); // second entry end offset
 	buf_append_le16(loc_buf, 1); // expr length
 	buf_append_u8(loc_buf, DW_OP_reg0); // expr byte
 	buf_append_le64(loc_buf, 0); // terminator begin
@@ -214,21 +219,23 @@ static bool test_dwarf_loclists_dump_encoding(void) {
 	RzStrBuf sb;
 	rz_strbuf_init(&sb);
 	rz_bin_dwarf_loclists_dump(dw->loclists, dw, &sb);
-	mu_assert_notnull(strstr(rz_strbuf_get(&sb), "DW_OP_reg0"), "expression dumped");
+	mu_assert_notnull(strstr(rz_strbuf_get(&sb), "DW_OP_addr 0x1122334455667788"),
+		"expression dumped with the CU encoding");
 	rz_strbuf_fini(&sb);
 
 	// Must not NULL-dereference when dw->info or dw->info->location_encoding is NULL
+	const char *expected_lines = "(0x1000, 0x1010)\t\n\t(0x1010, 0x1020)\t\n";
 	RzBinDWARF dw_no_info = { .loclists = dw->loclists };
 	rz_strbuf_init(&sb);
 	rz_bin_dwarf_loclists_dump(dw->loclists, &dw_no_info, &sb);
-	mu_assert_notnull(strstr(rz_strbuf_get(&sb), "(0x1000, 0x1010)"), "range dumped without info");
+	mu_assert_notnull(strstr(rz_strbuf_get(&sb), expected_lines), "ranges dumped without info");
 	rz_strbuf_fini(&sb);
 
 	RzBinDwarfInfo empty_info = { 0 };
 	RzBinDWARF dw_no_enc = { .loclists = dw->loclists, .info = &empty_info };
 	rz_strbuf_init(&sb);
 	rz_bin_dwarf_loclists_dump(dw->loclists, &dw_no_enc, &sb);
-	mu_assert_notnull(strstr(rz_strbuf_get(&sb), "(0x1000, 0x1010)"), "range dumped without location_encoding");
+	mu_assert_notnull(strstr(rz_strbuf_get(&sb), expected_lines), "ranges dumped without location_encoding");
 	rz_strbuf_fini(&sb);
 
 	// Also verify missing encoding entry (enc == NULL) still emits newline cleanly
@@ -236,7 +243,7 @@ static bool test_dwarf_loclists_dump_encoding(void) {
 	dw->info->location_encoding = ht_up_new(NULL, NULL);
 	rz_strbuf_init(&sb);
 	rz_bin_dwarf_loclists_dump(dw->loclists, dw, &sb);
-	mu_assert_notnull(strstr(rz_strbuf_get(&sb), "(0x1000, 0x1010)"), "range dumped with missing enc");
+	mu_assert_notnull(strstr(rz_strbuf_get(&sb), expected_lines), "ranges dumped with missing enc");
 	rz_strbuf_fini(&sb);
 	ht_up_free(dw->info->location_encoding);
 	dw->info->location_encoding = saved_enc;
@@ -252,6 +259,7 @@ static bool test_dwarf_cross_cu_sibling(void) {
 	//   1: DW_TAG_compile_unit (children), no attrs
 	//   2: DW_TAG_base_type (no children), DW_AT_name (string), DW_AT_sibling (ref_addr)
 	//   3: DW_TAG_base_type (no children), DW_AT_name (string)
+	//   4: DW_TAG_base_type (children), DW_AT_name (string), DW_AT_sibling (ref_addr)
 	const ut8 abbrev_raw[] = {
 		1, DW_TAG_compile_unit, DW_CHILDREN_yes,
 		0, 0,
@@ -261,6 +269,10 @@ static bool test_dwarf_cross_cu_sibling(void) {
 		0, 0,
 		3, DW_TAG_base_type, DW_CHILDREN_no,
 		DW_AT_name, DW_FORM_string,
+		0, 0,
+		4, DW_TAG_base_type, DW_CHILDREN_yes,
+		DW_AT_name, DW_FORM_string,
+		DW_AT_sibling, DW_FORM_ref_addr,
 		0, 0,
 		0
 	};
@@ -293,20 +305,24 @@ static bool test_dwarf_cross_cu_sibling(void) {
 	buf_append_le32(info_buf, 0); // abbrev offset
 	buf_append_u8(info_buf, 8); // address size
 	buf_append_u8(info_buf, 1); // compile_unit
-	buf_append_u8(info_buf, 2); // base_type "t2" with valid in-CU DW_AT_sibling
+	buf_append_u8(info_buf, 4); // base_type "t2" (with child) and valid in-CU DW_AT_sibling
 	buf_append_cstr(info_buf, "t2");
 	ut64 valid_sibling_pos = rz_buf_size(info_buf);
 	buf_append_le32(info_buf, 0); // patched to point to "t3" in CU1
-	ut64 cu1_die2_off = rz_buf_size(info_buf);
+	ut64 cu1_child_off = rz_buf_size(info_buf);
+	buf_append_u8(info_buf, 3); // base_type "t2_child" (must be skipped by sibling)
+	buf_append_cstr(info_buf, "t2_child");
+	buf_append_u8(info_buf, 0); // end t2 children
+	ut64 cu1_t3_off = rz_buf_size(info_buf);
 	buf_append_u8(info_buf, 3); // base_type "t3"
 	buf_append_cstr(info_buf, "t3");
 	buf_append_u8(info_buf, 0); // end CU1
 	rz_buf_write_le32_at(info_buf, cu1_start, (ut32)(rz_buf_size(info_buf) - cu1_start - 4));
 
 	// Patch CU0 DIE's sibling to point to CU1's DIE at index 2 (> die->index and < CU0 len)
-	// so the cross-CU backing-array check is exercised, and CU1 DIE's sibling to valid in-CU DIE
-	rz_buf_write_le32_at(info_buf, cross_sibling_pos, (ut32)cu1_die2_off);
-	rz_buf_write_le32_at(info_buf, valid_sibling_pos, (ut32)cu1_die2_off);
+	// so the cross-CU backing-array check is exercised, and CU1 DIE's sibling to skip t2_child
+	rz_buf_write_le32_at(info_buf, cross_sibling_pos, (ut32)cu1_child_off);
+	rz_buf_write_le32_at(info_buf, valid_sibling_pos, (ut32)cu1_t3_off);
 
 	RzBinDWARF *dw = RZ_NEW0(RzBinDWARF);
 	mu_assert_notnull(dw, "dw alloc");
@@ -328,6 +344,8 @@ static bool test_dwarf_cross_cu_sibling(void) {
 	mu_assert_notnull(ht_sp_find(debug_info->base_types_by_name, "t0", NULL), "t0 parsed");
 	mu_assert_notnull(ht_sp_find(debug_info->base_types_by_name, "t1", NULL), "t1 parsed");
 	mu_assert_notnull(ht_sp_find(debug_info->base_types_by_name, "t2", NULL), "t2 parsed");
+	mu_assert_null(ht_sp_find(debug_info->base_types_by_name, "t2_child", NULL), "t2_child skipped");
+	mu_assert_false(rz_set_u_contains(debug_info->visited, cu1_child_off), "t2_child not visited");
 	mu_assert_notnull(ht_sp_find(debug_info->base_types_by_name, "t3", NULL), "t3 parsed");
 
 	rz_buf_free(info_buf);
