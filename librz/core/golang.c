@@ -6,10 +6,6 @@
 
 #define GO_MAX_STRING_SIZE             0x4000
 #define GO_MAX_TABLE_SIZE              0x10000
-#define GO_STR_MIN_BUF_CAP             256
-#define GO_STR_MIN_FLAG_LEN            5
-#define GO_STR_MIN_CODEPOINTS          2
-#define GO_STR_UNSET_BATCH_SIZE        16
 #define GO_PCLNTAB_HDR_PREFIX_SIZE     8
 #define GO_PCLNTAB_HDR_MIN_SIZE        16
 #define GO_PCLNTAB_MAX_NFUNC           0x100000
@@ -311,6 +307,45 @@ static bool is_pclntab_valid(const GoPcLnTab *pclntab) {
 }
 #undef is_addr_outside
 
+/**
+ * \brief Checks whether a Go runtime or stdlib symbol is known to never return.
+ *
+ * \param name Unfiltered Go symbol name from pclntab
+ * \return true if the symbol terminates execution without returning to its caller
+ */
+static bool rz_golang_is_noreturn_symbol(const char *name) {
+	if (name[0] != 'r' && name[0] != 'o' && name[0] != 's') {
+		return false;
+	}
+	if (strstr(name, ".func") || strstr(name, ".deferwrap")) {
+		return false;
+	}
+	if (!strncmp(name, "runtime.panic", 13)) {
+		return strncmp(name + 13, "Check", 5) != 0;
+	}
+	if (!strncmp(name, "runtime.goPanic", 15)) {
+		return true;
+	}
+	const char *noreturn_syms[] = {
+		"runtime.gopanic",
+		"runtime.throw",
+		"runtime.fatalthrow",
+		"runtime.fatal",
+		"runtime.fatalpanic",
+		"runtime.exit",
+		"os.Exit",
+		"syscall.Exit",
+	};
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(noreturn_syms); i++) {
+		size_t len = strlen(noreturn_syms[i]);
+		if (!strncmp(name, noreturn_syms[i], len) &&
+			(name[len] == '\0' || !strcmp(name + len, ".abi0") || !strcmp(name + len, ".abiinternal"))) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void add_new_func_symbol(RzCore *core, const char *name, ut64 io_vaddr, ut64 file_vaddr) {
 	RzBinFile *bf = rz_bin_cur(core->bin);
 	if (!bf || !bf->o || !bf->o->symbols) {
@@ -334,7 +369,7 @@ static void add_new_func_symbol(RzCore *core, const char *name, ut64 io_vaddr, u
 	if (RZ_STR_EQ(name, "main.main")) {
 		rz_flag_set(core->flags, "main", io_vaddr, 1);
 	}
-	if (rz_analysis_noreturn_at_name(core->analysis, name)) {
+	if (rz_golang_is_noreturn_symbol(name)) {
 		rz_analysis_noreturn_add(core->analysis, NULL, io_vaddr);
 	}
 }
@@ -1337,7 +1372,6 @@ RZ_API bool rz_core_analysis_recover_golang_functions(RzCore *core) {
 	}
 
 	if (!pclntab.file_vaddr) {
-		golang_load_types_fallback(core, o);
 		rz_core_notify_done(core, "Could not find go pclntab section");
 		return false;
 	}
@@ -1345,7 +1379,6 @@ RZ_API bool rz_core_analysis_recover_golang_functions(RzCore *core) {
 	pclntab.text_start = pclntab.file_text_start ? (pclntab.file_text_start + pclntab.baddr_shift) : 0;
 
 	if (0 > rz_io_nread_at(core->io, pclntab.vaddr, header, sizeof(header))) {
-		golang_load_types_fallback(core, o);
 		RZ_LOG_ERROR("Failed to read gopclntab at address %" PFMT64x "\n", pclntab.vaddr);
 		return false;
 	} else if (header[4] != 0 || header[5] != 0 ||
@@ -1360,6 +1393,21 @@ RZ_API bool rz_core_analysis_recover_golang_functions(RzCore *core) {
 	pclntab.quantum = header[6];
 	pclntab.ptrsize = header[7];
 	ut32 orig_ptrsize = header[7];
+
+	if (pclntab.size <= GO_PCLNTAB_FULL_BUF_MAX) {
+		ut8 *buf = malloc((size_t)pclntab.size);
+		if (buf) {
+			int nread = rz_io_nread_at(core->io, pclntab.vaddr, buf, (int)pclntab.size);
+			if (nread >= (int)GO_PCLNTAB_HDR_MIN_SIZE) {
+				pclntab.full_win.buf = buf;
+				pclntab.full_win.base = pclntab.vaddr;
+				pclntab.full_win.size = (ut64)nread;
+				pclntab.full_win.cap = (ut32)pclntab.size;
+			} else {
+				free(buf);
+			}
+		}
+	}
 
 	if (pclntab.size <= GO_PCLNTAB_FULL_BUF_MAX) {
 		ut8 *buf = malloc((size_t)pclntab.size);
@@ -1398,7 +1446,6 @@ RZ_API bool rz_core_analysis_recover_golang_functions(RzCore *core) {
 			: core_recover_golang_functions_go_1_16(core, &pclntab);
 	} else {
 		ut32 magic = rz_read_be32(header);
-		golang_load_types_fallback(core, o);
 		pclntab_fini(&pclntab);
 		rz_core_notify_error(core, "Invalid go pclntab (unknown version: 0x%x). Please open an issue.", magic);
 		return false;
