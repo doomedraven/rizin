@@ -254,10 +254,7 @@ static inline void fix_size_from_format(const RzCorePrintFormatType format, ut8 
 	*size = sizes[*size];
 }
 
-static inline bool len_fixup(RzCore *core, ut64 *addr, int *len) {
-	if (!len) {
-		return false;
-	}
+static inline bool len_fixup(RzCore *core, ut64 *addr, RZ_NONNULL int *len) {
 	bool is_positive = *len > 0;
 	ut64 abs_len = *len < 0 ? (ut64)(-(st64)*len) : (ut64)*len;
 	if (abs_len > core->blocksize_max || abs_len > ST32_MAX) {
