@@ -30,6 +30,7 @@ typedef struct {
 	const char *cmd;
 	ut64 max_bytes;
 	bool has_page_opts;
+	bool has_page_limit;
 	ut64 page_offset;
 	ut64 page_limit;
 	const char *fields[RPC_MAX_FIELDS];
@@ -231,11 +232,27 @@ static void rpc_write_json_projected(RZ_NONNULL PJ *pj, RZ_NONNULL const RzJson 
 		rz_json_to_pj(node, pj, false);
 		return;
 	}
+	if (n_fields > RPC_MAX_FIELDS) {
+		n_fields = RPC_MAX_FIELDS;
+	}
+	const RzJson *matched[RPC_MAX_FIELDS] = { 0 };
+	size_t found = 0;
+	for (const RzJson *child = node->children.first; child && found < n_fields; child = child->next) {
+		if (!child->key) {
+			continue;
+		}
+		for (size_t i = 0; i < n_fields; i++) {
+			if (!matched[i] && child->key[0] == fields[i][0] && !strcmp(child->key, fields[i])) {
+				matched[i] = child;
+				found++;
+				break;
+			}
+		}
+	}
 	pj_o(pj);
 	for (size_t i = 0; i < n_fields; i++) {
-		const RzJson *child = rz_json_get(node, fields[i]);
-		if (child) {
-			rz_json_to_pj(child, pj, true);
+		if (matched[i]) {
+			rz_json_to_pj(matched[i], pj, true);
 		}
 	}
 	pj_end(pj);
@@ -263,6 +280,7 @@ static bool rpc_extract_common_opts(RZ_NONNULL const RzJson *params, RZ_NONNULL 
 			return false;
 		}
 		opts->page_limit = (ut64)lim_node->num.s_value;
+		opts->has_page_limit = true;
 		opts->has_page_opts = true;
 	}
 	const RzJson *fields_node = rz_json_get(params, "fields");
@@ -430,7 +448,7 @@ static void rpc_write_cmdj_array(RZ_NONNULL PJ *pj, RZ_NONNULL const RzJson *arr
 			pj_a(chunk_pj);
 		}
 		for (; it && item_pj; it = it->next) {
-			if (limit > 0 && returned >= limit) {
+			if (opts->has_page_limit && returned >= limit) {
 				has_more = true;
 				break;
 			}
@@ -499,7 +517,7 @@ static void rpc_write_cmdj_array(RZ_NONNULL PJ *pj, RZ_NONNULL const RzJson *arr
 	PJ *item_pj = max_bytes > 0 ? pj_new() : NULL;
 	pj_a(arr_pj);
 	for (; it; it = it->next) {
-		if (limit > 0 && returned >= limit) {
+		if (opts->has_page_limit && returned >= limit) {
 			has_more = true;
 			break;
 		}
@@ -1213,6 +1231,11 @@ static RZ_OWN char *rpc_read_message(RZ_NONNULL FILE *in, RZ_NONNULL RZ_OUT bool
 				*err_out = true;
 				return NULL;
 			}
+			if (memchr(payload, '\0', (size_t)content_len)) {
+				free(payload);
+				*err_out = true;
+				return NULL;
+			}
 			payload[content_len] = '\0';
 			return payload;
 		}
@@ -1251,7 +1274,9 @@ RZ_API int rz_core_rpc_loop(RZ_NONNULL RzCore *core, RZ_NONNULL FILE *in, RZ_NON
 		}
 		bool should_exit = false;
 		bool stream_io_err = false;
+		rz_interrupt_break_push(core->intr, NULL, NULL);
 		char *resp = rpc_dispatch_ex(core, req, &should_exit, out, framed, &stream_io_err);
+		rz_interrupt_break_pop(core->intr);
 		free(req);
 		if (stream_io_err) {
 			free(resp);

@@ -3070,6 +3070,18 @@ bool test_core_rpc_dispatch_and_framing(void) {
 	mu_assert_notnull(strstr(resp, "-32602"), "io.write mid-padding base64 invalid params");
 	free(resp);
 
+	// Content-Length frame containing embedded NUL must be rejected as framing error
+	FILE *nul_in = tmpfile();
+	FILE *nul_out = tmpfile();
+	mu_assert_notnull(nul_in, "nul tmpfile in");
+	mu_assert_notnull(nul_out, "nul tmpfile out");
+	const char nul_frame[] = "Content-Length: 45\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\"}\0BAD";
+	fwrite(nul_frame, 1, sizeof(nul_frame) - 1, nul_in);
+	rewind(nul_in);
+	mu_assert_eq(rz_core_rpc_loop(core, nul_in, nul_out), 1, "embedded NUL frame rejected");
+	fclose(nul_in);
+	fclose(nul_out);
+
 	rz_core_free(core);
 	mu_end;
 }
@@ -3266,6 +3278,17 @@ static bool test_core_rpc_pagination_and_streaming(void) {
 	mu_assert_notnull(strstr(buf, "\"chunks\":0"), "empty streamed array emits 0 chunks");
 
 	free(buf);
+
+	// limit: 0 must return 0 items (total-count probe) rather than all items
+	char *lim0 = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":404,\"method\":\"cmdj\",\"params\":{\"cmd\":\"flj\",\"limit\":0}}",
+		&should_exit);
+	mu_assert_notnull(lim0, "limit 0 resp");
+	mu_assert_notnull(strstr(lim0, "\"returned\":0"), "limit 0 returned 0");
+	mu_assert_notnull(strstr(lim0, "\"has_more\":true"), "limit 0 has_more true");
+	mu_assert_notnull(strstr(lim0, "\"data\":[]"), "limit 0 empty data array");
+	free(lim0);
+
 	rz_core_free(core);
 	mu_end;
 }
