@@ -229,9 +229,54 @@ static bool test_rust_arm64_unaligned_gap_recovery(void) {
 	mu_end;
 }
 
+static bool test_rust_x64_push_imm8_pop_not_clobbered(void) {
+	ut8 *mem = calloc(1, RUST_TEST_MEM_SIZE);
+	mu_assert_notnull(mem, "alloc mem");
+
+	const char *s = "push_pop_str1";
+	const ut64 s_va = RUST_TEST_RODATA_VA;
+	memcpy(mem + s_va, s, strlen(s));
+
+	ut64 pc = RUST_TEST_TEXT_VA;
+	ut8 *p = mem + RUST_TEST_TEXT_VA;
+
+	/* push len(s); pop rdx; lea rax, [rip+s]; ret */
+	*p++ = 0x6a;
+	*p++ = (ut8)strlen(s);
+	*p++ = 0x5a; /* pop rdx */
+	pc += 3;
+	size_t n = emit_x64_lea_rax_rip(p, pc, s_va);
+	p += n;
+	*p++ = 0xc3; /* ret */
+	ut64 bb_size = (ut64)(p - (mem + RUST_TEST_TEXT_VA));
+
+	RzCore *core = rust_test_core_new("x86", mem, RUST_TEST_MEM_SIZE);
+	free(mem);
+	mu_assert_notnull(core, "rust_test_core_new x86 push/pop");
+
+	RzAnalysisFunction *fcn = rz_analysis_create_function(core->analysis, "sym.test_push_pop",
+		RUST_TEST_TEXT_VA, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb = rz_analysis_create_block(core->analysis, RUST_TEST_TEXT_VA, bb_size);
+	mu_assert_notnull(fcn, "create push/pop fcn");
+	mu_assert_notnull(bb, "create push/pop bb");
+	rz_analysis_block_analyze_ops(bb);
+	rz_analysis_function_add_block(fcn, bb);
+	rz_analysis_block_unref(bb);
+
+	RzCoreRustInfo *info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover x64 push/pop metadata");
+	mu_assert_eq(info->code_strings_recovered, 1, "push imm8; pop rdx followed by lea rax recovered");
+	mu_assert_notnull(rz_flag_get_i(core->flags, s_va), "push/pop string flagged");
+
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_rust_metadata_api_edge_cases);
 	mu_run_test(test_rust_x64_indirect_jmp_resets_stack_slots);
+	mu_run_test(test_rust_x64_push_imm8_pop_not_clobbered);
 	mu_run_test(test_rust_arm64_unaligned_gap_recovery);
 	return tests_passed != tests_run;
 }

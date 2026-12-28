@@ -1572,13 +1572,20 @@ static void scan_x64_analyzed_fcns(RustRecoverCtx *ctx, RzVector /*<RustMemRange
 		RustStackSlot slots[RUST_TRACK_STACK_SLOTS] = { 0 };
 		if (bb->ninstr > 0 && bb->size <= UT16_MAX &&
 			bb->op_pos && (size_t)(bb->ninstr - 1) <= bb->op_pos_size) {
+			ut64 min_off = 0;
 			for (int idx = 0; idx < bb->ninstr; idx++) {
 				ut16 off = rz_analysis_block_get_op_offset(bb, idx);
 				if (off >= avail) {
 					break;
 				}
-				scan_x64_insn_window(ctx, bb->addr + off, bb_buf + off,
+				if ((ut64)off < min_off) {
+					continue;
+				}
+				size_t dec_sz = scan_x64_insn_window(ctx, bb->addr + off, bb_buf + off,
 					avail - off, regs, slots);
+				if (dec_sz > 0) {
+					min_off = (ut64)off + dec_sz;
+				}
 			}
 		} else {
 			for (ut64 off = 0; off < avail;) {
