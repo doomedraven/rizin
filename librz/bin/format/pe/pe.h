@@ -236,6 +236,9 @@ RZ_IPI void pe_scan_embedded_payloads(RZ_BORROW RZ_NONNULL RzBuffer *buf, ut64 o
 	RZ_NONNULL const char *source, RZ_NONNULL RzVector /*<PeEmbeddedPayload>*/ *out);
 RZ_IPI RZ_OWN RzStructuredData *pe_payloads_to_structure(RZ_NULLABLE const RzVector /*<PeEmbeddedPayload>*/ *payloads);
 
+// pe_create.c
+RZ_IPI RZ_OWN RzBuffer *pe32_create(RZ_NULLABLE RzBin *bin, RZ_NULLABLE const ut8 *code, int codelen, RZ_NULLABLE const ut8 *data, int datalen, RZ_NONNULL RzBinArchOptions *opt);
+RZ_IPI RZ_OWN RzBuffer *pe64_create(RZ_NULLABLE RzBin *bin, RZ_NULLABLE const ut8 *code, int codelen, RZ_NULLABLE const ut8 *data, int datalen, RZ_NONNULL RzBinArchOptions *opt);
 #endif
 
 #define PeObj struct PE_(obj_t)
