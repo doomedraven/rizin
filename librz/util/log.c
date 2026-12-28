@@ -82,7 +82,10 @@ RZ_API void rz_log_set_level(RzLogLevel level) {
  */
 RZ_API RzLogLevel rz_log_get_level() {
 	log_init();
-	return logcfg.level;
+	rz_th_lock_enter(logcfg.lock);
+	RzLogLevel level = logcfg.level;
+	rz_th_lock_leave(logcfg.lock);
+	return level;
 }
 
 /**
@@ -208,8 +211,9 @@ RZ_API void rz_log_del_callback(RZ_NULLABLE RzLogCallback cbfunc) {
  * configured log level suppresses normal output (such as RZ_LOGLVL_NONE),
  * while messages below RZ_LOGLVL_WARN follow the configured log level.
  *
- * Observers are invoked while holding the internal log lock and must not
- * re-enter rz_log* or rz_log_*_observer().
+ * Observers are snapshotted under the internal log lock and invoked after
+ * releasing it, so observers may safely acquire their own locks or call
+ * rz_log_*_observer() without deadlocking.
  *
  * \param observer Callback invoked with log level, unprefixed message, and \p user
  * \param user Opaque user pointer passed to \p observer
@@ -287,20 +291,19 @@ RZ_API void rz_vlog(const char *funcname, const char *filename,
 	const char *fmtstr, va_list args) {
 	log_init();
 
+	rz_th_lock_enter(logcfg.lock);
 	bool quiet = is_log_quiet(level);
-	if (quiet && (out || level < RZ_LOGLVL_WARN || level == RZ_LOGLVL_NONE)) {
+	if (quiet && (out || level < RZ_LOGLVL_WARN || !logcfg.observers)) {
 		// Don't print if output level is lower than current level
 		// Don't ignore fatal/trap errors
+		rz_th_lock_leave(logcfg.lock);
 		return;
 	}
-	if (quiet) {
-		rz_th_lock_enter(logcfg.lock);
-		bool has_observers = logcfg.observers != NULL;
-		rz_th_lock_leave(logcfg.lock);
-		if (!has_observers) {
-			return;
-		}
+	if (!tag) {
+		tag = RZ_BETWEEN(0, level, (RZ_LOGLVL_SIZE - 1)) ? logcfg.tags[level] : "";
 	}
+	bool show_sources = logcfg.show_sources;
+	rz_th_lock_leave(logcfg.lock);
 
 	// copy args only if we print the log
 	va_list args_copy;
@@ -310,20 +313,21 @@ RZ_API void rz_vlog(const char *funcname, const char *filename,
 	RzStrBuf sb;
 	rz_strbuf_init(&sb);
 
-	if (!tag) {
-		tag = RZ_BETWEEN(0, level, (RZ_LOGLVL_SIZE - 1)) ? logcfg.tags[level] : "";
-	}
 	rz_strbuf_append(&sb, tag);
 	if (*tag) {
 		rz_strbuf_append(&sb, ": ");
 	}
-	if (logcfg.show_sources) {
+	if (show_sources) {
 		rz_strbuf_appendf(&sb, "%s in %s:%i: ", funcname, filename, lineno);
 	}
 	size_t msg_offset = rz_strbuf_length(&sb);
 	rz_strbuf_vappendf(&sb, fmtstr, args);
 
 	char *output_buf = rz_strbuf_drain_nofree(&sb);
+	if (!output_buf) {
+		va_end(args_copy);
+		return;
+	}
 
 	// critical section
 	rz_th_lock_enter(logcfg.lock);
@@ -344,11 +348,20 @@ RZ_API void rz_vlog(const char *funcname, const char *filename,
 	}
 	va_end(args_copy);
 
-	if (!out) {
-		RzListIter *it;
-		log_observer_entry_t *obs;
-		rz_list_foreach (logcfg.observers, it, obs) {
-			obs->cb(level, output_buf + msg_offset, obs->user);
+	log_observer_entry_t stack_observers[8];
+	log_observer_entry_t *obs_snapshot = stack_observers;
+	size_t obs_count = 0;
+	if (!out && logcfg.observers) {
+		size_t n = rz_list_length(logcfg.observers);
+		if (n > RZ_ARRAY_SIZE(stack_observers)) {
+			obs_snapshot = RZ_NEWS(log_observer_entry_t, n);
+		}
+		if (obs_snapshot) {
+			RzListIter *it;
+			log_observer_entry_t *obs;
+			rz_list_foreach (logcfg.observers, it, obs) {
+				obs_snapshot[obs_count++] = *obs;
+			}
 		}
 	}
 
@@ -359,7 +372,19 @@ RZ_API void rz_vlog(const char *funcname, const char *filename,
 	}
 
 #if RZ_BUILD_DEBUG
-	if (level >= logcfg.abortlevel && level != RZ_LOGLVL_NONE) {
+	bool should_abort = level >= logcfg.abortlevel && level != RZ_LOGLVL_NONE;
+#endif
+	rz_th_lock_leave(logcfg.lock);
+
+	for (size_t i = 0; i < obs_count; i++) {
+		obs_snapshot[i].cb(level, output_buf + msg_offset, obs_snapshot[i].user);
+	}
+	if (obs_snapshot != stack_observers) {
+		free(obs_snapshot);
+	}
+
+#if RZ_BUILD_DEBUG
+	if (should_abort) {
 		// this will abort the execution
 		// rz_sys_breakpoint is going to be called so we must flush buffers.
 		fflush(stdout);
@@ -367,7 +392,6 @@ RZ_API void rz_vlog(const char *funcname, const char *filename,
 		rz_sys_breakpoint();
 	}
 #endif
-	rz_th_lock_leave(logcfg.lock);
 	free(output_buf);
 }
 

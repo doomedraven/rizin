@@ -37,8 +37,9 @@ typedef void (*RzLogCallback)(const char *output, const char *funcname, const ch
  * configured log level suppresses normal output (e.g. RZ_LOGLVL_NONE); lower
  * levels follow the configured log level.
  *
- * Invoked while holding the internal log lock; implementations must not
- * re-enter rz_log* or rz_log_*_observer().
+ * Observers are snapshotted under the internal log lock and invoked after
+ * releasing it, so implementations may safely acquire their own locks or call
+ * rz_log_*_observer() without deadlocking.
  */
 typedef void (*RzLogObserver)(RzLogLevel level, const char *msg, void *user);
 
