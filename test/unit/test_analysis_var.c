@@ -1094,7 +1094,6 @@ static bool test_rz_analysis_function_derive_type(void) {
 	mu_end;
 }
 
-
 static bool test_rz_analysis_var_byname_index(void) {
 	RzCore *core = rz_core_new();
 	mu_assert_notnull(core, "core");
