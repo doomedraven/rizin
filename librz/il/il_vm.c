@@ -139,9 +139,18 @@ RZ_API ut32 rz_il_vm_get_pc_len(RzILVM *vm) {
 /**
  * \brief Enable or disable VM event recording during evaluation.
  *
- * When disabled, event objects are not allocated or pushed to `vm->events`
- * during evaluation, while exception halting (`vm->halt_exceptions`) still
- * remains active.
+ * When disabled, non-halting event objects are not allocated or pushed to
+ * `vm->events` during evaluation and pre-write memory/variable reads for old
+ * values are skipped. Exception halting (`vm->halt_exceptions`) remains active,
+ * and halting exception events are still recorded in `vm->events` so callers
+ * can inspect why the VM halted.
+ *
+ * Helpers explicitly requesting events (such as
+ * rz_analysis_il_vm_step_while_with_events(), rz_core_il_step_until_with_events(),
+ * and rz_core_analysis_il_step_with_events()) temporarily enable recording and
+ * restore the previous setting. Callers that manually call rz_core_il_step(core, 1)
+ * or rz_il_vm_step() and inspect `vm->events` must ensure recording is enabled
+ * beforehand.
  *
  * \param vm Pointer to the VM
  * \param enabled Whether to record VM events during evaluation
