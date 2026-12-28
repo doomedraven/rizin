@@ -340,7 +340,9 @@ static RZ_OWN RzILOpEffect *gr_write(RZ_NULLABLE const char *name, RZ_NONNULL RZ
 #define SEXT5 S32(sext32(I5, 5))
 // the shifts use only the lower 5 bits of the register
 #define R1_COUNT LOGAND(R1V, U32(0x1f))
-#define ZEXT5    U32(I5)
+// the bit instructions of the format IX use only the lower 3 bits of the register
+#define R2_BIT LOGAND(R2V, U32(0x7))
+#define ZEXT5  U32(I5)
 
 #define I16    (V850_word(ctx->x, 2))
 #define SEXT16 S32(sext32(I16, 16))
@@ -626,11 +628,12 @@ static RzAnalysisLiftedILOp lift_bit(const V850AnalysisContext *ctx, V850BitOp o
 			SETGb("PSW", "Z", INV(nth(8, VARL("_val"), BIT_BIT))),
 			STOREW(VARL("_adr"), set_nth(8, VARL("_val"), BIT_BIT, op))));
 	FV(IX_extended1,
-		SEQ4(
+		SEQ5(
 			SETL("_adr", R1V),
 			SETL("_val", LOADW(8, VARL("_adr"))),
-			SETGb("PSW", "Z", INV(inth(8, VARL("_val"), R2V))),
-			STOREW(VARL("_adr"), iset_nth(8, VARL("_val"), R2V, op))));
+			SETL("_bit", R2_BIT),
+			SETGb("PSW", "Z", INV(inth(8, VARL("_val"), VARL("_bit")))),
+			STOREW(VARL("_adr"), iset_nth(8, VARL("_val"), VARL("_bit"), op))));
 	NOT_IMPLEMENTED;
 }
 
@@ -883,7 +886,7 @@ static RzAnalysisLiftedILOp lift_tst1(const V850AnalysisContext *ctx) {
 		SEQ3(
 			SETL("_adr", R1V),
 			SETL("_val", LOADW(8, VARL("_adr"))),
-			SETGb("PSW", "Z", INV(inth(8, VARL("_val"), R2V)))));
+			SETGb("PSW", "Z", INV(inth(8, VARL("_val"), R2_BIT)))));
 	NOT_IMPLEMENTED;
 }
 
