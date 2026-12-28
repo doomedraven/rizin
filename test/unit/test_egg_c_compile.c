@@ -3,6 +3,9 @@
 
 #include <rz_egg.h>
 #include <rz_bin.h>
+#if HAVE_SIGACTION
+#include <signal.h>
+#endif
 #include "minunit.h"
 
 #if defined(__linux__) && defined(__x86_64__)
@@ -24,9 +27,18 @@ static bool test_egg_c_compile_bad_compiler_and_syntax_error(void) {
 	mu_assert_notnull(sys_path, "rz_path_new");
 
 	char *orig_cc = rz_sys_getenv("CC");
+#if HAVE_SIGACTION
+	struct sigaction sa_before;
+	mu_assert_eq(sigaction(SIGCHLD, NULL, &sa_before), 0, "query SIGCHLD before");
+#endif
 	rz_sys_setenv("CC", "rz_nonexistent_compiler_xyz -O1");
 	char *out = rz_egg_compile_c_source("dummy.c", "x86", "linux", 64, sys_path);
 	mu_assert_null(out, "nonexistent compiler fails cleanly");
+#if HAVE_SIGACTION
+	struct sigaction sa_after;
+	mu_assert_eq(sigaction(SIGCHLD, NULL, &sa_after), 0, "query SIGCHLD after");
+	mu_assert_true(sa_after.sa_handler == sa_before.sa_handler, "SIGCHLD handler preserved");
+#endif
 
 	// Whitespace-only CC fails argv parsing cleanly
 	rz_sys_setenv("CC", "   ");

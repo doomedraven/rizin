@@ -5,6 +5,9 @@
 #include <rz_egg.h>
 #include <rz_bin.h>
 #include <rz_util/rz_regex.h>
+#if HAVE_SIGACTION
+#include <signal.h>
+#endif
 
 typedef struct egg_c_config {
 	const char *triplet; ///< `<os>-<arch>-<bits>`
@@ -782,7 +785,21 @@ static bool egg_run_subprocess(const char *executable, const RzPVector /*<char *
 	if (args_ok && extra_argc > 0) {
 		args_ok = argv_push_all(args, extra_args, extra_argc);
 	}
-	if (!args_ok || !rz_subprocess_init()) {
+	if (!args_ok) {
+		free(prog);
+		rz_pvector_free(args);
+		return false;
+	}
+#if HAVE_SIGACTION
+	struct sigaction old_sigchld;
+	int saved_sigchld = sigaction(SIGCHLD, NULL, &old_sigchld);
+#endif
+	if (!rz_subprocess_init()) {
+#if HAVE_SIGACTION
+		if (saved_sigchld == 0) {
+			sigaction(SIGCHLD, &old_sigchld, NULL);
+		}
+#endif
 		free(prog);
 		rz_pvector_free(args);
 		return false;
@@ -814,6 +831,11 @@ static bool egg_run_subprocess(const char *executable, const RzPVector /*<char *
 		rz_subprocess_free(proc);
 	}
 	rz_subprocess_fini();
+#if HAVE_SIGACTION
+	if (saved_sigchld == 0) {
+		sigaction(SIGCHLD, &old_sigchld, NULL);
+	}
+#endif
 	free(prog);
 	rz_pvector_free(args);
 	return ok;
