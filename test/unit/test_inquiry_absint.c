@@ -2269,6 +2269,19 @@ bool test_absint_state_pool_reuse(void) {
 	mu_end;
 }
 
+bool test_absint_driver_main_ch_size(void) {
+	mu_assert_eq(rz_absint_driver_main_ch_size(0), 16, "0 threads clamped to min 16");
+	mu_assert_eq(rz_absint_driver_main_ch_size(1), 16, "1 thread clamped to min 16");
+	mu_assert_eq(rz_absint_driver_main_ch_size(8), 16, "8 threads equals min 16");
+	mu_assert_eq(rz_absint_driver_main_ch_size(9), 18, "9 threads doubles to 18");
+	mu_assert_eq(rz_absint_driver_main_ch_size(20), 40, "20 threads doubles to 40");
+	size_t max_clamped = rz_absint_driver_main_ch_size(SIZE_MAX);
+	mu_assert("clamped size is positive", max_clamped > 0);
+	mu_assert("clamped size is strictly less than SIZE_MAX / 2", max_clamped < SIZE_MAX / 2);
+	mu_assert_eq(rz_absint_driver_main_ch_size(SIZE_MAX / 2), max_clamped, "overflowing thread counts clamp identically");
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_absint_block_resolve_bounds_single);
 	mu_run_test(test_absint_block_resolve_bounds_prepend, false, false);
@@ -2318,6 +2331,7 @@ bool all_tests() {
 	mu_run_test(test_absint_slice_multi_block_loop_and_stack);
 	mu_run_test(test_absint_slice_call_barrier_and_unknown_mem);
 	mu_run_test(test_absint_mem_ro_disjoint_and_slice_edge_cases);
+	mu_run_test(test_absint_driver_main_ch_size);
 	mu_run_test(test_absint_driver, 1);
 	mu_run_test(test_absint_driver, 8);
 	mu_run_test(test_absint_driver, 20);

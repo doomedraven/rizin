@@ -63,9 +63,9 @@ typedef struct interp_driver_message_t {
  * Sizing the ring buffer to at least 2 * n_threads (minimum 16) prevents
  * writer stalls on high-core-count runs while keeping the buffer compact.
  */
-static size_t driver_main_ch_size(size_t n_threads) {
-	if (n_threads > SIZE_MAX / 2) {
-		return n_threads;
+RZ_API size_t rz_absint_driver_main_ch_size(size_t n_threads) {
+	if (n_threads > SIZE_MAX / (2 * sizeof(InterpDriverMessage))) {
+		return SIZE_MAX / sizeof(InterpDriverMessage);
 	}
 	return RZ_MAX(DRIVER_MAIN_CH_MIN_SIZE, n_threads * 2);
 }
@@ -303,7 +303,7 @@ RZ_API bool rz_absint_driver_run(RZ_NONNULL RZ_BORROW RzAbsIntDriverConfig *conf
 	if (!driver.entry_points_ch) {
 		goto err_il_cache;
 	}
-	driver.main_ch = rz_th_ring_buf_new(driver_main_ch_size(config->n_threads), sizeof(InterpDriverMessage));
+	driver.main_ch = rz_th_ring_buf_new(rz_absint_driver_main_ch_size(config->n_threads), sizeof(InterpDriverMessage));
 	if (!driver.main_ch) {
 		goto err_entry_points_ch;
 	}
