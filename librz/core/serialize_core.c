@@ -53,6 +53,7 @@ static const char *config_exclude_load[] = {
 	"cfg.fortunes.clippy",
 	"cfg.fortunes.file",
 	"cfg.json.status", // session-level JSON status envelope for rzpipe/batch consumers
+	"cfg.shell", // security latch; project load must never toggle or re-enable shell escapes
 	"cfg.user", // host/session preference
 	"cmd.bp",
 	"cmd.cprompt",

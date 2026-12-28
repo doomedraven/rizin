@@ -817,6 +817,12 @@ static bool cb_cfgshell(void *user, void *data) {
 	}
 	if (!enable) {
 		core->no_shell = true;
+		if (core->cons && RZ_STR_ISNOTEMPTY(core->cons->pager) && RZ_STR_NE(core->cons->pager, "..")) {
+			rz_config_set(core->config, "scr.pager", "");
+		}
+		if (core->cons && RZ_STR_ISNOTEMPTY(core->cons->teefile)) {
+			rz_config_set(core->config, "scr.tee", "");
+		}
 	}
 	return true;
 }
@@ -2016,6 +2022,10 @@ static bool cb_pager(void *user, void *data) {
 		RZ_LOG_ERROR("usage: scr.pager must be '..' for internal less, or the path to a program in $PATH\n");
 		return false;
 	}
+	if (core->no_shell && RZ_STR_ISNOTEMPTY(node->value) && RZ_STR_NE(node->value, "..")) {
+		RZ_LOG_ERROR("core: external pager is disabled when cfg.shell=false\n");
+		return false;
+	}
 	/* Let cons know we have a new pager. */
 	free(core->cons->pager);
 	core->cons->pager = rz_str_dup(node->value);
@@ -2310,6 +2320,10 @@ static bool cb_consbreak(void *user, void *data) {
 static bool cb_teefile(void *user, void *data) {
 	RzCore *core = (RzCore *)user;
 	RzConfigNode *node = (RzConfigNode *)data;
+	if (core->no_shell && RZ_STR_ISNOTEMPTY(node->value)) {
+		RZ_LOG_ERROR("core: output redirection (scr.tee) is disabled when cfg.shell=false\n");
+		return false;
+	}
 	core->cons->teefile = node->value;
 	return true;
 }

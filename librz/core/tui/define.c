@@ -212,7 +212,11 @@ onemoretime:
 			}
 			rz_cons_clear(core->cons);
 			rz_cons_flush(core->cons);
-			rz_sys_cmdf("man %s", man);
+			if (core->no_shell) {
+				RZ_LOG_ERROR("core: external man viewer is disabled when cfg.shell=false\n");
+			} else {
+				rz_sys_cmdf("man %s", man);
+			}
 			free(man);
 		}
 		rz_cons_any_key(core->cons, NULL);

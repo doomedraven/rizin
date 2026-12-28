@@ -830,6 +830,7 @@ static bool test_serialize_core_config_exclude_load(void) {
 		{ "cmd.times", "!id" },
 		{ "cmd.esil.step", "!id" },
 		{ "cmd.esil.intr", "!id" },
+		{ "cfg.shell", "false" },
 		{ "scr.pager", "/bin/sh" },
 		{ "scr.tee", "/tmp/pwned" },
 		{ "dbg.profile", "/tmp/evil.rr2" },
@@ -921,18 +922,38 @@ bool test_cfg_no_shell(void) {
 	mu_assert_true(rz_config_get_b(core->config, "cfg.shell"), "cfg.shell defaults to true");
 	mu_assert_false(core->no_shell, "no_shell defaults to false");
 
+	// Pre-set external pager & tee before latching cfg.shell=false; both must be cleared on latch.
+	mu_assert_notnull(rz_config_set(core->config, "scr.pager", "/bin/cat"), "pre-set external pager");
+	mu_assert_notnull(rz_config_set(core->config, "scr.tee", "/tmp/rz_no_shell_tee"), "pre-set scr.tee");
 	mu_assert_eq(rz_core_cmd_rzshell(core, "e cfg.shell=false", 0), RZ_CMD_STATUS_OK, "disable cfg.shell");
 	mu_assert_true(core->no_shell, "no_shell latched true");
 	mu_assert_false(rz_config_get_b(core->config, "cfg.shell"), "cfg.shell is false");
+	mu_assert_streq(rz_config_get(core->config, "scr.pager"), "", "external pager cleared on latch");
+	mu_assert_streq(rz_config_get(core->config, "scr.tee"), "", "scr.tee cleared on latch");
 
 	// One-way latch: cannot re-enable
 	mu_assert_false(rz_config_set_b(core->config, "cfg.shell", true), "cannot re-enable via API");
 	mu_assert_true(core->no_shell, "no_shell remains true");
 
-	// Debugger blocked
-	mu_assert_false(rz_config_set_b(core->config, "cfg.debug", true), "cannot enable cfg.debug");
+	// External pager and scr.tee blocked, internal pager ("..") and "" still allowed
+	mu_assert_null(rz_config_set(core->config, "scr.pager", "/bin/sh"), "external pager rejected");
+	mu_assert_notnull(rz_config_set(core->config, "scr.pager", ".."), "internal pager allowed");
+	mu_assert_notnull(rz_config_set(core->config, "scr.pager", ""), "empty pager allowed");
+	mu_assert_null(rz_config_set(core->config, "scr.tee", "/tmp/rz_no_shell_tee"), "scr.tee rejected");
 
-	// Shell escapes blocked
+	// External editor blocked even when interactive + cfg.editor set
+	rz_config_set_b(core->config, "scr.interactive", true);
+	rz_config_set(core->config, "cfg.editor", "true");
+	mu_assert_null(rz_core_editor(core, NULL, "hello"), "rz_core_editor blocked under cfg.shell=false");
+	rz_config_set_b(core->config, "scr.interactive", false);
+
+	// Debugger, debug IO URIs, ood, and setup_debugger blocked
+	mu_assert_false(rz_config_set_b(core->config, "cfg.debug", true), "cannot enable cfg.debug");
+	mu_assert_null(rz_core_file_open(core, "dbg:///bin/true", RZ_PERM_R, 0), "dbg:// URI open blocked");
+	mu_assert_null(rz_core_file_open(core, "self://", RZ_PERM_R, 0), "self:// URI open blocked");
+	mu_assert_false(rz_core_setup_debugger(core, "native", true), "rz_core_setup_debugger blocked");
+
+	// Shell escapes, pipes, redirects, script interpreters (.c, #!), and R! blocked
 	mu_assert_eq(rz_core_cmd_rzshell(core, "!true", 0), RZ_CMD_STATUS_ERROR, "! blocked");
 	mu_assert_eq(rz_core_cmd_rzshell(core, "!!true", 0), RZ_CMD_STATUS_ERROR, "!! blocked");
 	mu_assert_eq(rz_core_cmd_rzshell(core, "echo hi | cat", 0), RZ_CMD_STATUS_ERROR, "| pipe blocked");
@@ -940,10 +961,47 @@ bool test_cfg_no_shell(void) {
 	mu_assert_eq(rz_core_cmd_rzshell(core, "echo hi >> /tmp/rz_no_shell_should_not_exist", 0), RZ_CMD_STATUS_ERROR, ">> redirect blocked");
 	mu_assert_false(rz_file_exists("/tmp/rz_no_shell_should_not_exist"), "redirect target not created");
 	mu_assert_eq(rz_core_cmd_rzshell(core, "#!c", 0), RZ_CMD_STATUS_ERROR, "#! blocked");
+	mu_assert_eq(rz_core_cmd_rzshell(core, "R! id", 0), RZ_CMD_STATUS_ERROR, "R! blocked");
+	mu_assert_false(rz_core_run_script(core, "/nonexistent_rz_no_shell.c"), ".c script execution blocked");
 	mu_assert_eq(rz_core_cmd_command(core, "true"), -1, "rz_core_cmd_command blocked");
+
+	// Project load must not re-enable cfg.shell
+	Sdb *db = sdb_new0();
+	mu_assert_notnull(db, "sdb");
+	rz_serialize_core_save(db, core, NULL);
+	Sdb *cfg_db = sdb_ns(db, "config", false);
+	mu_assert_notnull(cfg_db, "cfg_db");
+	sdb_set(cfg_db, "cfg.shell", "true");
+	mu_assert_true(rz_serialize_core_load(db, core, false, NULL, NULL), "serialize load ok");
+	mu_assert_true(core->no_shell, "project load cannot clear no_shell");
+	mu_assert_false(rz_config_get_b(core->config, "cfg.shell"), "project load cannot re-enable cfg.shell");
+	sdb_free(db);
+
+	// Reopening via ooc must preserve no_shell latch and cfg.shell=false
+	char *tmp_path = rz_file_temp("rz-no-shell-ooc");
+	mu_assert_notnull(tmp_path, "temp path");
+	const ut8 payload[] = { 0x90, 0x90, 0x90, 0xc3 };
+	mu_assert_true(rz_file_dump(tmp_path, payload, (int)sizeof(payload), false), "dump temp file");
+	mu_assert_true(rz_core_file_open_load(core, tmp_path, 0, RZ_PERM_R, false), "open temp file");
+	rz_core_file_reopen_debug(core, NULL);
+	mu_assert_false(rz_config_get_b(core->config, "cfg.debug"), "ood blocked under cfg.shell=false");
+	rz_core_task_sync_begin(&core->tasks);
+	mu_assert_eq(rz_core_cmd0_rzshell(core, "ooc"), RZ_CMD_STATUS_OK, "ooc succeeds");
+	mu_assert_true(core->no_shell, "ooc preserves no_shell");
+	mu_assert_false(rz_config_get_b(core->config, "cfg.shell"), "ooc preserves cfg.shell=false");
+	mu_assert_eq(rz_core_cmd_rzshell(core, "!true", 0), RZ_CMD_STATUS_ERROR, "! still blocked after ooc");
+	rz_core_task_sync_end(&core->tasks);
+	rz_file_rm(tmp_path);
+	free(tmp_path);
 
 	// Normal commands and internal grep (~) still work
 	mu_assert_eq(rz_core_cmd_rzshell(core, "echo ok~ok", 0), RZ_CMD_STATUS_OK, "normal command with ~ grep still works");
+
+	// Direct rz_core_fini + rz_core_init resets no_shell cleanly (no stale struct state)
+	rz_core_fini(core);
+	rz_core_init(core);
+	mu_assert_false(core->no_shell, "rz_core_init resets no_shell");
+	mu_assert_true(rz_config_get_b(core->config, "cfg.shell"), "rz_core_init resets cfg.shell");
 	rz_core_free(core);
 	mu_end;
 }

@@ -924,9 +924,13 @@ static RzCmdStatus open_core_file(RzCore *core, const char *filename) {
 	if (!path) {
 		return RZ_CMD_STATUS_ERROR;
 	}
+	bool no_shell = core->no_shell;
 	rz_core_task_sync_end(&core->tasks);
 	rz_core_fini(core);
 	rz_core_init(core);
+	if (no_shell) {
+		rz_config_set_b(core->config, "cfg.shell", false);
+	}
 	rz_core_task_sync_begin(&core->tasks);
 	if (!rz_core_file_open(core, path, RZ_PERM_R, 0)) {
 		RZ_LOG_ERROR("Cannot open file '%s'\n", path);
