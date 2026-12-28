@@ -125,7 +125,11 @@ RZ_IPI bool reset_state(RzAbsIntInstance *inst, RZ_BORROW RzAbsIntState *state, 
 		inst->config.mem_policy->stack_base != 0 && inst->sp_reg_bits > 0) {
 		ut64 sp_base = inst->config.mem_policy->stack_base;
 		ut32 max_bits = (ut32)(sizeof(ut64) * CHAR_BIT);
-		if (inst->sp_reg_bits >= max_bits || sp_base < (1ULL << inst->sp_reg_bits)) {
+		if (inst->sp_reg_bits == max_bits) {
+			// Match LOAD/STORE bit-63 normalization until #7270 lands.
+			sp_base &= 0x7fffffffffffffffULL;
+		}
+		if (sp_base != 0 && (inst->sp_reg_bits >= max_bits || sp_base < (1ULL << inst->sp_reg_bits))) {
 			RzAbsIntVal *sp_val = ht_up_find(state->globals, inst->sp_reg_hash, NULL);
 			if (sp_val) {
 				RzBitVector sp_bv;
@@ -295,10 +299,6 @@ RZ_API RZ_OWN RzAbsIntState *rz_absint_state_clone(RZ_NONNULL RzAbsIntInstance *
 	r->globals = var_set_clone(iset, state->globals);
 	r->locals = var_set_clone(iset, state->locals);
 	r->lets = var_set_clone(iset, state->lets);
-	if (!r->globals || !r->locals || !r->lets) {
-		rz_absint_state_free(iset, r);
-		return NULL;
-	}
 	r->mem = absint_mem_clone(iset, state->mem);
 	if (!r->globals || !r->locals || !r->lets || !r->mem) {
 		rz_absint_state_free(iset, r);
@@ -412,26 +412,37 @@ RZ_IPI bool join_state(RzAbsIntInstance *inst, RZ_BORROW RZ_INOUT RzAbsIntState 
 	return global_change || local_change || mem_change;
 }
 
+typedef struct var_set_eq_ctx_t {
+	const RzAbsIntInstance *inst;
+	const HtUP /*<RzAbsIntVal *>*/ *b;
+	bool eq;
+} VarSetEqCtx;
+
+static bool var_set_eq_cb(void *user, const ut64 k, const void *v) {
+	VarSetEqCtx *ctx = user;
+	const RzAbsIntVal *av = v;
+	const RzAbsIntVal *bv = ht_up_find((HtUP *)ctx->b, k, NULL);
+	if (!av || !bv || !absint_val_eq(ctx->inst, av, bv)) {
+		ctx->eq = false;
+		return false;
+	}
+	return true;
+}
+
 static bool var_set_eq(const RzAbsIntInstance *inst, const HtUP /*<RzAbsIntVal *>*/ *a, const HtUP /*<RzAbsIntVal *>*/ *b) {
 	if (ht_up_size(a) != ht_up_size(b)) {
 		return false;
 	}
-	RzIterator it = (RzIterator){ 0 };
-	if (!ht_up_as_iter_keys(a, &it)) {
-		return false;
+	if (ht_up_size(a) == 0) {
+		return true;
 	}
-	const ut64 *k;
-	bool eq = true;
-	rz_iterator_foreach(&it, k) {
-		const RzAbsIntVal *av = ht_up_find((HtUP *)a, *k, NULL);
-		const RzAbsIntVal *bv = ht_up_find((HtUP *)b, *k, NULL);
-		if (!av || !bv || !absint_val_eq(inst, av, bv)) {
-			eq = false;
-			break;
-		}
-	}
-	rz_iterator_fini(&it);
-	return eq;
+	VarSetEqCtx ctx = {
+		.inst = inst,
+		.b = b,
+		.eq = true
+	};
+	ht_up_foreach((HtUP *)a, var_set_eq_cb, &ctx);
+	return ctx.eq;
 }
 
 /**

@@ -7766,9 +7766,11 @@ static bool cinquiry_parse_slice_target(RzCore *core, const char *target, RzAbsI
 	if (expr[0] == '[') {
 		expr++;
 		size_t len = strlen(expr);
-		if (len > 0 && expr[len - 1] == ']') {
-			expr[len - 1] = '\0';
+		if (len == 0 || expr[len - 1] != ']') {
+			free(copy);
+			return false;
 		}
+		expr[len - 1] = '\0';
 	}
 	ut32 size = 0;
 	char *colon = strchr(expr, ':');
@@ -7863,7 +7865,9 @@ RZ_API bool rz_core_inquiry_slice(
 	bool ok = false;
 	RzAbsIntResult *res = NULL;
 	RzAbsIntSlice *slice = NULL;
+	rz_interrupt_break_push(core->intr, NULL, NULL);
 	RzAbsIntResultCode code = rz_absint_run(inst, entry_addr, RZ_ABSINT_RESULT_DIMEN_DEFUSE, &res);
+	rz_interrupt_break_pop(core->intr);
 	if (code != RZ_ABSINT_RESULT_OK || !res) {
 		RZ_LOG_ERROR("core: inquiry slice: abstract interpretation failed at 0x%" PFMT64x "\n", entry_addr);
 		goto cleanup;

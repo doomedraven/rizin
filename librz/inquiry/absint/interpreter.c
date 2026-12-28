@@ -379,9 +379,35 @@ static bool addr_in_synthetic_stack(const RzAbsIntInstance *inst, ut64 addr) {
 		return false;
 	}
 	ut64 base = inst->config.mem_policy->stack_base;
+	if (inst->sp_reg_bits == (ut32)(sizeof(ut64) * CHAR_BIT)) {
+		// Match LOAD/STORE bit-63 normalization until #7270 lands.
+		base &= 0x7fffffffffffffffULL;
+	}
+	if (base == 0) {
+		return false;
+	}
 	ut64 lo = base > RZ_ABSINT_STACK_XREF_WINDOW ? base - RZ_ABSINT_STACK_XREF_WINDOW : 0;
 	ut64 hi = UT64_ADD_OVFCHK(base, RZ_ABSINT_STACK_XREF_WINDOW) ? UT64_MAX : base + RZ_ABSINT_STACK_XREF_WINDOW;
 	return addr >= lo && addr <= hi;
+}
+
+static bool addr_range_is_ro(const RzAbsIntInstance *inst, ut64 addr, ut32 n_bits) {
+	const RzAbsIntMemPolicy *policy = inst->config.mem_policy;
+	if (!policy) {
+		return true; // no policy: every load reads from the image
+	}
+	const RzAbsIntROMem *ro_mem = &policy->ro_mem;
+	ut64 size = rz_absint_bits_to_bytes(n_bits);
+	switch (ro_mem->kind) {
+	case RZ_ABSINT_MEM_RO_ALL:
+		return rz_sorted_merged_range_set_disjoint(&ro_mem->all.exclude, addr, size);
+	case RZ_ABSINT_MEM_RO_NONE:
+		return rz_sorted_merged_range_set_contains(&ro_mem->none.include, addr, size);
+	case RZ_ABSINT_MEM_RO_SOME:
+		return rz_sorted_merged_range_set_disjoint(&ro_mem->some.exclude, addr, size) &&
+			rz_sorted_merged_range_set_contains(&ro_mem->some.include, addr, size);
+	}
+	return false;
 }
 
 static void store_abstr_data(
@@ -397,6 +423,10 @@ static void store_abstr_data(
 	if (!addr_is_const) {
 		// Unknown store address: soundly invalidate all tracked writable slots.
 		absint_mem_clear(ctx->inst, ctx->astate->mem);
+		return;
+	}
+	if (n_bits > 0 && addr_range_is_ro(ctx->inst, addr_u64, n_bits)) {
+		// Keep RO image memory and tracked writable slots strictly disjoint.
 		return;
 	}
 	absint_mem_store(ctx->inst, ctx->astate, addr_u64, n_bits, src);
@@ -415,29 +445,12 @@ static EvalResult load_abstr_data(
 		return EVAL_RESULT_OK;
 	}
 	ut64 ld_addr = rz_bv_to_ut64(addr);
-	if (absint_mem_is_tracked(inst) && absint_mem_load(inst, ctx->astate, ld_addr, (ut32)n_bits, out)) {
-		return EVAL_RESULT_OK;
-	}
-	const RzAbsIntMemPolicy *policy = inst->config.mem_policy;
-	bool ro = true; // no policy: every load reads from the image
-	if (policy) {
-		const RzAbsIntROMem *ro_mem = &policy->ro_mem;
-		ut64 ld_size = rz_absint_bits_to_bytes((ut32)n_bits);
-		switch (ro_mem->kind) {
-		case RZ_ABSINT_MEM_RO_ALL:
-			ro = rz_sorted_merged_range_set_disjoint(&ro_mem->all.exclude, ld_addr, ld_size);
-			break;
-		case RZ_ABSINT_MEM_RO_NONE:
-			ro = rz_sorted_merged_range_set_contains(&ro_mem->none.include, ld_addr, ld_size);
-			break;
-		case RZ_ABSINT_MEM_RO_SOME:
-			ro = rz_sorted_merged_range_set_disjoint(&ro_mem->some.exclude, ld_addr, ld_size) &&
-				rz_sorted_merged_range_set_contains(&ro_mem->some.include, ld_addr, ld_size);
-			break;
+	if (!addr_range_is_ro(inst, ld_addr, (ut32)n_bits)) {
+		// Non-RO range: consult tracked writable memory and return top on miss
+		// (never fall through to io_read, keeping join/widening sound and monotonic).
+		if (!absint_mem_is_tracked(inst) || !absint_mem_load(inst, ctx->astate, ld_addr, (ut32)n_bits, out)) {
+			val_domain(inst)->set_top(out);
 		}
-	}
-	if (!ro) {
-		val_domain(inst)->set_top(out);
 		return EVAL_RESULT_OK;
 	}
 
@@ -848,6 +861,167 @@ static void eval_call(RzAbsIntRunContext *ctx) {
 	}
 }
 
+static void defuse_collect_pure_uses(RzAbsIntRunContext *ctx, const RzILOpPure *pure);
+
+static void defuse_collect_rmode_uses(RzAbsIntRunContext *ctx, const RzILOpArgFloatRMode *rmode) {
+	if (rmode->kind == RZ_IL_OP_ARG_FLOAT_RMODE_DYNAMIC) {
+		defuse_collect_pure_uses(ctx, rmode->value.dynamic_mode);
+	}
+}
+
+static void defuse_collect_pure_uses(RzAbsIntRunContext *ctx, const RzILOpPure *pure) {
+	if (!pure || !ctx->cur_defuse) {
+		return;
+	}
+	switch (pure->code) {
+	case RZ_IL_OP_VAR:
+		if (pure->op.var.kind == RZ_IL_VAR_KIND_GLOBAL) {
+			RzAbsIntSliceLoc loc = {
+				.kind = RZ_ABSINT_SLICE_LOC_VAR,
+				.var = { .hash = pure->op.var.hash }
+			};
+			absint_defuse_record_use(ctx, &loc);
+		}
+		break;
+	case RZ_IL_OP_ITE:
+		defuse_collect_pure_uses(ctx, pure->op.ite.condition);
+		defuse_collect_pure_uses(ctx, pure->op.ite.x);
+		defuse_collect_pure_uses(ctx, pure->op.ite.y);
+		break;
+	case RZ_IL_OP_LET:
+		defuse_collect_pure_uses(ctx, pure->op.let.exp);
+		defuse_collect_pure_uses(ctx, pure->op.let.body);
+		break;
+	case RZ_IL_OP_B0:
+	case RZ_IL_OP_B1:
+	case RZ_IL_OP_BITV:
+	case RZ_IL_OP_FREQUAL:
+		break;
+	case RZ_IL_OP_INV:
+	case RZ_IL_OP_MSB:
+	case RZ_IL_OP_LSB:
+	case RZ_IL_OP_IS_ZERO:
+	case RZ_IL_OP_NEG:
+	case RZ_IL_OP_LOGNOT:
+		defuse_collect_pure_uses(ctx, pure->op.unop.x);
+		break;
+	case RZ_IL_OP_AND:
+	case RZ_IL_OP_OR:
+	case RZ_IL_OP_XOR:
+	case RZ_IL_OP_ADD:
+	case RZ_IL_OP_SUB:
+	case RZ_IL_OP_MUL:
+	case RZ_IL_OP_DIV:
+	case RZ_IL_OP_SDIV:
+	case RZ_IL_OP_MOD:
+	case RZ_IL_OP_SMOD:
+	case RZ_IL_OP_LOGAND:
+	case RZ_IL_OP_LOGOR:
+	case RZ_IL_OP_LOGXOR:
+	case RZ_IL_OP_EQ:
+	case RZ_IL_OP_SLE:
+	case RZ_IL_OP_ULE:
+		defuse_collect_pure_uses(ctx, pure->op.binop.x);
+		defuse_collect_pure_uses(ctx, pure->op.binop.y);
+		break;
+	case RZ_IL_OP_SHIFTL:
+	case RZ_IL_OP_SHIFTR:
+		defuse_collect_pure_uses(ctx, pure->op.shift.fill_bit);
+		defuse_collect_pure_uses(ctx, pure->op.shift.x);
+		defuse_collect_pure_uses(ctx, pure->op.shift.y);
+		break;
+	case RZ_IL_OP_CAST:
+		defuse_collect_pure_uses(ctx, pure->op.cast.fill);
+		defuse_collect_pure_uses(ctx, pure->op.cast.val);
+		break;
+	case RZ_IL_OP_APPEND:
+		defuse_collect_pure_uses(ctx, pure->op.append.high);
+		defuse_collect_pure_uses(ctx, pure->op.append.low);
+		break;
+	case RZ_IL_OP_LOAD:
+		if (pure->op.load.mem == 0) {
+			ctx->cur_defuse->uses_unknown_mem = true;
+		}
+		defuse_collect_pure_uses(ctx, pure->op.load.key);
+		break;
+	case RZ_IL_OP_LOADW:
+		if (pure->op.loadw.mem == 0) {
+			ctx->cur_defuse->uses_unknown_mem = true;
+		}
+		defuse_collect_pure_uses(ctx, pure->op.loadw.key);
+		break;
+	case RZ_IL_OP_FLOAT:
+		defuse_collect_pure_uses(ctx, pure->op.float_.bv);
+		break;
+	case RZ_IL_OP_FBITS:
+	case RZ_IL_OP_IS_FINITE:
+	case RZ_IL_OP_IS_NAN:
+	case RZ_IL_OP_IS_INF:
+	case RZ_IL_OP_IS_FZERO:
+	case RZ_IL_OP_IS_FNEG:
+	case RZ_IL_OP_IS_FPOS:
+	case RZ_IL_OP_FNEG:
+	case RZ_IL_OP_FABS:
+	case RZ_IL_OP_FSUCC:
+	case RZ_IL_OP_FPRED:
+		defuse_collect_pure_uses(ctx, pure->op.unop_float.f);
+		break;
+	case RZ_IL_OP_FCAST_INT:
+	case RZ_IL_OP_FCAST_SINT:
+		defuse_collect_rmode_uses(ctx, &pure->op.fcast_int.rmode);
+		defuse_collect_pure_uses(ctx, pure->op.fcast_int.f);
+		break;
+	case RZ_IL_OP_FCONVERT:
+		defuse_collect_rmode_uses(ctx, &pure->op.fconvert.rmode);
+		defuse_collect_pure_uses(ctx, pure->op.fconvert.f);
+		break;
+	case RZ_IL_OP_FCAST_FLOAT:
+	case RZ_IL_OP_FCAST_SFLOAT:
+		defuse_collect_rmode_uses(ctx, &pure->op.fcast_float.rmode);
+		defuse_collect_pure_uses(ctx, pure->op.fcast_float.bv);
+		break;
+	case RZ_IL_OP_FORDER:
+		defuse_collect_pure_uses(ctx, pure->op.forder.x);
+		defuse_collect_pure_uses(ctx, pure->op.forder.y);
+		break;
+	case RZ_IL_OP_FROUND:
+	case RZ_IL_OP_FSQRT:
+	case RZ_IL_OP_FRSQRT:
+		defuse_collect_rmode_uses(ctx, &pure->op.fround.rmode);
+		defuse_collect_pure_uses(ctx, pure->op.fround.f);
+		break;
+	case RZ_IL_OP_FEXCEPT:
+		defuse_collect_pure_uses(ctx, pure->op.fexcept.x);
+		break;
+	case RZ_IL_OP_FADD:
+	case RZ_IL_OP_FSUB:
+	case RZ_IL_OP_FMUL:
+	case RZ_IL_OP_FDIV:
+	case RZ_IL_OP_FMOD:
+	case RZ_IL_OP_FHYPOT:
+	case RZ_IL_OP_FPOW:
+		defuse_collect_rmode_uses(ctx, &pure->op.fadd.rmode);
+		defuse_collect_pure_uses(ctx, pure->op.fadd.x);
+		defuse_collect_pure_uses(ctx, pure->op.fadd.y);
+		break;
+	case RZ_IL_OP_FMAD:
+		defuse_collect_rmode_uses(ctx, &pure->op.fmad.rmode);
+		defuse_collect_pure_uses(ctx, pure->op.fmad.x);
+		defuse_collect_pure_uses(ctx, pure->op.fmad.y);
+		defuse_collect_pure_uses(ctx, pure->op.fmad.z);
+		break;
+	case RZ_IL_OP_FROOTN:
+	case RZ_IL_OP_FPOWN:
+	case RZ_IL_OP_FCOMPOUND:
+		defuse_collect_rmode_uses(ctx, &pure->op.fcompound.rmode);
+		defuse_collect_pure_uses(ctx, pure->op.fcompound.f);
+		defuse_collect_pure_uses(ctx, pure->op.fcompound.n);
+		break;
+	default:
+		break;
+	}
+}
+
 // Set every variable \p effect may write to top. Returns false when \p effect
 // holds a store and memory tracking is disabled.
 static bool set_written_vars_to_top(RzAbsIntRunContext *ctx, const RzILOpEffect *effect) {
@@ -857,6 +1031,9 @@ static bool set_written_vars_to_top(RzAbsIntRunContext *ctx, const RzILOpEffect 
 	bool all = true;
 	switch (effect->code) {
 	case RZ_IL_OP_SET: {
+		if (ctx->cur_defuse) {
+			defuse_collect_pure_uses(ctx, effect->op.set.x);
+		}
 		RzAbsIntVal *top = val_pool_acquire(ctx->inst);
 		if (!top) {
 			break;
@@ -878,27 +1055,48 @@ static bool set_written_vars_to_top(RzAbsIntRunContext *ctx, const RzILOpEffect 
 		all = set_written_vars_to_top(ctx, effect->op.seq.y) && all;
 		break;
 	case RZ_IL_OP_BRANCH:
+		if (ctx->cur_defuse) {
+			defuse_collect_pure_uses(ctx, effect->op.branch.condition);
+		}
 		all = set_written_vars_to_top(ctx, effect->op.branch.true_eff);
 		all = set_written_vars_to_top(ctx, effect->op.branch.false_eff) && all;
 		break;
 	case RZ_IL_OP_REPEAT:
+		if (ctx->cur_defuse) {
+			defuse_collect_pure_uses(ctx, effect->op.repeat.condition);
+		}
 		all = set_written_vars_to_top(ctx, effect->op.repeat.data_eff);
 		break;
 	case RZ_IL_OP_BLK:
 		all = set_written_vars_to_top(ctx, effect->op.blk.data_eff);
 		all = set_written_vars_to_top(ctx, effect->op.blk.ctrl_eff) && all;
 		break;
-	case RZ_IL_OP_STORE:
-	case RZ_IL_OP_STOREW:
+	case RZ_IL_OP_JMP:
 		if (ctx->cur_defuse) {
-			ctx->cur_defuse->defs_unknown_mem = true;
+			defuse_collect_pure_uses(ctx, effect->op.jmp.dst);
+		}
+		break;
+	case RZ_IL_OP_STORE:
+	case RZ_IL_OP_STOREW: {
+		RzILMemIndex mem_idx = effect->code == RZ_IL_OP_STORE ? effect->op.store.mem : effect->op.storew.mem;
+		if (ctx->cur_defuse) {
+			RzILOpPure *key = effect->code == RZ_IL_OP_STORE ? effect->op.store.key : effect->op.storew.key;
+			RzILOpPure *val = effect->code == RZ_IL_OP_STORE ? effect->op.store.value : effect->op.storew.value;
+			defuse_collect_pure_uses(ctx, key);
+			defuse_collect_pure_uses(ctx, val);
+			if (mem_idx == 0) {
+				ctx->cur_defuse->defs_unknown_mem = true;
+			}
 		}
 		if (absint_mem_is_tracked(ctx->inst)) {
-			absint_mem_clear(ctx->inst, ctx->astate->mem);
+			if (mem_idx == 0) {
+				absint_mem_clear(ctx->inst, ctx->astate->mem);
+			}
 			break;
 		}
 		all = false;
 		break;
+	}
 	default:
 		break;
 	}
@@ -1234,9 +1432,11 @@ static EvalResult eval_block(RZ_NONNULL RzAbsIntRunContext *ctx, RZ_NONNULL RzAb
 			// unreachable or unknown jump
 			break;
 		}
-		if (interp_is_collecting_states(ctx) && astate->pc != next_pc) {
+		if (astate->pc != next_pc) {
 			// Constant jump other than fallthrough, meaning interpretation will continue in another block
-			interp_block_add_non_fallthrough_target(ctx->block, astate->pc);
+			if (interp_is_collecting_states(ctx)) {
+				interp_block_add_non_fallthrough_target(ctx->block, astate->pc);
+			}
 			break;
 		}
 	}

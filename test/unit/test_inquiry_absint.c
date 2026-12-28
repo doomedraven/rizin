@@ -1854,6 +1854,176 @@ bool test_absint_slice_call_barrier_and_unknown_mem(void) {
 	mu_end;
 }
 
+static RzAbsIntIOReadResult io_read_always_magic(RzAbsIntIOReadRequest *req, void *user) {
+	(void)user;
+	if (req->mem_idx == 0) {
+		rz_bv_set_from_ut64(req->ld_data, TEST_ABSINT_RO_MAGIC);
+		return RZ_ABSINT_IO_READ_RESULT_OK;
+	}
+	return RZ_ABSINT_IO_READ_RESULT_TOP;
+}
+
+/**
+ * Regression checks for:
+ * 1. RO image ranges and tracked writable memory are strictly disjoint:
+ *    joining c1 and c2 at a tracked address widens to TOP instead of falling
+ *    back to stale io_read image bytes, and stores to RO ranges are ignored.
+ * 2. REPEAT widening via set_written_vars_to_top() records upward-exposed
+ *    global uses and uses_unknown_mem for slicing.
+ * 3. Unknown-mem seed backward slice, call-seed forward barrier, and
+ *    forward taint propagation across unknown-address stores.
+ * 4. High-bit stack_base normalization in reset_state() and synthetic stack xref filter.
+ */
+bool test_absint_mem_ro_disjoint_and_slice_edge_cases(void) {
+	// 1. Disjoint RO vs tracked writable memory (c1 join c2 -> TOP, never stale io_read).
+	RzAbsIntMemPolicy policy = {
+		.ro_mem = { .kind = RZ_ABSINT_MEM_RO_NONE },
+		.tracked = true,
+		.stack_base = 0
+	};
+	RzVector /*<RzInterval>*/ *ro_ranges = rz_vector_new(sizeof(RzInterval), NULL, NULL);
+	RzInterval ro_itv = { .addr = TEST_ABSINT_RO_BASE, .size = TEST_ABSINT_RO_SIZE };
+	rz_vector_push(ro_ranges, &ro_itv);
+	mu_assert_true(rz_sorted_merged_range_set_init(&policy.ro_mem.none.include, ro_ranges), "init ro");
+
+	TestInterp *interp = interp_new_with_policy("arm", TEST_ABSINT_BITS_64, TEST_ABSINT_BASE_ADDR, "hex://1f2003d5", &policy, io_read_always_magic);
+	mu_assert_notnull(interp, "init disjoint test");
+
+	RzILOpEffect *disjoint_eff = SEQ4(
+		BRANCH(IS_ZERO(VARG("x0")),
+			STOREW(U64(TEST_ABSINT_WRITABLE_SLOT_A), U64(TEST_ABSINT_VAL_A)),
+			STOREW(U64(TEST_ABSINT_WRITABLE_SLOT_A), U64(TEST_ABSINT_VAL_C))),
+		SETG("x1", LOADW(TEST_ABSINT_BITS_64, U64(TEST_ABSINT_WRITABLE_SLOT_A))),
+		STOREW(U64(TEST_ABSINT_RO_BASE), U64(TEST_ABSINT_VAL_A)),
+		SETG("x2", LOADW(TEST_ABSINT_BITS_64, U64(TEST_ABSINT_RO_BASE))));
+	RzILCacheInsnPkt pkt = { .effect = disjoint_eff, .insn_pkt_size = TEST_ABSINT_INSN_SZ };
+	RzILCacheBlock hblock = { .il_ops = rz_pvector_new(NULL), .size = TEST_ABSINT_INSN_SZ, .addr = TEST_ABSINT_BASE_ADDR };
+	rz_pvector_push(hblock.il_ops, &pkt);
+	interp->handmade = &hblock;
+
+	RzAbsIntResult *res = NULL;
+	mu_assert_eq(rz_absint_run(interp->inst, TEST_ABSINT_BASE_ADDR, RZ_ABSINT_RESULT_DIMEN_BASE, &res), RZ_ABSINT_RESULT_OK, "run disjoint");
+	RzAbsIntBlock *after = rz_interval_tree_at(&res->blocks, TEST_ABSINT_BASE_ADDR + TEST_ABSINT_INSN_SZ);
+	mu_assert_notnull(after, "after disjoint");
+	RzAbsIntVal *x1 = ht_up_find(after->entry_state->globals, rz_il_var_name_hash("x1"), NULL);
+	RzAbsIntVal *x2 = ht_up_find(after->entry_state->globals, rz_il_var_name_hash("x2"), NULL);
+	mu_assert_true(val_domain(interp->inst)->is_top(x1), "widened writable slot returns TOP, not stale io_read");
+	mu_assert_true(absint_val_is_u64(interp->inst, x2, TEST_ABSINT_RO_MAGIC), "RO range ignores store and reads image");
+	mu_assert_null(rz_absint_state_mem_get(after->entry_state, TEST_ABSINT_RO_BASE, NULL), "RO store not inserted into state->mem");
+	rz_absint_result_free(interp->inst, res);
+	rz_pvector_free(hblock.il_ops);
+	rz_il_op_effect_free(disjoint_eff);
+	interp_free(interp);
+	rz_absint_mem_policy_fini(&policy);
+
+	// 2. REPEAT body upward-exposed uses and uses_unknown_mem recorded for slicing.
+	RzAbsIntMemPolicy rep_policy = {
+		.ro_mem = { .kind = RZ_ABSINT_MEM_RO_NONE },
+		.tracked = true,
+		.stack_base = 0
+	};
+	TestInterp *rep_interp = interp_new_with_policy("arm", TEST_ABSINT_BITS_64, TEST_ABSINT_BASE_ADDR, "hex://1f2003d51f2003d51f2003d5", &rep_policy, NULL);
+	mu_assert_notnull(rep_interp, "init repeat defuse test");
+	RzPVector *rep_ops = rz_pvector_new(handmade_pkt_free);
+	mu_assert_true(handmade_push(rep_ops, SETG("x4", U64(TEST_ABSINT_VAL_A))), "op0 def x4");
+	mu_assert_true(handmade_push(rep_ops,
+			       REPEAT(NON_ZERO(VARG("x6")),
+				       SETG("x2", ADD(VARG("x4"), LOADW(TEST_ABSINT_BITS_64, VARG("x5")))))),
+		"op1 repeat using x4 and LOADW(x5)");
+	mu_assert_true(handmade_push(rep_ops, SETG("x3", VARG("x2"))), "op2 use x2");
+	RzILCacheBlock rep_block = { .il_ops = rep_ops, .size = TEST_ABSINT_INSN_SZ * 3, .addr = TEST_ABSINT_BASE_ADDR };
+	rep_interp->handmade = &rep_block;
+
+	res = NULL;
+	mu_assert_eq(rz_absint_run(rep_interp->inst, TEST_ABSINT_BASE_ADDR, RZ_ABSINT_RESULT_DIMEN_DEFUSE, &res), RZ_ABSINT_RESULT_OK, "run repeat defuse");
+	RzAbsIntSliceLoc loc_x3 = rz_absint_slice_loc_var("x3");
+	RzAbsIntSlice *rep_bwd = rz_absint_slice_backward(res, TEST_ABSINT_BASE_ADDR + TEST_ABSINT_INSN_SZ * 2, &loc_x3);
+	mu_assert_notnull(rep_bwd, "repeat backward slice");
+	mu_assert_true(slice_has_insn(rep_bwd, TEST_ABSINT_BASE_ADDR), "repeat bwd reaches pre-repeat def of x4");
+	mu_assert_true(slice_has_insn(rep_bwd, TEST_ABSINT_BASE_ADDR + TEST_ABSINT_INSN_SZ), "repeat bwd includes repeat insn");
+	const RzAbsIntBlockDefUse *rep_bdu = ht_up_find(res->defuse, TEST_ABSINT_BASE_ADDR, NULL);
+	mu_assert_notnull(rep_bdu, "repeat bdu");
+	const RzAbsIntInsnDefUse *rep_insn = rz_vector_index_ptr((RzVector *)&rep_bdu->insns, 1);
+	mu_assert_true(rep_insn->uses_unknown_mem, "repeat records uses_unknown_mem for LOADW");
+	rz_absint_slice_free(rep_bwd);
+	rz_absint_result_free(rep_interp->inst, res);
+	rep_interp->handmade = NULL;
+	rz_pvector_free(rep_ops);
+	interp_free(rep_interp);
+
+	// 3. Unknown-mem seed backward slice & forward propagation across unknown-address store + call-seed barrier.
+	TestInterp *unk_interp = interp_new_with_policy("arm", TEST_ABSINT_BITS_64, TEST_ABSINT_BASE_ADDR, "hex://1f2003d51f2003d51f2003d51f2003d5", &rep_policy, NULL);
+	mu_assert_notnull(unk_interp, "init unk slice test");
+	RzPVector *unk_ops = rz_pvector_new(handmade_pkt_free);
+	mu_assert_true(handmade_push(unk_ops, SETG("x8", U64(TEST_ABSINT_VAL_A))), "op0 def x8");
+	mu_assert_true(handmade_push(unk_ops, STOREW(VARG("x7"), VARG("x8"))), "op1 unknown store");
+	mu_assert_true(handmade_push(unk_ops, SETG("x1", LOADW(TEST_ABSINT_BITS_64, U64(TEST_ABSINT_WRITABLE_SLOT_A)))), "op2 concrete load");
+	mu_assert_true(handmade_push(unk_ops, SETG("x2", VARG("x1"))), "op3 use x1");
+	RzILCacheBlock unk_block = { .il_ops = unk_ops, .size = TEST_ABSINT_INSN_SZ * 4, .addr = TEST_ABSINT_BASE_ADDR };
+	unk_interp->handmade = &unk_block;
+
+	res = NULL;
+	mu_assert_eq(rz_absint_run(unk_interp->inst, TEST_ABSINT_BASE_ADDR, RZ_ABSINT_RESULT_DIMEN_DEFUSE, &res), RZ_ABSINT_RESULT_OK, "run unk slice");
+	RzAbsIntSliceLoc loc_mem = rz_absint_slice_loc_mem(TEST_ABSINT_WRITABLE_SLOT_A, TEST_ABSINT_BYTES_8);
+	RzAbsIntSlice *unk_bwd = rz_absint_slice_backward(res, TEST_ABSINT_BASE_ADDR + TEST_ABSINT_INSN_SZ, &loc_mem);
+	mu_assert_notnull(unk_bwd, "bwd seeded at unknown store");
+	mu_assert_true(slice_has_insn(unk_bwd, TEST_ABSINT_BASE_ADDR), "bwd from unknown store reaches x8 def");
+	rz_absint_slice_free(unk_bwd);
+
+	RzAbsIntSliceLoc loc_x8 = rz_absint_slice_loc_var("x8");
+	RzAbsIntSlice *unk_fwd = rz_absint_slice_forward(res, TEST_ABSINT_BASE_ADDR, &loc_x8);
+	mu_assert_notnull(unk_fwd, "fwd across unknown store");
+	mu_assert_true(slice_has_insn(unk_fwd, TEST_ABSINT_BASE_ADDR + TEST_ABSINT_INSN_SZ), "fwd reaches unknown store");
+	mu_assert_true(slice_has_insn(unk_fwd, TEST_ABSINT_BASE_ADDR + TEST_ABSINT_INSN_SZ * 2), "fwd taints concrete load after unknown store");
+	mu_assert_true(slice_has_insn(unk_fwd, TEST_ABSINT_BASE_ADDR + TEST_ABSINT_INSN_SZ * 3), "fwd continues through loaded x1");
+	rz_absint_slice_free(unk_fwd);
+	rz_absint_result_free(unk_interp->inst, res);
+	unk_interp->handmade = NULL;
+	rz_pvector_free(unk_ops);
+	interp_free(unk_interp);
+
+	// Forward slice seeded directly on a call instruction does not leak past the call.
+	const char *call_hex = "hex://" // clang-format off
+		"400880d2"  // 0x00  mov x0, 0x42
+		"ff430094"  // 0x04  bl  0x11000
+		"e10300aa"  // 0x08  mov x1, x0
+		"c0035fd6"; // 0x0c  ret
+	// clang-format on
+	TestInterp *call_interp = interp_new("arm", TEST_ABSINT_BITS_64, TEST_ABSINT_BASE_ADDR, call_hex);
+	mu_assert_notnull(call_interp, "init call seed test");
+	res = NULL;
+	mu_assert_eq(rz_absint_run(call_interp->inst, TEST_ABSINT_BASE_ADDR, RZ_ABSINT_RESULT_DIMEN_DEFUSE, &res), RZ_ABSINT_RESULT_OK, "run call seed");
+	RzAbsIntSliceLoc loc_x0 = rz_absint_slice_loc_var("x0");
+	RzAbsIntSlice *call_fwd = rz_absint_slice_forward(res, TEST_ABSINT_BASE_ADDR + 0x04, &loc_x0);
+	mu_assert_notnull(call_fwd, "fwd seeded at call");
+	mu_assert_false(slice_has_insn(call_fwd, TEST_ABSINT_BASE_ADDR + 0x08), "call seed blocks post-call propagation");
+	rz_absint_slice_free(call_fwd);
+	rz_absint_result_free(call_interp->inst, res);
+	interp_free(call_interp);
+
+	// 4. High-bit stack_base (bit 63 set) masks consistently in reset_state and addr_in_synthetic_stack.
+	RzAbsIntMemPolicy hi_stack = {
+		.ro_mem = { .kind = RZ_ABSINT_MEM_RO_NONE },
+		.tracked = true,
+		.stack_base = (1ULL << 63) | TEST_ABSINT_STACK_BASE
+	};
+	const char *stack_hex = "hex://" // clang-format off
+		"ff8300d1"  // 0x00  sub   sp, sp, 0x20
+		"400880d2"  // 0x04  mov   x0, 0x42
+		"e08300f8"  // 0x08  stur  x0, [sp, 8]
+		"e18340f8"  // 0x0c  ldur  x1, [sp, 8]
+		"c0035fd6"; // 0x10  ret
+	// clang-format on
+	TestInterp *hi_interp = interp_new_with_policy("arm", TEST_ABSINT_BITS_64, TEST_ABSINT_BASE_ADDR, stack_hex, &hi_stack, NULL);
+	mu_assert_notnull(hi_interp, "init hi stack test");
+	res = NULL;
+	mu_assert_eq(rz_absint_run(hi_interp->inst, TEST_ABSINT_BASE_ADDR, RZ_ABSINT_RESULT_DIMEN_XREFS, &res), RZ_ABSINT_RESULT_OK, "run hi stack");
+	mu_assert_eq(rz_vector_len(&res->xrefs), 0, "masked high-bit stack produces no synthetic stack xrefs");
+	rz_absint_result_free(hi_interp->inst, res);
+	interp_free(hi_interp);
+	mu_end;
+}
+
 #undef TEST_ABSINT_BASE_ADDR
 #undef TEST_ABSINT_STACK_BASE
 #undef TEST_ABSINT_STACK_FRAME_SZ
@@ -2147,6 +2317,7 @@ bool all_tests() {
 	mu_run_test(test_absint_mem_overlap_cap_repeat_and_state_eq);
 	mu_run_test(test_absint_slice_multi_block_loop_and_stack);
 	mu_run_test(test_absint_slice_call_barrier_and_unknown_mem);
+	mu_run_test(test_absint_mem_ro_disjoint_and_slice_edge_cases);
 	mu_run_test(test_absint_driver, 1);
 	mu_run_test(test_absint_driver, 8);
 	mu_run_test(test_absint_driver, 20);

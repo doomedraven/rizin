@@ -32,12 +32,29 @@ static bool ranges_overlap(ut64 a_start, ut64 a_size, ut64 b_start, ut64 b_size)
  */
 RZ_IPI bool absint_val_eq(RZ_NONNULL const RzAbsIntInstance *inst, RZ_NONNULL const RzAbsIntVal *a, RZ_NONNULL const RzAbsIntVal *b) {
 	rz_return_val_if_fail(inst && a && b, false);
+	if (a == b) {
+		return true;
+	}
 	const RzAbsIntValueDomain *dom = val_domain(inst);
 	bool a_top = dom->is_top(a);
 	bool b_top = dom->is_top(b);
 	if (a_top || b_top) {
 		return a_top == b_top;
 	}
+	RzBitVector bv_a;
+	RzBitVector bv_b;
+	rz_bv_init(&bv_a, 64);
+	rz_bv_init(&bv_b, 64);
+	bool a_const = dom->to_concrete_const(a, &bv_a);
+	bool b_const = dom->to_concrete_const(b, &bv_b);
+	if (a_const || b_const) {
+		bool eq = a_const && b_const && rz_bv_eq(&bv_a, &bv_b);
+		rz_bv_fini(&bv_a);
+		rz_bv_fini(&bv_b);
+		return eq;
+	}
+	rz_bv_fini(&bv_a);
+	rz_bv_fini(&bv_b);
 	RzAbsIntVal *tmp = dom->val_new_top();
 	if (!tmp) {
 		return false;
@@ -52,6 +69,13 @@ RZ_IPI bool absint_val_eq(RZ_NONNULL const RzAbsIntInstance *inst, RZ_NONNULL co
 	return eq;
 }
 
+static bool mem_clear_cb(void *user, const ut64 k, const void *v) {
+	(void)k;
+	const RzAbsIntInstance *inst = user;
+	mem_slot_free(inst, (RzAbsIntMemSlot *)v);
+	return true;
+}
+
 /**
  * \brief Clear all tracked abstract memory slots (soundly widening writable memory to top).
  */
@@ -60,14 +84,7 @@ RZ_IPI void absint_mem_clear(RZ_NONNULL const RzAbsIntInstance *inst, RZ_NULLABL
 	if (!mem || ht_up_size(mem) == 0) {
 		return;
 	}
-	RzIterator it = (RzIterator){ 0 };
-	if (ht_up_as_iter(mem, &it)) {
-		RzAbsIntMemSlot **slot;
-		rz_iterator_foreach(&it, slot) {
-			mem_slot_free(inst, *slot);
-		}
-		rz_iterator_fini(&it);
-	}
+	ht_up_foreach(mem, mem_clear_cb, (void *)inst);
 	ht_up_clear(mem);
 }
 
@@ -83,6 +100,35 @@ RZ_IPI void absint_mem_free(RZ_NONNULL const RzAbsIntInstance *inst, RZ_OWN RZ_N
 	ht_up_free(mem);
 }
 
+typedef struct mem_clone_ctx_t {
+	const RzAbsIntInstance *inst;
+	HtUP /*<RzAbsIntMemSlot *>*/ *dst;
+	bool ok;
+} MemCloneCtx;
+
+static bool mem_clone_cb(void *user, const ut64 k, const void *v) {
+	(void)k;
+	MemCloneCtx *ctx = user;
+	const RzAbsIntMemSlot *src = v;
+	RzAbsIntMemSlot *dst = RZ_NEW0(RzAbsIntMemSlot);
+	RzAbsIntVal *val = dst ? val_domain(ctx->inst)->val_new_top() : NULL;
+	if (!val) {
+		free(dst);
+		ctx->ok = false;
+		return false;
+	}
+	dst->addr = src->addr;
+	dst->n_bits = src->n_bits;
+	dst->val = val;
+	val_domain(ctx->inst)->copy(dst->val, src->val);
+	if (!ht_up_insert(ctx->dst, dst->addr, dst)) {
+		mem_slot_free(ctx->inst, dst);
+		ctx->ok = false;
+		return false;
+	}
+	return true;
+}
+
 /**
  * \brief Deep-clone an abstract memory map.
  */
@@ -92,35 +138,44 @@ RZ_IPI RZ_OWN RZ_NULLABLE HtUP /*<RzAbsIntMemSlot *>*/ *absint_mem_clone(RZ_NONN
 	if (!r || ht_up_size(mem) == 0) {
 		return r;
 	}
-	RzIterator it = (RzIterator){ 0 };
-	if (!ht_up_as_iter(mem, &it)) {
-		ht_up_free(r);
+	MemCloneCtx ctx = {
+		.inst = inst,
+		.dst = r,
+		.ok = true
+	};
+	ht_up_foreach((HtUP *)mem, mem_clone_cb, &ctx);
+	if (!ctx.ok) {
+		absint_mem_free(inst, r);
 		return NULL;
 	}
-	const RzAbsIntMemSlot **src_p;
-	rz_iterator_foreach(&it, src_p) {
-		const RzAbsIntMemSlot *src = *src_p;
-		RzAbsIntMemSlot *dst = RZ_NEW0(RzAbsIntMemSlot);
-		RzAbsIntVal *val = dst ? val_domain(inst)->val_new_top() : NULL;
-		if (!val) {
-			free(dst);
-			goto err;
-		}
-		dst->addr = src->addr;
-		dst->n_bits = src->n_bits;
-		dst->val = val;
-		val_domain(inst)->copy(dst->val, src->val);
-		if (!ht_up_insert(r, dst->addr, dst)) {
-			mem_slot_free(inst, dst);
-			goto err;
-		}
-	}
-	rz_iterator_fini(&it);
 	return r;
-err:
-	rz_iterator_fini(&it);
-	absint_mem_free(inst, r);
-	return NULL;
+}
+
+typedef struct mem_join_ctx_t {
+	const RzAbsIntValueDomain *dom;
+	const HtUP /*<RzAbsIntMemSlot *>*/ *b;
+	RzVector /*<ut64>*/ *to_remove;
+	bool changed;
+} MemJoinCtx;
+
+static bool mem_join_cb(void *user, const ut64 k, const void *v) {
+	(void)k;
+	MemJoinCtx *ctx = user;
+	RzAbsIntMemSlot *slot_a = (RzAbsIntMemSlot *)v;
+	const RzAbsIntMemSlot *slot_b = ht_up_find((HtUP *)ctx->b, slot_a->addr, NULL);
+	if (!slot_b || slot_b->n_bits != slot_a->n_bits) {
+		rz_vector_push(ctx->to_remove, &slot_a->addr);
+		ctx->changed = true;
+		return true;
+	}
+	if (ctx->dom->join(slot_a->val, slot_b->val)) {
+		ctx->changed = true;
+	}
+	if (ctx->dom->is_top(slot_a->val)) {
+		rz_vector_push(ctx->to_remove, &slot_a->addr);
+		ctx->changed = true;
+	}
+	return true;
 }
 
 /**
@@ -137,32 +192,15 @@ RZ_IPI bool absint_mem_join(RZ_NONNULL const RzAbsIntInstance *inst, RZ_NONNULL 
 	if (ht_up_size(a) == 0) {
 		return false;
 	}
-	const RzAbsIntValueDomain *dom = val_domain(inst);
 	RzVector /*<ut64>*/ to_remove;
 	rz_vector_init(&to_remove, sizeof(ut64), NULL, NULL);
-	bool changed = false;
-
-	RzIterator it = (RzIterator){ 0 };
-	if (ht_up_as_iter(a, &it)) {
-		RzAbsIntMemSlot **slot_ap;
-		rz_iterator_foreach(&it, slot_ap) {
-			RzAbsIntMemSlot *slot_a = *slot_ap;
-			const RzAbsIntMemSlot *slot_b = ht_up_find((HtUP *)b, slot_a->addr, NULL);
-			if (!slot_b || slot_b->n_bits != slot_a->n_bits) {
-				rz_vector_push(&to_remove, &slot_a->addr);
-				changed = true;
-				continue;
-			}
-			if (dom->join(slot_a->val, slot_b->val)) {
-				changed = true;
-			}
-			if (dom->is_top(slot_a->val)) {
-				rz_vector_push(&to_remove, &slot_a->addr);
-				changed = true;
-			}
-		}
-		rz_iterator_fini(&it);
-	}
+	MemJoinCtx ctx = {
+		.dom = val_domain(inst),
+		.b = b,
+		.to_remove = &to_remove,
+		.changed = false
+	};
+	ht_up_foreach(a, mem_join_cb, &ctx);
 
 	ut64 *addr_p;
 	rz_vector_foreach (&to_remove, addr_p) {
@@ -171,7 +209,25 @@ RZ_IPI bool absint_mem_join(RZ_NONNULL const RzAbsIntInstance *inst, RZ_NONNULL 
 		mem_slot_free(inst, slot);
 	}
 	rz_vector_fini(&to_remove);
-	return changed;
+	return ctx.changed;
+}
+
+typedef struct mem_eq_ctx_t {
+	const RzAbsIntInstance *inst;
+	const HtUP /*<RzAbsIntMemSlot *>*/ *b;
+	bool eq;
+} MemEqCtx;
+
+static bool mem_eq_cb(void *user, const ut64 k, const void *v) {
+	(void)k;
+	MemEqCtx *ctx = user;
+	const RzAbsIntMemSlot *slot_a = v;
+	const RzAbsIntMemSlot *slot_b = ht_up_find((HtUP *)ctx->b, slot_a->addr, NULL);
+	if (!slot_b || slot_b->n_bits != slot_a->n_bits || !absint_val_eq(ctx->inst, slot_a->val, slot_b->val)) {
+		ctx->eq = false;
+		return false;
+	}
+	return true;
 }
 
 /**
@@ -186,22 +242,13 @@ RZ_IPI bool absint_mem_eq(RZ_NONNULL const RzAbsIntInstance *inst, RZ_NONNULL co
 	if (sz_a == 0) {
 		return true;
 	}
-	RzIterator it = (RzIterator){ 0 };
-	if (!ht_up_as_iter(a, &it)) {
-		return false;
-	}
-	const RzAbsIntMemSlot **slot_ap;
-	bool eq = true;
-	rz_iterator_foreach(&it, slot_ap) {
-		const RzAbsIntMemSlot *slot_a = *slot_ap;
-		const RzAbsIntMemSlot *slot_b = ht_up_find((HtUP *)b, slot_a->addr, NULL);
-		if (!slot_b || slot_b->n_bits != slot_a->n_bits || !absint_val_eq(inst, slot_a->val, slot_b->val)) {
-			eq = false;
-			break;
-		}
-	}
-	rz_iterator_fini(&it);
-	return eq;
+	MemEqCtx ctx = {
+		.inst = inst,
+		.b = b,
+		.eq = true
+	};
+	ht_up_foreach((HtUP *)a, mem_eq_cb, &ctx);
+	return ctx.eq;
 }
 
 static int addr_u64_cmp(const void *a, const void *b, void *user) {
@@ -209,6 +256,14 @@ static int addr_u64_cmp(const void *a, const void *b, void *user) {
 	ut64 va = *(const ut64 *)a;
 	ut64 vb = *(const ut64 *)b;
 	return va < vb ? -1 : (va > vb ? 1 : 0);
+}
+
+static bool mem_collect_keys_cb(void *user, const ut64 k, const void *v) {
+	(void)v;
+	RzVector /*<ut64>*/ *addrs = user;
+	ut64 addr = k;
+	rz_vector_push(addrs, &addr);
+	return true;
 }
 
 /**
@@ -221,14 +276,7 @@ RZ_IPI bool absint_mem_as_str(RZ_NONNULL const RzAbsIntInstance *inst, RZ_NONNUL
 	}
 	RzVector /*<ut64>*/ addrs;
 	rz_vector_init(&addrs, sizeof(ut64), NULL, NULL);
-	RzIterator it = (RzIterator){ 0 };
-	if (ht_up_as_iter_keys(mem, &it)) {
-		const ut64 *k;
-		rz_iterator_foreach(&it, k) {
-			rz_vector_push(&addrs, (void *)k);
-		}
-		rz_iterator_fini(&it);
-	}
+	ht_up_foreach((HtUP *)mem, mem_collect_keys_cb, &addrs);
 	rz_vector_sort(&addrs, addr_u64_cmp, false, NULL);
 
 	rz_strbuf_append(sb, "\nMemory\n\n");
@@ -240,6 +288,24 @@ RZ_IPI bool absint_mem_as_str(RZ_NONNULL const RzAbsIntInstance *inst, RZ_NONNUL
 		rz_strbuf_append(sb, "\n");
 	}
 	rz_vector_fini(&addrs);
+	return true;
+}
+
+typedef struct mem_overlap_ctx_t {
+	ut64 addr;
+	ut64 st_bytes;
+	RzVector /*<ut64>*/ *overlapping;
+} MemOverlapCtx;
+
+static bool mem_overlap_cb(void *user, const ut64 k, const void *v) {
+	(void)k;
+	MemOverlapCtx *ctx = user;
+	const RzAbsIntMemSlot *slot = v;
+	ut64 slot_bytes = rz_absint_bits_to_bytes(slot->n_bits);
+	if (ranges_overlap(ctx->addr, ctx->st_bytes, slot->addr, slot_bytes)) {
+		ut64 saddr = slot->addr;
+		rz_vector_push(ctx->overlapping, &saddr);
+	}
 	return true;
 }
 
@@ -258,22 +324,31 @@ RZ_IPI void absint_mem_store(RZ_NONNULL const RzAbsIntInstance *inst, RZ_NONNULL
 		return;
 	}
 
+	const RzAbsIntValueDomain *dom = val_domain(inst);
+
+	// Fast path: exact (addr, n_bits) overwrite on a disjoint slot map cannot
+	// overlap any other slot, so update in place (or delete on top) without scanning.
+	RzAbsIntMemSlot *existing = ht_up_find(state->mem, addr, NULL);
+	if (existing && existing->n_bits == n_bits) {
+		if (dom->is_top(src)) {
+			ht_up_delete(state->mem, addr);
+			mem_slot_free(inst, existing);
+		} else {
+			dom->copy(existing->val, src);
+		}
+		return;
+	}
+
 	// Remove every existing slot whose byte range overlaps this store.
 	if (ht_up_size(state->mem) > 0) {
 		RzVector /*<ut64>*/ overlapping;
 		rz_vector_init(&overlapping, sizeof(ut64), NULL, NULL);
-		RzIterator it = (RzIterator){ 0 };
-		if (ht_up_as_iter(state->mem, &it)) {
-			RzAbsIntMemSlot **slot_p;
-			rz_iterator_foreach(&it, slot_p) {
-				RzAbsIntMemSlot *slot = *slot_p;
-				ut64 slot_bytes = rz_absint_bits_to_bytes(slot->n_bits);
-				if (ranges_overlap(addr, st_bytes, slot->addr, slot_bytes)) {
-					rz_vector_push(&overlapping, &slot->addr);
-				}
-			}
-			rz_iterator_fini(&it);
-		}
+		MemOverlapCtx octx = {
+			.addr = addr,
+			.st_bytes = st_bytes,
+			.overlapping = &overlapping
+		};
+		ht_up_foreach(state->mem, mem_overlap_cb, &octx);
 		ut64 *k;
 		rz_vector_foreach (&overlapping, k) {
 			RzAbsIntMemSlot *slot = ht_up_find(state->mem, *k, NULL);
@@ -283,7 +358,6 @@ RZ_IPI void absint_mem_store(RZ_NONNULL const RzAbsIntInstance *inst, RZ_NONNULL
 		rz_vector_fini(&overlapping);
 	}
 
-	const RzAbsIntValueDomain *dom = val_domain(inst);
 	if (dom->is_top(src) || ht_up_size(state->mem) >= RZ_ABSINT_MEM_MAX_SLOTS) {
 		// Sound widening: top values and excess slots remain absent (top).
 		return;

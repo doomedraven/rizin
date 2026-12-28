@@ -506,18 +506,18 @@ EXPECT=<<EOF
 0x00000028
 0x00000030
 edges:
-  0x00000028 -> 0x00000030 (x1)
-  0x00000028 -> 0x00000028 (x1)
-  0x00000024 -> 0x00000028 (x1)
-  0x00000020 -> 0x00000024 (x1)
-  0x0000000c -> 0x00000020 ([0x7ffeffe8:8])
-  0x00000004 -> 0x0000000c (x0)
   0x00000000 -> 0x0000000c (sp)
-  0x00000000 -> 0x00000020 (sp)
-  0x00000018 -> 0x00000028 (x1)
-  0x00000014 -> 0x00000018 (x1)
-  0x0000000c -> 0x00000014 ([0x7ffeffe8:8])
   0x00000000 -> 0x00000014 (sp)
+  0x00000000 -> 0x00000020 (sp)
+  0x00000004 -> 0x0000000c (x0)
+  0x0000000c -> 0x00000014 ([0x7ffeffe8:8])
+  0x0000000c -> 0x00000020 ([0x7ffeffe8:8])
+  0x00000014 -> 0x00000018 (x1)
+  0x00000018 -> 0x00000028 (x1)
+  0x00000020 -> 0x00000024 (x1)
+  0x00000024 -> 0x00000028 (x1)
+  0x00000028 -> 0x00000028 (x1)
+  0x00000028 -> 0x00000030 (x1)
 --- backward quiet ---
 0x0
 0x4
@@ -529,7 +529,7 @@ edges:
 0x28
 0x30
 --- backward json ---
-{"direction":"backward","entry":0,"seed":48,"truncated":false,"insns":[0,4,12,20,24,32,36,40,48],"edges":[{"def":40,"use":48,"kind":"var","var":"x1"},{"def":40,"use":40,"kind":"var","var":"x1"},{"def":36,"use":40,"kind":"var","var":"x1"},{"def":32,"use":36,"kind":"var","var":"x1"},{"def":12,"use":32,"kind":"mem","addr":2147418088,"size":8},{"def":4,"use":12,"kind":"var","var":"x0"},{"def":0,"use":12,"kind":"var","var":"sp"},{"def":0,"use":32,"kind":"var","var":"sp"},{"def":24,"use":40,"kind":"var","var":"x1"},{"def":20,"use":24,"kind":"var","var":"x1"},{"def":12,"use":20,"kind":"mem","addr":2147418088,"size":8},{"def":0,"use":20,"kind":"var","var":"sp"}]}
+{"direction":"backward","entry":0,"seed":48,"truncated":false,"insns":[0,4,12,20,24,32,36,40,48],"edges":[{"def":0,"use":12,"kind":"var","var":"sp"},{"def":0,"use":20,"kind":"var","var":"sp"},{"def":0,"use":32,"kind":"var","var":"sp"},{"def":4,"use":12,"kind":"var","var":"x0"},{"def":12,"use":20,"kind":"mem","addr":2147418088,"size":8},{"def":12,"use":32,"kind":"mem","addr":2147418088,"size":8},{"def":20,"use":24,"kind":"var","var":"x1"},{"def":24,"use":40,"kind":"var","var":"x1"},{"def":32,"use":36,"kind":"var","var":"x1"},{"def":36,"use":40,"kind":"var","var":"x1"},{"def":40,"use":40,"kind":"var","var":"x1"},{"def":40,"use":48,"kind":"var","var":"x1"}]}
 --- forward std ---
 0x00000004
 0x0000000c
@@ -543,14 +543,14 @@ edges:
 edges:
   0x00000004 -> 0x0000000c (x0)
   0x0000000c -> 0x00000014 ([0x7ffeffe8:8])
+  0x0000000c -> 0x00000020 ([0x7ffeffe8:8])
   0x00000014 -> 0x00000018 (x1)
   0x00000018 -> 0x00000028 (x1)
-  0x00000028 -> 0x0000002c (zf)
-  0x00000028 -> 0x00000030 (x1)
-  0x00000028 -> 0x00000028 (x1)
-  0x0000000c -> 0x00000020 ([0x7ffeffe8:8])
   0x00000020 -> 0x00000024 (x1)
   0x00000024 -> 0x00000028 (x1)
+  0x00000028 -> 0x00000028 (x1)
+  0x00000028 -> 0x0000002c (zf)
+  0x00000028 -> 0x00000030 (x1)
 --- forward quiet ---
 0x4
 0xc
@@ -562,7 +562,7 @@ edges:
 0x2c
 0x30
 --- forward json ---
-{"direction":"forward","entry":0,"seed":4,"truncated":false,"insns":[4,12,20,24,32,36,40,44,48],"edges":[{"def":4,"use":12,"kind":"var","var":"x0"},{"def":12,"use":20,"kind":"mem","addr":2147418088,"size":8},{"def":20,"use":24,"kind":"var","var":"x1"},{"def":24,"use":40,"kind":"var","var":"x1"},{"def":40,"use":44,"kind":"var","var":"zf"},{"def":40,"use":48,"kind":"var","var":"x1"},{"def":40,"use":40,"kind":"var","var":"x1"},{"def":12,"use":32,"kind":"mem","addr":2147418088,"size":8},{"def":32,"use":36,"kind":"var","var":"x1"},{"def":36,"use":40,"kind":"var","var":"x1"}]}
+{"direction":"forward","entry":0,"seed":4,"truncated":false,"insns":[4,12,20,24,32,36,40,44,48],"edges":[{"def":4,"use":12,"kind":"var","var":"x0"},{"def":12,"use":20,"kind":"mem","addr":2147418088,"size":8},{"def":12,"use":32,"kind":"mem","addr":2147418088,"size":8},{"def":20,"use":24,"kind":"var","var":"x1"},{"def":24,"use":40,"kind":"var","var":"x1"},{"def":32,"use":36,"kind":"var","var":"x1"},{"def":36,"use":40,"kind":"var","var":"x1"},{"def":40,"use":40,"kind":"var","var":"x1"},{"def":40,"use":44,"kind":"var","var":"zf"},{"def":40,"use":48,"kind":"var","var":"x1"}]}
 --- mem seed with explicit entry ---
 0x0
 0x4
@@ -588,6 +588,8 @@ aIsbj rax
 s 0x8000000
 aIsb rax 0x800006c
 aIsb [0x1000:+] 0x800006c
+aIsb [0x1000 0x800006c
+aIsb rax +
 EOF
 EXPECT=<<EOF
 0x08000075
@@ -600,5 +602,7 @@ EXPECT_ERR=<<EOF
 ERROR: core: inquiry slice: seed 0x8000000 not found in analyzed CFG from 0x800006c
 ERROR: core: inquiry.slice: cannot evaluate '+': empty expression
 ERROR: core: inquiry slice: invalid target '[0x1000:+]'
+ERROR: core: inquiry slice: invalid target '[0x1000'
+ERROR: core: inquiry slice: invalid entry '+': empty expression
 EOF
 RUN

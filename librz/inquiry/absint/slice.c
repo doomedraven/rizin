@@ -7,9 +7,9 @@
  */
 
 #include "absint_priv.h"
+#include <rz_util/ht_pp.h>
 
-#define SLICE_VISIT_KEY_BUF_SIZE 96
-#define SLICE_EDGE_KEY_BUF_SIZE  96
+#define SLICE_LOC_KIND_ANY_MEM 2
 
 static bool slice_loc_eq(const RzAbsIntSliceLoc *a, const RzAbsIntSliceLoc *b) {
 	if (a->kind != b->kind) {
@@ -233,42 +233,151 @@ static bool find_seed_insn(const RzAbsIntResult *res, ut64 seed_addr, const RzAb
 	return true;
 }
 
-typedef struct slice_work_item_t {
+typedef struct slice_block_loc_key_t {
 	ut64 block_start;
+	ut64 id0;
+	ut32 id1;
+	ut8 kind;
+} SliceBlockLocKey;
+
+typedef struct slice_edge_key_t {
+	ut64 def_addr;
+	ut64 use_addr;
+	ut64 id0;
+	ut32 id1;
+	ut8 kind;
+} SliceEdgeKey;
+
+typedef struct slice_work_item_t {
+	const RzAbsIntBlockDefUse *bdu;
 	size_t insn_idx;
 	ut64 anchor_addr; ///< use_addr (backward) or def_addr (forward)
 	RzAbsIntSliceLoc loc;
+	bool any_mem; ///< Forward-slice taint for unknown-address stores
 } SliceWorkItem;
 
-static void slice_work_push(RzVector /*<SliceWorkItem>*/ *queue, RzSetS *visited, ut64 block_start, size_t insn_idx, ut64 anchor_addr, const RzAbsIntSliceLoc *loc) {
-	char key_buf[SLICE_VISIT_KEY_BUF_SIZE];
-	ut64 id0 = loc->kind == RZ_ABSINT_SLICE_LOC_VAR ? loc->var.hash : loc->mem.addr;
-	ut32 id1 = loc->kind == RZ_ABSINT_SLICE_LOC_VAR ? 0 : loc->mem.size;
-	const char *key = rz_strf(key_buf, "%" PFMT64x ":%" PFMTSZx ":%" PFMT64x ":%u:%" PFMT64x ":%" PFMT32u,
-		block_start, insn_idx, anchor_addr, (ut32)loc->kind, id0, id1);
-	if (rz_set_s_contains(visited, key)) {
-		return;
+typedef struct slice_fwd_hit_t {
+	ut64 use_addr;
+	RzAbsIntSliceLoc edge_loc;
+} SliceFwdHit;
+
+static int slice_block_loc_cmp(const void *a, const void *b) {
+	const SliceBlockLocKey *ka = a;
+	const SliceBlockLocKey *kb = b;
+	return (ka->block_start == kb->block_start && ka->id0 == kb->id0 &&
+		       ka->id1 == kb->id1 && ka->kind == kb->kind)
+		? 0
+		: 1;
+}
+
+static ut32 slice_block_loc_hash(const void *k) {
+	const SliceBlockLocKey *key = k;
+	ut64 h = key->block_start ^ (key->id0 * 0x9e3779b97f4a7c15ULL);
+	h ^= ((ut64)key->id1 << 8) | key->kind;
+	return ht_default_hash_ut64(h);
+}
+
+static void *slice_block_loc_dup(const void *k) {
+	SliceBlockLocKey *copy = RZ_NEW(SliceBlockLocKey);
+	if (copy) {
+		*copy = *(const SliceBlockLocKey *)k;
 	}
-	rz_set_s_add(visited, key);
-	SliceWorkItem item = {
+	return copy;
+}
+
+static void slice_block_loc_fini_kv(HtPPKv *kv, void *user) {
+	(void)user;
+	free(kv->key);
+	rz_vector_free(kv->value);
+}
+
+static HtPP /*<SliceBlockLocKey *, RzVector *>*/ *slice_boundary_cache_new(void) {
+	HtPPOptions opt = {
+		.cmp = slice_block_loc_cmp,
+		.hashfn = slice_block_loc_hash,
+		.dupkey = slice_block_loc_dup,
+		.finiKV = slice_block_loc_fini_kv,
+	};
+	return ht_pp_new_opt(&opt);
+}
+
+static int slice_edge_cmp(const void *a, const void *b) {
+	const SliceEdgeKey *ka = a;
+	const SliceEdgeKey *kb = b;
+	return (ka->def_addr == kb->def_addr && ka->use_addr == kb->use_addr &&
+		       ka->id0 == kb->id0 && ka->id1 == kb->id1 && ka->kind == kb->kind)
+		? 0
+		: 1;
+}
+
+static ut32 slice_edge_hash(const void *k) {
+	const SliceEdgeKey *key = k;
+	ut64 h = key->def_addr ^ (key->use_addr * 0x9e3779b97f4a7c15ULL);
+	h ^= key->id0 * 0xbf58476d1ce4e5b9ULL;
+	h ^= ((ut64)key->id1 << 8) | key->kind;
+	return ht_default_hash_ut64(h);
+}
+
+static void *slice_edge_dup(const void *k) {
+	SliceEdgeKey *copy = RZ_NEW(SliceEdgeKey);
+	if (copy) {
+		*copy = *(const SliceEdgeKey *)k;
+	}
+	return copy;
+}
+
+static void slice_edge_fini_kv(HtPPKv *kv, void *user) {
+	(void)user;
+	free(kv->key);
+}
+
+static HtPP /*<SliceEdgeKey *, void *>*/ *slice_edge_set_new(void) {
+	HtPPOptions opt = {
+		.cmp = slice_edge_cmp,
+		.hashfn = slice_edge_hash,
+		.dupkey = slice_edge_dup,
+		.finiKV = slice_edge_fini_kv,
+	};
+	return ht_pp_new_opt(&opt);
+}
+
+static SliceBlockLocKey slice_make_block_loc_key(ut64 block_start, const RzAbsIntSliceLoc *loc, bool any_mem) {
+	SliceBlockLocKey key = {
 		.block_start = block_start,
+		.id0 = any_mem ? 0 : (loc->kind == RZ_ABSINT_SLICE_LOC_VAR ? loc->var.hash : loc->mem.addr),
+		.id1 = any_mem ? 0 : (loc->kind == RZ_ABSINT_SLICE_LOC_VAR ? 0 : loc->mem.size),
+		.kind = any_mem ? SLICE_LOC_KIND_ANY_MEM : (ut8)loc->kind,
+	};
+	return key;
+}
+
+static void slice_queue_push(RzVector /*<SliceWorkItem>*/ *queue,
+	const RzAbsIntBlockDefUse *bdu, size_t insn_idx, ut64 anchor_addr,
+	const RzAbsIntSliceLoc *loc, bool any_mem) {
+	SliceWorkItem item = {
+		.bdu = bdu,
 		.insn_idx = insn_idx,
 		.anchor_addr = anchor_addr,
-		.loc = *loc
+		.loc = *loc,
+		.any_mem = any_mem,
 	};
 	rz_vector_push(queue, &item);
 }
 
-static void slice_add_edge(RzAbsIntSlice *slice, RzSetS *edge_set, ut64 def_addr, ut64 use_addr, const RzAbsIntSliceLoc *loc) {
-	char key_buf[SLICE_EDGE_KEY_BUF_SIZE];
-	ut64 id0 = loc->kind == RZ_ABSINT_SLICE_LOC_VAR ? loc->var.hash : loc->mem.addr;
-	ut32 id1 = loc->kind == RZ_ABSINT_SLICE_LOC_VAR ? 0 : loc->mem.size;
-	const char *key = rz_strf(key_buf, "%" PFMT64x ":%" PFMT64x ":%u:%" PFMT64x ":%" PFMT32u,
-		def_addr, use_addr, (ut32)loc->kind, id0, id1);
-	if (rz_set_s_contains(edge_set, key)) {
+static void slice_add_edge(RzAbsIntSlice *slice, HtPP /*<SliceEdgeKey *, void *>*/ *edge_set, ut64 def_addr, ut64 use_addr, const RzAbsIntSliceLoc *loc) {
+	SliceEdgeKey key = {
+		.def_addr = def_addr,
+		.use_addr = use_addr,
+		.id0 = loc->kind == RZ_ABSINT_SLICE_LOC_VAR ? loc->var.hash : loc->mem.addr,
+		.id1 = loc->kind == RZ_ABSINT_SLICE_LOC_VAR ? 0 : loc->mem.size,
+		.kind = (ut8)loc->kind,
+	};
+	bool found = false;
+	ht_pp_find(edge_set, &key, &found);
+	if (found) {
 		return;
 	}
-	rz_set_s_add(edge_set, key);
+	ht_pp_insert(edge_set, &key, (void *)1);
 	RzAbsIntSliceEdge edge = {
 		.def_addr = def_addr,
 		.use_addr = use_addr,
@@ -284,7 +393,29 @@ static int u64_asc_cmp(const void *a, const void *b, void *user) {
 	return va < vb ? -1 : (va > vb ? 1 : 0);
 }
 
-static void slice_finalize_insns(RzAbsIntSlice *slice, RzSetU *insn_set) {
+static int slice_edge_sort_cmp(const void *a, const void *b, void *user) {
+	(void)user;
+	const RzAbsIntSliceEdge *ea = a;
+	const RzAbsIntSliceEdge *eb = b;
+	if (ea->def_addr != eb->def_addr) {
+		return ea->def_addr < eb->def_addr ? -1 : 1;
+	}
+	if (ea->use_addr != eb->use_addr) {
+		return ea->use_addr < eb->use_addr ? -1 : 1;
+	}
+	if (ea->loc.kind != eb->loc.kind) {
+		return ea->loc.kind < eb->loc.kind ? -1 : 1;
+	}
+	if (ea->loc.kind == RZ_ABSINT_SLICE_LOC_VAR) {
+		return ea->loc.var.hash < eb->loc.var.hash ? -1 : (ea->loc.var.hash > eb->loc.var.hash ? 1 : 0);
+	}
+	if (ea->loc.mem.addr != eb->loc.mem.addr) {
+		return ea->loc.mem.addr < eb->loc.mem.addr ? -1 : 1;
+	}
+	return ea->loc.mem.size < eb->loc.mem.size ? -1 : (ea->loc.mem.size > eb->loc.mem.size ? 1 : 0);
+}
+
+static void slice_finalize(RzAbsIntSlice *slice, RzSetU *insn_set) {
 	RzIterator it = (RzIterator){ 0 };
 	if (rz_set_u_as_iter(insn_set, &it)) {
 		ut64 *addr_p;
@@ -294,6 +425,7 @@ static void slice_finalize_insns(RzAbsIntSlice *slice, RzSetU *insn_set) {
 		rz_iterator_fini(&it);
 	}
 	rz_vector_sort(&slice->insns, u64_asc_cmp, false, NULL);
+	rz_vector_sort(&slice->edges, slice_edge_sort_cmp, false, NULL);
 }
 
 static RzAbsIntSlice *slice_new(ut64 seed_addr, const RzAbsIntSliceLoc *seed_loc) {
@@ -308,44 +440,54 @@ static RzAbsIntSlice *slice_new(ut64 seed_addr, const RzAbsIntSliceLoc *seed_loc
 	return slice;
 }
 
-static void push_backward_before(const RzAbsIntResult *res, HtUP /*<RzVector<ut64> *>*/ *preds,
-	RzVector /*<SliceWorkItem>*/ *queue, RzSetS *visited,
-	const RzAbsIntBlockDefUse *bdu, size_t idx, ut64 use_addr, const RzAbsIntSliceLoc *loc) {
-	if (idx > 0) {
-		slice_work_push(queue, visited, bdu->start, idx - 1, use_addr, loc);
-		return;
-	}
-	RzVector /*<ut64>*/ *pred_list = ht_up_find(preds, bdu->start, NULL);
-	if (!pred_list) {
-		return;
-	}
-	ut64 *pred_start;
-	rz_vector_foreach (pred_list, pred_start) {
-		const RzAbsIntBlockDefUse *pred_bdu = ht_up_find(res->defuse, *pred_start, NULL);
-		if (pred_bdu && !rz_vector_empty(&pred_bdu->insns)) {
-			slice_work_push(queue, visited, *pred_start, rz_vector_len(&pred_bdu->insns) - 1, use_addr, loc);
+static bool bwd_scan_block(
+	RzAbsIntSlice *slice,
+	RzSetU *insn_set,
+	RzSetU *expanded_insns,
+	HtPP /*<SliceEdgeKey *, void *>*/ *edge_set,
+	RzVector /*<SliceWorkItem>*/ *queue,
+	const RzAbsIntBlockDefUse *bdu,
+	size_t scan_count,
+	ut64 anchor_addr,
+	const RzAbsIntSliceLoc *loc,
+	RZ_NULLABLE RzVector /*<ut64>*/ *hits_out) {
+	for (size_t i = scan_count; i-- > 0;) {
+		const RzAbsIntInsnDefUse *insn = rz_vector_index_ptr((RzVector *)&bdu->insns, i);
+		bool matched = (loc->kind == RZ_ABSINT_SLICE_LOC_MEM && insn->defs_unknown_mem);
+		bool local_kill = false;
+		RzAbsIntDefEntry *d;
+		rz_vector_foreach ((RzVector *)&insn->defs, d) {
+			if (slice_loc_overlaps(&d->loc, loc)) {
+				matched = true;
+				if (d->is_kill && slice_loc_kills(&d->loc, loc)) {
+					local_kill = true;
+				}
+			}
+		}
+		if (matched) {
+			if (hits_out) {
+				ut64 def_addr = insn->addr;
+				rz_vector_push(hits_out, &def_addr);
+			}
+			rz_set_u_add(insn_set, insn->addr);
+			slice_add_edge(slice, edge_set, insn->addr, anchor_addr, loc);
+			if (!rz_set_u_contains(expanded_insns, insn->addr)) {
+				rz_set_u_add(expanded_insns, insn->addr);
+				RzAbsIntSliceLoc *u;
+				rz_vector_foreach ((RzVector *)&insn->uses, u) {
+					slice_queue_push(queue, bdu, i, insn->addr, u, false);
+				}
+			}
+			if (local_kill) {
+				return true;
+			}
+		}
+		if (insn->is_call) {
+			// Callee clobbers registers and writable memory (matches eval_call).
+			return true;
 		}
 	}
-}
-
-static void push_forward_after(const RzAbsIntResult *res, HtUP /*<RzVector<ut64> *>*/ *succs,
-	RzVector /*<SliceWorkItem>*/ *queue, RzSetS *visited,
-	const RzAbsIntBlockDefUse *bdu, size_t idx, ut64 def_addr, const RzAbsIntSliceLoc *loc) {
-	if (idx + 1 < rz_vector_len(&bdu->insns)) {
-		slice_work_push(queue, visited, bdu->start, idx + 1, def_addr, loc);
-		return;
-	}
-	RzVector /*<ut64>*/ *succ_list = ht_up_find(succs, bdu->start, NULL);
-	if (!succ_list) {
-		return;
-	}
-	ut64 *succ_start;
-	rz_vector_foreach (succ_list, succ_start) {
-		const RzAbsIntBlockDefUse *succ_bdu = ht_up_find(res->defuse, *succ_start, NULL);
-		if (succ_bdu && !rz_vector_empty(&succ_bdu->insns)) {
-			slice_work_push(queue, visited, *succ_start, 0, def_addr, loc);
-		}
-	}
+	return false;
 }
 
 /**
@@ -374,11 +516,15 @@ RZ_API RZ_OWN RZ_NULLABLE RzAbsIntSlice *rz_absint_slice_backward(
 	HtUP /*<RzVector<ut64> *>*/ *preds = cfg_build_dir(res, true);
 	RzAbsIntSlice *slice = slice_new(seed_addr, seed_loc);
 	RzSetU *insn_set = rz_set_u_new();
-	RzSetS *visited = rz_set_s_new(HT_STR_DUP);
-	RzSetS *edge_set = rz_set_s_new(HT_STR_DUP);
+	RzSetU *expanded_insns = rz_set_u_new();
+	HtPP /*<SliceBlockLocKey *, RzVector *>*/ *entry_cache = slice_boundary_cache_new();
+	HtPP /*<SliceEdgeKey *, void *>*/ *edge_set = slice_edge_set_new();
+	RzSetU *vis_blocks = rz_set_u_new();
 	RzVector /*<SliceWorkItem>*/ queue;
+	RzVector /*<ut64>*/ bfs_queue;
 	rz_vector_init(&queue, sizeof(SliceWorkItem), NULL, NULL);
-	if (!preds || !slice || !insn_set || !visited || !edge_set) {
+	rz_vector_init(&bfs_queue, sizeof(ut64), NULL, NULL);
+	if (!preds || !slice || !insn_set || !expanded_insns || !entry_cache || !edge_set || !vis_blocks) {
 		rz_absint_slice_free(slice);
 		slice = NULL;
 		goto cleanup;
@@ -386,7 +532,7 @@ RZ_API RZ_OWN RZ_NULLABLE RzAbsIntSlice *rz_absint_slice_backward(
 
 	rz_set_u_add(insn_set, seed_addr);
 	const RzAbsIntInsnDefUse *seed_insn = rz_vector_index_ptr((RzVector *)&seed_bdu->insns, seed_idx);
-	bool seed_defs = false;
+	bool seed_defs = (seed_loc->kind == RZ_ABSINT_SLICE_LOC_MEM && seed_insn->defs_unknown_mem);
 	bool seed_kills = false;
 	RzAbsIntDefEntry *def_it;
 	rz_vector_foreach ((RzVector *)&seed_insn->defs, def_it) {
@@ -398,13 +544,14 @@ RZ_API RZ_OWN RZ_NULLABLE RzAbsIntSlice *rz_absint_slice_backward(
 		}
 	}
 	if (seed_defs) {
+		rz_set_u_add(expanded_insns, seed_addr);
 		RzAbsIntSliceLoc *use_it;
 		rz_vector_foreach ((RzVector *)&seed_insn->uses, use_it) {
-			push_backward_before(res, preds, &queue, visited, seed_bdu, seed_idx, seed_addr, use_it);
+			slice_queue_push(&queue, seed_bdu, seed_idx, seed_addr, use_it, false);
 		}
 	}
 	if (!seed_kills) {
-		push_backward_before(res, preds, &queue, visited, seed_bdu, seed_idx, seed_addr, seed_loc);
+		slice_queue_push(&queue, seed_bdu, seed_idx, seed_addr, seed_loc, false);
 	}
 
 	size_t steps = 0;
@@ -417,54 +564,181 @@ RZ_API RZ_OWN RZ_NULLABLE RzAbsIntSlice *rz_absint_slice_backward(
 		SliceWorkItem item;
 		rz_vector_pop(&queue, &item);
 
-		const RzAbsIntBlockDefUse *bdu = ht_up_find(res->defuse, item.block_start, NULL);
-		bool killed = false;
-		for (size_t i = item.insn_idx + 1; i-- > 0;) {
-			const RzAbsIntInsnDefUse *insn = rz_vector_index_ptr((RzVector *)&bdu->insns, i);
-			bool matched = (item.loc.kind == RZ_ABSINT_SLICE_LOC_MEM && insn->defs_unknown_mem);
-			bool local_kill = false;
-			RzAbsIntDefEntry *d;
-			rz_vector_foreach ((RzVector *)&insn->defs, d) {
-				if (slice_loc_overlaps(&d->loc, &item.loc)) {
-					matched = true;
-					if (d->is_kill && slice_loc_kills(&d->loc, &item.loc)) {
-						local_kill = true;
+		if (bwd_scan_block(slice, insn_set, expanded_insns, edge_set, &queue,
+			    item.bdu, item.insn_idx, item.anchor_addr, &item.loc, NULL)) {
+			continue;
+		}
+
+		// Reached entry of item.bdu without killing item.loc; consult (block_start, loc) cache.
+		SliceBlockLocKey bkey = slice_make_block_loc_key(item.bdu->start, &item.loc, false);
+		RzVector /*<ut64>*/ *cached = ht_pp_find(entry_cache, &bkey, NULL);
+		if (cached) {
+			ut64 *def_addr_p;
+			rz_vector_foreach (cached, def_addr_p) {
+				slice_add_edge(slice, edge_set, *def_addr_p, item.anchor_addr, &item.loc);
+			}
+			continue;
+		}
+
+		RzVector /*<ut64>*/ *pred_list = ht_up_find(preds, item.bdu->start, NULL);
+		RzVector /*<ut64>*/ *hits = rz_vector_new(sizeof(ut64), NULL, NULL);
+		if (!hits) {
+			continue;
+		}
+		rz_set_u_clear(vis_blocks);
+		rz_vector_purge(&bfs_queue);
+		if (pred_list) {
+			ut64 *pred_start;
+			rz_vector_foreach (pred_list, pred_start) {
+				if (!rz_set_u_contains(vis_blocks, *pred_start)) {
+					rz_set_u_add(vis_blocks, *pred_start);
+					rz_vector_push(&bfs_queue, pred_start);
+				}
+			}
+		}
+
+		bool bfs_truncated = false;
+		while (!rz_vector_empty(&bfs_queue)) {
+			if (steps >= RZ_ABSINT_SLICE_MAX_STEPS) {
+				slice->truncated = true;
+				bfs_truncated = true;
+				break;
+			}
+			steps++;
+			ut64 pstart = 0;
+			rz_vector_pop(&bfs_queue, &pstart);
+			const RzAbsIntBlockDefUse *pbdu = ht_up_find(res->defuse, pstart, NULL);
+			if (!pbdu) {
+				continue;
+			}
+			if (bwd_scan_block(slice, insn_set, expanded_insns, edge_set, &queue,
+				    pbdu, rz_vector_len(&pbdu->insns), item.anchor_addr, &item.loc, hits)) {
+				continue;
+			}
+			RzVector /*<ut64>*/ *ppreds = ht_up_find(preds, pstart, NULL);
+			if (ppreds) {
+				ut64 *pp;
+				rz_vector_foreach (ppreds, pp) {
+					if (!rz_set_u_contains(vis_blocks, *pp)) {
+						rz_set_u_add(vis_blocks, *pp);
+						rz_vector_push(&bfs_queue, pp);
 					}
 				}
 			}
-			if (matched) {
-				rz_set_u_add(insn_set, insn->addr);
-				slice_add_edge(slice, edge_set, insn->addr, item.anchor_addr, &item.loc);
-				RzAbsIntSliceLoc *u;
-				rz_vector_foreach ((RzVector *)&insn->uses, u) {
-					push_backward_before(res, preds, &queue, visited, bdu, i, insn->addr, u);
-				}
-				if (local_kill) {
-					killed = true;
-					break;
-				}
-			}
-			if (insn->is_call) {
-				// Callee clobbers registers and writable memory (matches eval_call).
-				killed = true;
-				break;
-			}
 		}
 
-		if (!killed) {
-			push_backward_before(res, preds, &queue, visited, bdu, 0, item.anchor_addr, &item.loc);
+		if (bfs_truncated || !ht_pp_insert(entry_cache, &bkey, hits)) {
+			rz_vector_free(hits);
 		}
 	}
 
-	slice_finalize_insns(slice, insn_set);
+	slice_finalize(slice, insn_set);
 
 cleanup:
+	rz_vector_fini(&bfs_queue);
 	rz_vector_fini(&queue);
-	rz_set_s_free(edge_set);
-	rz_set_s_free(visited);
+	rz_set_u_free(vis_blocks);
+	ht_pp_free(edge_set);
+	ht_pp_free(entry_cache);
+	rz_set_u_free(expanded_insns);
 	rz_set_u_free(insn_set);
 	ht_up_free(preds);
 	return slice;
+}
+
+static void fwd_expand_insn_defs(
+	RzSetU *expanded_insns,
+	RzVector /*<SliceWorkItem>*/ *queue,
+	const RzAbsIntBlockDefUse *bdu,
+	size_t insn_idx,
+	const RzAbsIntInsnDefUse *insn) {
+	if (insn->is_call || rz_set_u_contains(expanded_insns, insn->addr)) {
+		return;
+	}
+	rz_set_u_add(expanded_insns, insn->addr);
+	RzAbsIntDefEntry *d;
+	rz_vector_foreach ((RzVector *)&insn->defs, d) {
+		slice_queue_push(queue, bdu, insn_idx, insn->addr, &d->loc, false);
+	}
+	if (insn->defs_unknown_mem) {
+		RzAbsIntSliceLoc unk = rz_absint_slice_loc_mem(0, 0);
+		slice_queue_push(queue, bdu, insn_idx, insn->addr, &unk, true);
+	}
+}
+
+static bool fwd_scan_block(
+	RzAbsIntSlice *slice,
+	RzSetU *insn_set,
+	RzSetU *expanded_insns,
+	HtPP /*<SliceEdgeKey *, void *>*/ *edge_set,
+	RzVector /*<SliceWorkItem>*/ *queue,
+	const RzAbsIntBlockDefUse *bdu,
+	size_t start_idx,
+	ut64 anchor_addr,
+	const RzAbsIntSliceLoc *loc,
+	bool any_mem,
+	RZ_NULLABLE RzVector /*<SliceFwdHit>*/ *hits_out) {
+	size_t n_insns = rz_vector_len(&bdu->insns);
+	for (size_t i = start_idx; i < n_insns; i++) {
+		const RzAbsIntInsnDefUse *insn = rz_vector_index_ptr((RzVector *)&bdu->insns, i);
+		bool uses_target = false;
+		if (any_mem) {
+			bool matched_concrete = false;
+			RzAbsIntSliceLoc *u;
+			rz_vector_foreach ((RzVector *)&insn->uses, u) {
+				if (u->kind == RZ_ABSINT_SLICE_LOC_MEM) {
+					uses_target = true;
+					matched_concrete = true;
+					slice_add_edge(slice, edge_set, anchor_addr, insn->addr, u);
+					if (hits_out) {
+						SliceFwdHit h = { .use_addr = insn->addr, .edge_loc = *u };
+						rz_vector_push(hits_out, &h);
+					}
+				}
+			}
+			if (!matched_concrete && insn->uses_unknown_mem) {
+				uses_target = true;
+				RzAbsIntSliceLoc unk = rz_absint_slice_loc_mem(0, 0);
+				slice_add_edge(slice, edge_set, anchor_addr, insn->addr, &unk);
+				if (hits_out) {
+					SliceFwdHit h = { .use_addr = insn->addr, .edge_loc = unk };
+					rz_vector_push(hits_out, &h);
+				}
+			}
+		} else {
+			uses_target = (loc->kind == RZ_ABSINT_SLICE_LOC_MEM && insn->uses_unknown_mem);
+			RzAbsIntSliceLoc *u;
+			rz_vector_foreach ((RzVector *)&insn->uses, u) {
+				if (slice_loc_overlaps(u, loc)) {
+					uses_target = true;
+					break;
+				}
+			}
+			if (uses_target) {
+				slice_add_edge(slice, edge_set, anchor_addr, insn->addr, loc);
+				if (hits_out) {
+					SliceFwdHit h = { .use_addr = insn->addr, .edge_loc = *loc };
+					rz_vector_push(hits_out, &h);
+				}
+			}
+		}
+		if (uses_target) {
+			rz_set_u_add(insn_set, insn->addr);
+			fwd_expand_insn_defs(expanded_insns, queue, bdu, i, insn);
+		}
+		if (insn->is_call) {
+			return true;
+		}
+		if (!any_mem) {
+			RzAbsIntDefEntry *d;
+			rz_vector_foreach ((RzVector *)&insn->defs, d) {
+				if (d->is_kill && slice_loc_kills(&d->loc, loc)) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
 }
 
 /**
@@ -493,11 +767,15 @@ RZ_API RZ_OWN RZ_NULLABLE RzAbsIntSlice *rz_absint_slice_forward(
 	HtUP /*<RzVector<ut64> *>*/ *succs = cfg_build_dir(res, false);
 	RzAbsIntSlice *slice = slice_new(seed_addr, seed_loc);
 	RzSetU *insn_set = rz_set_u_new();
-	RzSetS *visited = rz_set_s_new(HT_STR_DUP);
-	RzSetS *edge_set = rz_set_s_new(HT_STR_DUP);
+	RzSetU *expanded_insns = rz_set_u_new();
+	HtPP /*<SliceBlockLocKey *, RzVector *>*/ *exit_cache = slice_boundary_cache_new();
+	HtPP /*<SliceEdgeKey *, void *>*/ *edge_set = slice_edge_set_new();
+	RzSetU *vis_blocks = rz_set_u_new();
 	RzVector /*<SliceWorkItem>*/ queue;
+	RzVector /*<ut64>*/ bfs_queue;
 	rz_vector_init(&queue, sizeof(SliceWorkItem), NULL, NULL);
-	if (!succs || !slice || !insn_set || !visited || !edge_set) {
+	rz_vector_init(&bfs_queue, sizeof(ut64), NULL, NULL);
+	if (!succs || !slice || !insn_set || !expanded_insns || !exit_cache || !edge_set || !vis_blocks) {
 		rz_absint_slice_free(slice);
 		slice = NULL;
 		goto cleanup;
@@ -505,21 +783,20 @@ RZ_API RZ_OWN RZ_NULLABLE RzAbsIntSlice *rz_absint_slice_forward(
 
 	rz_set_u_add(insn_set, seed_addr);
 	const RzAbsIntInsnDefUse *seed_insn = rz_vector_index_ptr((RzVector *)&seed_bdu->insns, seed_idx);
-	bool seed_uses = (seed_loc->kind == RZ_ABSINT_SLICE_LOC_MEM && seed_insn->uses_unknown_mem);
-	RzAbsIntSliceLoc *use_it;
-	rz_vector_foreach ((RzVector *)&seed_insn->uses, use_it) {
-		if (slice_loc_overlaps(use_it, seed_loc)) {
-			seed_uses = true;
-			break;
+	if (!seed_insn->is_call) {
+		bool seed_uses = (seed_loc->kind == RZ_ABSINT_SLICE_LOC_MEM && seed_insn->uses_unknown_mem);
+		RzAbsIntSliceLoc *use_it;
+		rz_vector_foreach ((RzVector *)&seed_insn->uses, use_it) {
+			if (slice_loc_overlaps(use_it, seed_loc)) {
+				seed_uses = true;
+				break;
+			}
 		}
-	}
-	if (seed_uses) {
-		RzAbsIntDefEntry *d;
-		rz_vector_foreach ((RzVector *)&seed_insn->defs, d) {
-			push_forward_after(res, succs, &queue, visited, seed_bdu, seed_idx, seed_addr, &d->loc);
+		if (seed_uses) {
+			fwd_expand_insn_defs(expanded_insns, &queue, seed_bdu, seed_idx, seed_insn);
 		}
+		slice_queue_push(&queue, seed_bdu, seed_idx, seed_addr, seed_loc, false);
 	}
-	push_forward_after(res, succs, &queue, visited, seed_bdu, seed_idx, seed_addr, seed_loc);
 
 	size_t steps = 0;
 	while (!rz_vector_empty(&queue)) {
@@ -531,54 +808,83 @@ RZ_API RZ_OWN RZ_NULLABLE RzAbsIntSlice *rz_absint_slice_forward(
 		SliceWorkItem item;
 		rz_vector_pop(&queue, &item);
 
-		const RzAbsIntBlockDefUse *bdu = ht_up_find(res->defuse, item.block_start, NULL);
-		bool killed = false;
-		size_t n_insns = rz_vector_len(&bdu->insns);
-		for (size_t i = item.insn_idx; i < n_insns; i++) {
-			const RzAbsIntInsnDefUse *insn = rz_vector_index_ptr((RzVector *)&bdu->insns, i);
-			bool uses_target = (item.loc.kind == RZ_ABSINT_SLICE_LOC_MEM && insn->uses_unknown_mem);
-			RzAbsIntSliceLoc *u;
-			rz_vector_foreach ((RzVector *)&insn->uses, u) {
-				if (slice_loc_overlaps(u, &item.loc)) {
-					uses_target = true;
-					break;
+		if (fwd_scan_block(slice, insn_set, expanded_insns, edge_set, &queue,
+			    item.bdu, item.insn_idx + 1, item.anchor_addr, &item.loc, item.any_mem, NULL)) {
+			continue;
+		}
+
+		// Reached exit of item.bdu without killing item.loc; consult (block_start, loc) cache.
+		SliceBlockLocKey bkey = slice_make_block_loc_key(item.bdu->start, &item.loc, item.any_mem);
+		RzVector /*<SliceFwdHit>*/ *cached = ht_pp_find(exit_cache, &bkey, NULL);
+		if (cached) {
+			SliceFwdHit *h;
+			rz_vector_foreach (cached, h) {
+				slice_add_edge(slice, edge_set, item.anchor_addr, h->use_addr, &h->edge_loc);
+			}
+			continue;
+		}
+
+		RzVector /*<ut64>*/ *succ_list = ht_up_find(succs, item.bdu->start, NULL);
+		RzVector /*<SliceFwdHit>*/ *hits = rz_vector_new(sizeof(SliceFwdHit), NULL, NULL);
+		if (!hits) {
+			continue;
+		}
+		rz_set_u_clear(vis_blocks);
+		rz_vector_purge(&bfs_queue);
+		if (succ_list) {
+			ut64 *succ_start;
+			rz_vector_foreach (succ_list, succ_start) {
+				if (!rz_set_u_contains(vis_blocks, *succ_start)) {
+					rz_set_u_add(vis_blocks, *succ_start);
+					rz_vector_push(&bfs_queue, succ_start);
 				}
-			}
-			if (uses_target) {
-				rz_set_u_add(insn_set, insn->addr);
-				slice_add_edge(slice, edge_set, item.anchor_addr, insn->addr, &item.loc);
-				RzAbsIntDefEntry *d;
-				rz_vector_foreach ((RzVector *)&insn->defs, d) {
-					push_forward_after(res, succs, &queue, visited, bdu, i, insn->addr, &d->loc);
-				}
-			}
-			if (insn->is_call) {
-				killed = true;
-				break;
-			}
-			RzAbsIntDefEntry *d;
-			rz_vector_foreach ((RzVector *)&insn->defs, d) {
-				if (d->is_kill && slice_loc_kills(&d->loc, &item.loc)) {
-					killed = true;
-					break;
-				}
-			}
-			if (killed) {
-				break;
 			}
 		}
 
-		if (!killed) {
-			push_forward_after(res, succs, &queue, visited, bdu, n_insns - 1, item.anchor_addr, &item.loc);
+		bool bfs_truncated = false;
+		while (!rz_vector_empty(&bfs_queue)) {
+			if (steps >= RZ_ABSINT_SLICE_MAX_STEPS) {
+				slice->truncated = true;
+				bfs_truncated = true;
+				break;
+			}
+			steps++;
+			ut64 sstart = 0;
+			rz_vector_pop(&bfs_queue, &sstart);
+			const RzAbsIntBlockDefUse *sbdu = ht_up_find(res->defuse, sstart, NULL);
+			if (!sbdu) {
+				continue;
+			}
+			if (fwd_scan_block(slice, insn_set, expanded_insns, edge_set, &queue,
+				    sbdu, 0, item.anchor_addr, &item.loc, item.any_mem, hits)) {
+				continue;
+			}
+			RzVector /*<ut64>*/ *ssuccs = ht_up_find(succs, sstart, NULL);
+			if (ssuccs) {
+				ut64 *ss;
+				rz_vector_foreach (ssuccs, ss) {
+					if (!rz_set_u_contains(vis_blocks, *ss)) {
+						rz_set_u_add(vis_blocks, *ss);
+						rz_vector_push(&bfs_queue, ss);
+					}
+				}
+			}
+		}
+
+		if (bfs_truncated || !ht_pp_insert(exit_cache, &bkey, hits)) {
+			rz_vector_free(hits);
 		}
 	}
 
-	slice_finalize_insns(slice, insn_set);
+	slice_finalize(slice, insn_set);
 
 cleanup:
+	rz_vector_fini(&bfs_queue);
 	rz_vector_fini(&queue);
-	rz_set_s_free(edge_set);
-	rz_set_s_free(visited);
+	rz_set_u_free(vis_blocks);
+	ht_pp_free(edge_set);
+	ht_pp_free(exit_cache);
+	rz_set_u_free(expanded_insns);
 	rz_set_u_free(insn_set);
 	ht_up_free(succs);
 	return slice;

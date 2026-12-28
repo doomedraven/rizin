@@ -16,7 +16,7 @@ static inline ut64 rz_absint_bits_to_bytes(ut32 n_bits) {
 }
 
 static inline bool absint_mem_is_tracked(const RzAbsIntInstance *inst) {
-	return !inst->config.mem_policy || inst->config.mem_policy->tracked;
+	return inst->config.mem_policy && inst->config.mem_policy->tracked;
 }
 
 // These functions are actually internal, but need RZ_API to be called from unit tests
