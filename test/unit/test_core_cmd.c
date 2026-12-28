@@ -3101,6 +3101,27 @@ bool test_core_rpc_dispatch_and_framing(void) {
 	fclose(nul_in);
 	fclose(nul_out);
 
+	// Agentic RPC integration: ping reports shell_enabled/headless/maxbuf + timeout/diagnostics/suggestions,
+	// and cmd with diagnostics:true returns structured diagnostics and command suggestion.
+	resp = rz_core_rpc_dispatch(core, "{\"jsonrpc\":\"2.0\",\"id\":95,\"method\":\"ping\"}", &should_exit);
+	mu_assert_notnull(resp, "ping resp");
+	mu_assert_notnull(strstr(resp, "\"shell_enabled\":"), "ping has shell_enabled");
+	mu_assert_notnull(strstr(resp, "\"headless\":"), "ping has headless");
+	mu_assert_notnull(strstr(resp, "\"maxbuf\":"), "ping has maxbuf");
+	mu_assert_notnull(strstr(resp, "\"timeout\""), "ping advertises timeout");
+	mu_assert_notnull(strstr(resp, "\"diagnostics\""), "ping advertises diagnostics");
+	mu_assert_notnull(strstr(resp, "\"suggestions\""), "ping advertises suggestions");
+	free(resp);
+
+	resp = rz_core_rpc_dispatch(core,
+		"{\"jsonrpc\":\"2.0\",\"id\":96,\"method\":\"cmd\",\"params\":{\"cmd\":\"agfj\",\"diagnostics\":true,\"timeout\":5000}}",
+		&should_exit);
+	mu_assert_notnull(resp, "diag cmd resp");
+	mu_assert_notnull(strstr(resp, "\"timed_out\":false"), "diag cmd timed_out false");
+	mu_assert_notnull(strstr(resp, "\"diagnostics\":["), "diag cmd returns diagnostics");
+	mu_assert_notnull(strstr(resp, "\"suggestion\":{"), "diag cmd returns suggestion");
+	free(resp);
+
 	rz_core_free(core);
 	mu_end;
 }

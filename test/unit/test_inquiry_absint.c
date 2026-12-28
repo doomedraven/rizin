@@ -2166,6 +2166,23 @@ bool test_absint_state_copy(void) {
 	RzAbsIntVal *stale_let = val_domain(interp->inst)->val_new_top();
 	ht_up_insert(dst->lets, rz_il_var_name_hash("stale_let"), stale_let);
 
+	// Seed abstract memory in src plus a stale slot in dst that must be cleared on copy.
+	RzAbsIntMemSlot *src_slot = RZ_NEW0(RzAbsIntMemSlot);
+	mu_assert_notnull(src_slot, "src mem slot");
+	src_slot->addr = 0x7fff0010;
+	src_slot->n_bits = 64;
+	src_slot->val = val_domain(interp->inst)->val_new_top();
+	val_domain(interp->inst)->set_const_bv(src_slot->val, bv_99);
+	ht_up_insert(src->mem, src_slot->addr, src_slot);
+
+	RzAbsIntMemSlot *stale_slot = RZ_NEW0(RzAbsIntMemSlot);
+	mu_assert_notnull(stale_slot, "stale mem slot");
+	stale_slot->addr = 0x7fff0020;
+	stale_slot->n_bits = 64;
+	stale_slot->val = val_domain(interp->inst)->val_new_top();
+	val_domain(interp->inst)->set_const_bv(stale_slot->val, bv_42);
+	ht_up_insert(dst->mem, stale_slot->addr, stale_slot);
+
 	mu_assert_true(rz_absint_state_copy(interp->inst, dst, src), "state copy ok");
 	mu_assert_eq(dst->pc, 0x10004, "pc copied");
 	mu_assert_eq(dst->pc_state, RZ_ABSINT_PC_CONST, "pc_state copied");
@@ -2187,6 +2204,22 @@ bool test_absint_state_copy(void) {
 	mu_assert_notnull(dst_let, "let copied");
 	mu_assert_true(val_domain(interp->inst)->to_concrete_const(dst_let, &out_bv), "dst let const");
 	mu_assert_eq(rz_bv_to_ut64(&out_bv), 0x42, "dst let value");
+
+	ut32 mem_bits = 0;
+	mu_assert_null(rz_absint_state_mem_get(dst, 0x7fff0020, NULL), "stale dst mem slot cleared");
+	const RzAbsIntVal *dst_mem_val = rz_absint_state_mem_get(dst, 0x7fff0010, &mem_bits);
+	mu_assert_notnull(dst_mem_val, "src mem slot copied");
+	mu_assert_eq(mem_bits, 64, "dst mem width copied");
+	mu_assert_true(val_domain(interp->inst)->to_concrete_const(dst_mem_val, &out_bv), "dst mem const");
+	mu_assert_eq(rz_bv_to_ut64(&out_bv), 0x99, "dst mem value");
+	// Mutating dst->mem must not alias src->mem
+	RzAbsIntMemSlot *dst_slot = ht_up_find(dst->mem, 0x7fff0010, NULL);
+	mu_assert_notnull(dst_slot, "dst mem slot");
+	val_domain(interp->inst)->set_const_bv(dst_slot->val, bv_42);
+	const RzAbsIntVal *src_mem_val = rz_absint_state_mem_get(src, 0x7fff0010, NULL);
+	mu_assert_notnull(src_mem_val, "src mem intact after dst mutation");
+	mu_assert_true(val_domain(interp->inst)->to_concrete_const(src_mem_val, &out_bv), "src mem still const");
+	mu_assert_eq(rz_bv_to_ut64(&out_bv), 0x99, "src mem value unchanged");
 
 	// Self-copy is a no-op that preserves values
 	mu_assert_true(rz_absint_state_copy(interp->inst, dst, dst), "self copy ok");

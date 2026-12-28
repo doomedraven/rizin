@@ -1030,8 +1030,7 @@ static bool analyse_golang_symgo_function(RzFlagItem *fi, void *user) {
 	return true;
 }
 
-static bool golang_compiler_minor_version(const RzCore *core, ut32 *minor_out) {
-	RzBinObject *o = rz_bin_cur_object(core->bin);
+static bool golang_parse_compiler_minor(const RzBinObject *o, ut32 *minor_out) {
 	if (!o || !o->info || RZ_STR_ISEMPTY(o->info->compiler)) {
 		return false;
 	}
@@ -1050,6 +1049,10 @@ static bool golang_compiler_minor_version(const RzCore *core, ut32 *minor_out) {
 	}
 	*minor_out = (ut32)val;
 	return true;
+}
+
+static bool golang_compiler_minor_version(const RzCore *core, ut32 *minor_out) {
+	return golang_parse_compiler_minor(rz_bin_cur_object(core->bin), minor_out);
 }
 
 static const char *golang_detect_cc(RzCore *core, const RzSpace *symbols) {
@@ -1145,27 +1148,6 @@ typedef enum {
 	GO_TYPE_OVERLAY_PRE124,
 	GO_TYPE_OVERLAY_124,
 } GoTypeOverlay;
-
-static bool golang_parse_compiler_minor(const RzBinObject *o, ut32 *minor_out) {
-	if (!o || !o->info || RZ_STR_ISEMPTY(o->info->compiler)) {
-		return false;
-	}
-	const char *p = strstr(o->info->compiler, "go1.");
-	if (!p) {
-		return false;
-	}
-	p += strlen("go1.");
-	if (!IS_DIGIT(*p)) {
-		return false;
-	}
-	char *end = NULL;
-	unsigned long val = strtoul(p, &end, 10);
-	if (end == p || val > UT32_MAX) {
-		return false;
-	}
-	*minor_out = (ut32)val;
-	return true;
-}
 
 static GoTypeOverlay golang_detect_type_overlay(RzBinObject *o) {
 	ut32 minor = 0;
@@ -1409,21 +1391,6 @@ RZ_API bool rz_core_analysis_recover_golang_functions(RzCore *core) {
 	pclntab.quantum = header[6];
 	pclntab.ptrsize = header[7];
 	ut32 orig_ptrsize = header[7];
-
-	if (pclntab.size <= GO_PCLNTAB_FULL_BUF_MAX) {
-		ut8 *buf = malloc((size_t)pclntab.size);
-		if (buf) {
-			int nread = rz_io_nread_at(core->io, pclntab.vaddr, buf, (int)pclntab.size);
-			if (nread >= (int)GO_PCLNTAB_HDR_MIN_SIZE) {
-				pclntab.full_win.buf = buf;
-				pclntab.full_win.base = pclntab.vaddr;
-				pclntab.full_win.size = (ut64)nread;
-				pclntab.full_win.cap = (ut32)pclntab.size;
-			} else {
-				free(buf);
-			}
-		}
-	}
 
 	if (pclntab.size <= GO_PCLNTAB_FULL_BUF_MAX) {
 		ut8 *buf = malloc((size_t)pclntab.size);

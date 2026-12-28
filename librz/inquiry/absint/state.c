@@ -356,6 +356,18 @@ RZ_API bool rz_absint_state_copy(RZ_NONNULL RzAbsIntInstance *inst, RZ_NONNULL R
 			return false;
 		}
 	}
+
+	if (dst->mem) {
+		absint_mem_clear(inst, dst->mem);
+	}
+	if (src->mem && ht_up_size(src->mem) > 0) {
+		HtUP *cloned_mem = absint_mem_clone(inst, src->mem);
+		if (!cloned_mem) {
+			return false;
+		}
+		ht_up_free(dst->mem);
+		dst->mem = cloned_mem;
+	}
 	return true;
 }
 
