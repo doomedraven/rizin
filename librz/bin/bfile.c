@@ -231,6 +231,7 @@ RZ_IPI RzBinFile *rz_bin_file_new_from_buffer(RzBin *bin, const char *file, RzBu
  * \param arch The architecture of the binary file.
  * \param bits The architecture bits of the binary file.
  * \param machine (Optional) The machine the binary file is for.
+ * \param filename (Optional) The filename of the binary file to match.
  *
  * \return The binary file or NULL if no matching exists.
  */
@@ -242,8 +243,14 @@ RZ_API RZ_BORROW RzBinFile *rz_bin_file_find_by_arch_bits(RzBin *bin, const char
 	rz_return_val_if_fail(bin && arch, NULL);
 
 	rz_list_foreach (bin->binfiles, iter, binfile) {
+		if (rz_bin_object_find_by_arch_bits(binfile, arch, bits, machine, filename)) {
+			return binfile;
+		}
 		RzListIter *iter_xtr;
-		if (!binfile->xtr_data) {
+		if (rz_list_empty(binfile->xtr_data)) {
+			continue;
+		}
+		if (filename && (!binfile->file || !RZ_STR_EQ(binfile->file, filename))) {
 			continue;
 		}
 		// look for sub-bins in Xtr Data and Load if we need to
@@ -256,7 +263,7 @@ RZ_API RZ_BORROW RzBinFile *rz_bin_file_find_by_arch_bits(RzBin *bin, const char
 			}
 		}
 	}
-	return binfile;
+	return NULL;
 }
 
 RZ_API RzBinFile *rz_bin_file_find_by_id(RzBin *bin, ut32 bf_id) {
