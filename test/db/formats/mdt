@@ -397,3 +397,12 @@ EXPECT=<<EOF
 {"name":"load-test.b02","size":196608,"vsize":716800,"perm":"-r-x","paddr":0,"vaddr":4261412864,"phys_addr":2269118464,"phys_flags":8,"align":1048576}
 EOF
 RUN
+
+
+NAME=MBN sections free cleanly without leaking section names
+FILE=hex://01000000030000000000000000100000100000000000000010100000100000002010000010000000
+CMDS=iS~text?
+EXPECT=<<EOF
+1
+EOF
+RUN
