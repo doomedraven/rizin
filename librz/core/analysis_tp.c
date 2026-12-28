@@ -1145,7 +1145,7 @@ RZ_IPI void rz_core_analysis_type_match_cached(RZ_NONNULL RzCore *core, RZ_NONNU
 		ht_up_free(op_cache);
 		op_cache = ht_up_new(NULL, (HtUPFreeValue)rz_analysis_op_free);
 		if (!op_cache) {
-			break;
+			goto out_function;
 		}
 		ctx.bb_buf = NULL;
 		ctx.bb_addr = bb->addr;
