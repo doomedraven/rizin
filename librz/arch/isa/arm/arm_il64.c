@@ -2758,6 +2758,36 @@ static RzILOpBitVector *neon_extract_lane(RZ_OWN RzILOpBitVector *vec, ut32 ebit
 }
 
 /**
+ * \brief Pack \p lanes element expressions (index 0 = LSB) into a vector bitvector.
+ *
+ * For 128-bit vectors with >2 lanes, packs low and high 64-bit halves separately
+ * before a single top-level APPEND(hi64, lo64) so intermediate values stay in RzBitVector's
+ * 64-bit inline fast path.
+ */
+static RzILOpBitVector *neon_pack_lanes(RZ_OWN RzILOpBitVector **lane_vals, ut32 lanes, ut32 ebits) {
+	rz_return_val_if_fail(lane_vals && lanes > 0 && lanes <= ARM64_TBL_MAX_BYTES, NULL);
+	if (lanes == 1) {
+		return lane_vals[0];
+	}
+	ut32 vec_bits = ebits * lanes;
+	if (vec_bits == ARM64_VREG_BITS && lanes > 2) {
+		ut32 half = lanes / 2;
+		RzILOpBitVector *lo64 = lane_vals[0];
+		RzILOpBitVector *hi64 = lane_vals[half];
+		for (ut32 i = 1; i < half; i++) {
+			lo64 = APPEND(lane_vals[i], lo64);
+			hi64 = APPEND(lane_vals[half + i], hi64);
+		}
+		return APPEND(hi64, lo64);
+	}
+	RzILOpBitVector *acc = lane_vals[0];
+	for (ut32 i = 1; i < lanes; i++) {
+		acc = APPEND(lane_vals[i], acc);
+	}
+	return acc;
+}
+
+/**
  * \brief Compute the 64-bit repeated immediate pattern for MOVI/MVNI/ORR/BIC vector immediates.
  */
 static bool neon_modified_imm(const cs_arm64_op *op, ut32 ebits, bool invert, ut64 *lane64_out) {
@@ -2768,17 +2798,23 @@ static bool neon_modified_imm(const cs_arm64_op *op, ut32 ebits, bool invert, ut
 	if (ebits < ARM64_VREG_HALF_BITS) {
 		elem &= 0xff;
 		ut32 s = op->shift.value;
-		if (s >= ARM64_VREG_HALF_BITS) {
+		if (s >= ebits) {
 			return false;
 		}
 		if (op->shift.type == ARM64_SFT_LSL) {
 			elem <<= s;
 		} else if (op->shift.type == ARM64_SFT_MSL) {
 			elem = (elem << s) | ((1ULL << s) - 1);
+		} else if (op->shift.type != ARM64_SFT_INVALID) {
+			return false;
 		}
-		if (invert) {
-			elem = ~elem;
-		}
+	} else if (op->shift.type != ARM64_SFT_INVALID) {
+		return false;
+	}
+	if (invert) {
+		elem = ~elem;
+	}
+	if (ebits < ARM64_VREG_HALF_BITS) {
 		elem &= rz_num_bitmask(ebits);
 	}
 	ut64 lane64 = 0;
@@ -2797,14 +2833,18 @@ static RzILOpBitVector *neon_imm_vec(ut64 lane64, ut32 vec_bits) {
  * \brief Lift AArch64 SIMD/FP STR, STUR, STP, STNP stores.
  */
 static RzILOpEffect *neon_str(cs_insn *insn) {
+	bool pair = insn->id == ARM64_INS_STP || insn->id == ARM64_INS_STNP;
+	if (OPCOUNT() < (pair ? 3 : 2)) {
+		return NULL;
+	}
 	ut8 vidx0 = 0;
 	ut32 bits = 0;
 	if (!simd_reg_info(REGID(0), &vidx0, &bits)) {
 		return NULL;
 	}
-	bool pair = insn->id == ARM64_INS_STP || insn->id == ARM64_INS_STNP;
 	ut8 vidx1 = 0;
-	if (pair && !simd_reg_info(REGID(1), &vidx1, NULL)) {
+	ut32 bits1 = 0;
+	if (pair && (!ISREG(1) || !simd_reg_info(REGID(1), &vidx1, &bits1) || bits1 != bits)) {
 		return NULL;
 	}
 	size_t addr_op = pair ? 2 : 1;
@@ -2813,8 +2853,14 @@ static RzILOpEffect *neon_str(cs_insn *insn) {
 	if (!addr) {
 		return NULL;
 	}
+	RzILOpEffect *eff = NULL;
+	if (pair) {
+		eff = SETL("addr", addr);
+		addr = VARL("addr");
+	}
 	RzILOpBitVector *val = read_vreg_idx(vidx0, bits);
-	RzILOpEffect *eff = bits == 8 ? STORE(addr, val) : STOREW(addr, val);
+	RzILOpEffect *eff1 = bits == 8 ? STORE(addr, val) : STOREW(addr, val);
+	eff = eff ? SEQ2(eff, eff1) : eff1;
 	if (pair) {
 		RzILOpBitVector *addr2 = ADD(DUP(addr), U64(bits / 8));
 		eff = SEQ2(eff, STOREW(addr2, read_vreg_idx(vidx1, bits)));
@@ -2841,9 +2887,13 @@ static RzILOpEffect *neon_ld1_st1(cs_insn *insn) {
 		if (!neon_vec_op(&INSOP64(i), &idx, &ebits, &lanes)) {
 			break;
 		}
-		reg_bits_v = ebits * lanes;
-		elem_bits = ebits;
-		n_lanes = lanes;
+		if (n_regs == 0) {
+			reg_bits_v = ebits * lanes;
+			elem_bits = ebits;
+			n_lanes = lanes;
+		} else if (ebits != elem_bits || lanes != n_lanes) {
+			return NULL;
+		}
 		vidxs[n_regs++] = idx;
 	}
 	size_t mem_idx = n_regs;
@@ -2851,19 +2901,27 @@ static RzILOpEffect *neon_ld1_st1(cs_insn *insn) {
 		return NULL;
 	}
 	arm64_reg base = MEMBASEID(mem_idx);
+	if (!is_xreg(base) || base == ARM64_REG_XZR) {
+		return NULL;
+	}
 	RzILOpBitVector *wb_inc = NULL;
 #if CS_NEXT_VERSION >= 6
 	if (ISPOSTINDEX64()) {
 		wb_inc = U64((ut64)MEMDISP(mem_idx));
 	} else if (mem_idx + 1 < OPCOUNT()) {
+		if (!ISREG(mem_idx + 1) || !is_xreg(REGID(mem_idx + 1))) {
+			return NULL;
+		}
 		wb_inc = read_reg(REGID(mem_idx + 1));
 	}
 #else
 	if (mem_idx + 1 < OPCOUNT()) {
 		if (ISIMM(mem_idx + 1)) {
 			wb_inc = U64(IMM(mem_idx + 1));
-		} else if (ISREG(mem_idx + 1)) {
+		} else if (ISREG(mem_idx + 1) && is_xreg(REGID(mem_idx + 1))) {
 			wb_inc = read_reg(REGID(mem_idx + 1));
+		} else {
+			return NULL;
 		}
 	}
 #endif
@@ -2881,19 +2939,22 @@ static RzILOpEffect *neon_ld1_st1(cs_insn *insn) {
 				eff = SEQ2(eff, st);
 			}
 		} else {
-			RzILOpBitVector *val = NULL;
-			for (ut32 l = n_lanes; l > 0; l--) {
-				ut32 lane = l - 1;
+			RzILOpBitVector *lane_vals[ARM64_TBL_MAX_BYTES];
+			for (ut32 lane = 0; lane < n_lanes; lane++) {
 				ut64 off = ((ut64)i * n_lanes + lane) * elem_bytes;
 				RzILOpBitVector *a = off == 0 ? VARL("addr") : ADD(VARL("addr"), U64(off));
-				RzILOpBitVector *elem = elem_bits == 8 ? LOAD(a) : LOADW(elem_bits, a);
-				val = val ? APPEND(val, elem) : elem;
+				lane_vals[lane] = elem_bits == 8 ? LOAD(a) : LOADW(elem_bits, a);
 			}
-			eff = SEQ2(eff, write_vreg_idx(vidxs[i], reg_bits_v, val));
+			eff = SEQ2(eff, write_vreg_idx(vidxs[i], reg_bits_v, neon_pack_lanes(lane_vals, n_lanes, elem_bits)));
 		}
 	}
 	if (wb_inc) {
-		eff = SEQ2(eff, write_reg(base, ADD(VARL("addr"), wb_inc)));
+		RzILOpEffect *wb = write_reg(base, ADD(VARL("addr"), wb_inc));
+		if (!wb) {
+			rz_il_op_effect_free(eff);
+			return NULL;
+		}
+		eff = SEQ2(eff, wb);
 	}
 	return eff;
 }
@@ -2905,7 +2966,13 @@ static RzILOpBitVector *neon_read_elem_or_gpr(const cs_arm64_op *op, ut32 ebits)
 	ut8 src_idx;
 	ut32 src_ebits, src_lane;
 	if (neon_elem_op(op, &src_idx, &src_ebits, &src_lane)) {
-		return neon_extract_lane(read_vreg_idx(src_idx, 128), ebits, src_lane);
+		if (src_ebits != ebits) {
+			return NULL;
+		}
+		return neon_extract_lane(read_vreg_idx(src_idx, ARM64_VREG_BITS), ebits, src_lane);
+	}
+	if (op->type != ARM64_OP_REG) {
+		return NULL;
 	}
 	ut32 rbits = reg_bits(op->reg);
 	if (!rbits) {
@@ -2929,9 +2996,15 @@ static RzILOpEffect *neon_ins(cs_insn *insn) {
 		return NULL;
 	}
 	ut64 shift = (ut64)dst_lane * ebits;
-	RzILOpBitVector *mask = SHIFTL0(UNSIGNED(ARM64_VREG_BITS, UN(ebits, UT64_MAX)), U8(shift));
-	RzILOpBitVector *ins_val = SHIFTL0(UNSIGNED(ARM64_VREG_BITS, elem), U8(shift));
-	return write_vreg_idx(dst_idx, ARM64_VREG_BITS, LOGOR(LOGAND(read_vreg_idx(dst_idx, ARM64_VREG_BITS), LOGNOT(mask)), ins_val));
+	ut64 lane_mask = ebits == ARM64_VREG_HALF_BITS ? UT64_MAX : ((1ULL << ebits) - 1ULL);
+	ut64 lo_mask = shift < ARM64_VREG_HALF_BITS ? (lane_mask << shift) : 0;
+	ut64 hi_mask = shift >= ARM64_VREG_HALF_BITS ? (lane_mask << (shift - ARM64_VREG_HALF_BITS)) : 0;
+	RzILOpBitVector *inv_mask = APPEND(U64(~hi_mask), U64(~lo_mask));
+	RzILOpBitVector *ins_val = UNSIGNED(ARM64_VREG_BITS, elem);
+	if (shift != 0) {
+		ins_val = SHIFTL0(ins_val, U8(shift));
+	}
+	return write_vreg_idx(dst_idx, ARM64_VREG_BITS, LOGOR(LOGAND(read_vreg_idx(dst_idx, ARM64_VREG_BITS), inv_mask), ins_val));
 }
 
 /**
@@ -2944,9 +3017,12 @@ static RzILOpEffect *neon_umov_smov(cs_insn *insn, bool is_signed) {
 		return NULL;
 	}
 	ut32 dst_bits = REGBITS(0);
-	RzILOpBitVector *elem = neon_extract_lane(read_vreg_idx(src_idx, 128), ebits, lane);
+	if (!dst_bits || ebits > dst_bits) {
+		return NULL;
+	}
+	RzILOpBitVector *elem = neon_extract_lane(read_vreg_idx(src_idx, ARM64_VREG_BITS), ebits, lane);
 	if (ebits != dst_bits) {
-		elem = is_signed ? SIGNED(dst_bits, elem) : UNSIGNED(dst_bits, elem);
+		elem = is_signed ? LET("e", elem, SIGNED(dst_bits, VARLP("e"))) : UNSIGNED(dst_bits, elem);
 	}
 	return write_reg(REGID(0), elem);
 }
@@ -2955,21 +3031,25 @@ static RzILOpEffect *neon_umov_smov(cs_insn *insn, bool is_signed) {
  * \brief Lift AArch64 NEON MOV (vector copy or scalar element move).
  */
 static RzILOpEffect *neon_mov(cs_insn *insn) {
+	if (OPCOUNT() < 2) {
+		return NULL;
+	}
 	size_t src_op = OPCOUNT() == 3 ? 2 : 1;
 	ut8 dst_idx, src_idx;
 	ut32 dst_ebits, dst_lanes, src_ebits, src_lanes;
 	if (neon_vec_op(&INSOP64(0), &dst_idx, &dst_ebits, &dst_lanes) &&
-		neon_vec_op(&INSOP64(src_op), &src_idx, &src_ebits, &src_lanes)) {
+		neon_vec_op(&INSOP64(src_op), &src_idx, &src_ebits, &src_lanes) &&
+		dst_ebits * dst_lanes == src_ebits * src_lanes) {
 		ut32 w = dst_ebits * dst_lanes;
 		return write_vreg_idx(dst_idx, w, read_vreg_idx(src_idx, w));
 	}
 	ut32 dst_bits, src_lane;
-	if (ISREG(0) && INSOP64(0).vector_index == -1 &&
+	if (OPCOUNT() == 2 && ISREG(0) && INSOP64(0).vector_index == -1 &&
 		simd_reg_info(REGID(0), &dst_idx, &dst_bits) &&
 		neon_elem_op(&INSOP64(1), &src_idx, &src_ebits, &src_lane) &&
 		dst_bits == src_ebits) {
 		return write_vreg_idx(dst_idx, dst_bits,
-			neon_extract_lane(read_vreg_idx(src_idx, 128), src_ebits, src_lane));
+			neon_extract_lane(read_vreg_idx(src_idx, ARM64_VREG_BITS), src_ebits, src_lane));
 	}
 #if CS_NEXT_VERSION < 6
 	if (ISREG(0) && INSOP64(0).vector_index >= 0) {
@@ -3011,11 +3091,22 @@ static RzILOpEffect *neon_dup(cs_insn *insn) {
 		return NULL;
 	}
 	ut32 vec_bits = ebits * lanes;
-	RzILOpBitVector *acc = VARL("e");
-	for (ut32 i = 1; i < lanes; i++) {
-		acc = APPEND(VARL("e"), acc);
+	if (lanes == 1) {
+		return write_vreg_idx(dst_idx, vec_bits, elem);
 	}
-	return SEQ2(SETL("e", elem), write_vreg_idx(dst_idx, vec_bits, acc));
+	static const char *const dup_vars[] = { "e", "e2", "e4", "e8" };
+	RzILOpEffect *eff = SETL(dup_vars[0], elem);
+	ut32 cur = 1;
+	size_t step = 0;
+	while (cur * 2 < lanes) {
+		const char *prev = dup_vars[step];
+		const char *next = dup_vars[step + 1];
+		eff = SEQ2(eff, SETL(next, APPEND(VARL(prev), VARL(prev))));
+		cur *= 2;
+		step++;
+	}
+	const char *half = dup_vars[step];
+	return SEQ2(eff, write_vreg_idx(dst_idx, vec_bits, APPEND(VARL(half), VARL(half))));
 }
 
 /**
@@ -3120,17 +3211,16 @@ static RzILOpEffect *neon_add_sub(cs_insn *insn) {
 		RzILOpBitVector *b = read_vreg_idx(idxs[2], vec_bits);
 		return write_vreg_idx(idxs[0], vec_bits, is_sub ? SUB(a, b) : ADD(a, b));
 	}
-	RzILOpBitVector *acc = NULL;
+	RzILOpBitVector *lane_vals[ARM64_TBL_MAX_BYTES];
 	for (ut32 i = 0; i < lanes; i++) {
 		RzILOpBitVector *la = neon_extract_lane(VARL("a"), ebits, i);
 		RzILOpBitVector *lb = neon_extract_lane(VARL("b"), ebits, i);
-		RzILOpBitVector *lane_res = is_sub ? SUB(la, lb) : ADD(la, lb);
-		acc = acc ? APPEND(lane_res, acc) : lane_res;
+		lane_vals[i] = is_sub ? SUB(la, lb) : ADD(la, lb);
 	}
 	return SEQ3(
 		SETL("a", read_vreg_idx(idxs[1], vec_bits)),
 		SETL("b", read_vreg_idx(idxs[2], vec_bits)),
-		write_vreg_idx(idxs[0], vec_bits, acc));
+		write_vreg_idx(idxs[0], vec_bits, neon_pack_lanes(lane_vals, lanes, ebits)));
 }
 
 /**
@@ -3146,12 +3236,13 @@ static RzILOpEffect *neon_neg(cs_insn *insn) {
 	if (lanes == 1) {
 		return write_vreg_idx(idxs[0], vec_bits, NEG(read_vreg_idx(idxs[1], vec_bits)));
 	}
-	RzILOpBitVector *acc = NULL;
+	RzILOpBitVector *lane_vals[ARM64_TBL_MAX_BYTES];
 	for (ut32 i = 0; i < lanes; i++) {
-		RzILOpBitVector *lane_res = NEG(neon_extract_lane(VARL("a"), ebits, i));
-		acc = acc ? APPEND(lane_res, acc) : lane_res;
+		lane_vals[i] = NEG(neon_extract_lane(VARL("a"), ebits, i));
 	}
-	return SEQ2(SETL("a", read_vreg_idx(idxs[1], vec_bits)), write_vreg_idx(idxs[0], vec_bits, acc));
+	return SEQ2(
+		SETL("a", read_vreg_idx(idxs[1], vec_bits)),
+		write_vreg_idx(idxs[0], vec_bits, neon_pack_lanes(lane_vals, lanes, ebits)));
 }
 
 /**
@@ -3161,49 +3252,58 @@ static RzILOpEffect *neon_cmp(cs_insn *insn) {
 	ut8 idxs[3];
 	ut32 ebits, lanes;
 	bool has_reg_rhs = OPCOUNT() == 3 && ISREG(2);
+	if (!has_reg_rhs) {
+		if (OPCOUNT() != 3 || !ISIMM(2) || IMM(2) != 0 ||
+			insn->id == ARM64_INS_CMHI || insn->id == ARM64_INS_CMHS ||
+			insn->id == ARM64_INS_CMTST) {
+			return NULL;
+		}
+	} else if (insn->id == ARM64_INS_CMLT || insn->id == ARM64_INS_CMLE) {
+		return NULL;
+	}
 	if (!neon_vec_ops(insn, has_reg_rhs ? 3 : 2, idxs, &ebits, &lanes)) {
 		return NULL;
 	}
 	ut32 vec_bits = ebits * lanes;
-	RzILOpBitVector *acc = NULL;
+	RzILOpBitVector *lane_vals[ARM64_TBL_MAX_BYTES];
 	for (ut32 i = 0; i < lanes; i++) {
 		RzILOpBitVector *la = neon_extract_lane(VARL("a"), ebits, i);
-		RzILOpBitVector *lb = has_reg_rhs ? neon_extract_lane(VARL("b"), ebits, i) : UN(ebits, 0);
 		RzILOpBool *c;
-		switch (insn->id) {
-		case ARM64_INS_CMEQ:
-			c = EQ(la, lb);
-			break;
-		case ARM64_INS_CMGT:
-			c = SGT(la, lb);
-			break;
-		case ARM64_INS_CMGE:
-			c = SGE(la, lb);
-			break;
-		case ARM64_INS_CMHI:
-			c = UGT(la, lb);
-			break;
-		case ARM64_INS_CMHS:
-			c = UGE(la, lb);
-			break;
-		case ARM64_INS_CMLT:
-			c = SLT(la, lb);
-			break;
-		case ARM64_INS_CMLE:
-			c = SLE(la, lb);
-			break;
-		default: // ARM64_INS_CMTST
-			c = NON_ZERO(LOGAND(la, lb));
-			break;
+		if (insn->id == ARM64_INS_CMLT) {
+			c = MSB(la);
+		} else {
+			RzILOpBitVector *lb = has_reg_rhs ? neon_extract_lane(VARL("b"), ebits, i) : UN(ebits, 0);
+			switch (insn->id) {
+			case ARM64_INS_CMEQ:
+				c = EQ(la, lb);
+				break;
+			case ARM64_INS_CMGT:
+				c = SGT(la, lb);
+				break;
+			case ARM64_INS_CMGE:
+				c = SLE(lb, la);
+				break;
+			case ARM64_INS_CMHI:
+				c = UGT(la, lb);
+				break;
+			case ARM64_INS_CMHS:
+				c = ULE(lb, la);
+				break;
+			case ARM64_INS_CMLE:
+				c = SLE(la, lb);
+				break;
+			default: // ARM64_INS_CMTST
+				c = NON_ZERO(LOGAND(la, lb));
+				break;
+			}
 		}
-		RzILOpBitVector *lane_res = ITE(c, SN(ebits, -1), UN(ebits, 0));
-		acc = acc ? APPEND(lane_res, acc) : lane_res;
+		lane_vals[i] = ITE(c, SN(ebits, -1), UN(ebits, 0));
 	}
 	RzILOpEffect *eff = SETL("a", read_vreg_idx(idxs[1], vec_bits));
 	if (has_reg_rhs) {
 		eff = SEQ2(eff, SETL("b", read_vreg_idx(idxs[2], vec_bits)));
 	}
-	return SEQ2(eff, write_vreg_idx(idxs[0], vec_bits, acc));
+	return SEQ2(eff, write_vreg_idx(idxs[0], vec_bits, neon_pack_lanes(lane_vals, lanes, ebits)));
 }
 
 /**
@@ -3217,21 +3317,24 @@ static RzILOpEffect *neon_shift_imm(cs_insn *insn) {
 	}
 	ut64 amt = IMM(2);
 	bool is_shl = insn->id == ARM64_INS_SHL;
+	if (is_shl ? (amt >= ebits) : (amt == 0 || amt > ebits)) {
+		return NULL;
+	}
 	ut32 vec_bits = ebits * lanes;
-	RzILOpBitVector *acc = NULL;
+	RzILOpBitVector *lane_vals[ARM64_TBL_MAX_BYTES];
 	for (ut32 i = 0; i < lanes; i++) {
 		RzILOpBitVector *la = neon_extract_lane(VARL("a"), ebits, i);
-		RzILOpBitVector *lane_res;
 		if (is_shl) {
-			lane_res = SHIFTL0(la, U8(amt));
+			lane_vals[i] = SHIFTL0(la, U8(amt));
 		} else if (insn->id == ARM64_INS_USHR) {
-			lane_res = SHIFTR0(la, U8(amt));
+			lane_vals[i] = SHIFTR0(la, U8(amt));
 		} else {
-			lane_res = SHIFTRA(la, U8(amt));
+			lane_vals[i] = LET("e", la, SHIFTRA(VARLP("e"), U8(amt)));
 		}
-		acc = acc ? APPEND(lane_res, acc) : lane_res;
 	}
-	return SEQ2(SETL("a", read_vreg_idx(idxs[1], vec_bits)), write_vreg_idx(idxs[0], vec_bits, acc));
+	return SEQ2(
+		SETL("a", read_vreg_idx(idxs[1], vec_bits)),
+		write_vreg_idx(idxs[0], vec_bits, neon_pack_lanes(lane_vals, lanes, ebits)));
 }
 
 /**
@@ -3244,6 +3347,9 @@ static RzILOpEffect *neon_ext(cs_insn *insn) {
 		return NULL;
 	}
 	ut64 byte_idx = IMM(3);
+	if (ebits != 8 || byte_idx >= lanes) {
+		return NULL;
+	}
 	ut32 vec_bits = 8 * lanes;
 	if (byte_idx == 0) {
 		return write_vreg_idx(idxs[0], vec_bits, read_vreg_idx(idxs[1], vec_bits));
@@ -3261,21 +3367,35 @@ static RzILOpEffect *neon_rev(cs_insn *insn) {
 	if (!neon_vec_ops(insn, 2, idxs, &ebits, &lanes)) {
 		return NULL;
 	}
-	ut32 container_bits = insn->id == ARM64_INS_REV16 ? 16 : (insn->id == ARM64_INS_REV32 ? 32 : 64);
+	ut32 container_bits;
+	switch (insn->id) {
+	case ARM64_INS_REV16:
+		container_bits = 16;
+		break;
+	case ARM64_INS_REV32:
+		container_bits = 32;
+		break;
+	case ARM64_INS_REV64:
+		container_bits = 64;
+		break;
+	default:
+		return NULL;
+	}
 	if (ebits >= container_bits) {
 		return NULL;
 	}
 	ut32 vec_bits = ebits * lanes;
 	ut32 per_c = container_bits / ebits;
-	RzILOpBitVector *acc = NULL;
+	RzILOpBitVector *lane_vals[ARM64_TBL_MAX_BYTES];
 	for (ut32 i = 0; i < lanes; i++) {
 		ut32 c = i / per_c;
 		ut32 k = i % per_c;
 		ut32 src_lane = c * per_c + (per_c - 1 - k);
-		RzILOpBitVector *lane_res = neon_extract_lane(VARL("a"), ebits, src_lane);
-		acc = acc ? APPEND(lane_res, acc) : lane_res;
+		lane_vals[i] = neon_extract_lane(VARL("a"), ebits, src_lane);
 	}
-	return SEQ2(SETL("a", read_vreg_idx(idxs[1], vec_bits)), write_vreg_idx(idxs[0], vec_bits, acc));
+	return SEQ2(
+		SETL("a", read_vreg_idx(idxs[1], vec_bits)),
+		write_vreg_idx(idxs[0], vec_bits, neon_pack_lanes(lane_vals, lanes, ebits)));
 }
 
 /**
@@ -3292,18 +3412,17 @@ static RzILOpEffect *neon_tbl(cs_insn *insn) {
 		return NULL;
 	}
 	ut32 vec_bits = 8 * l0;
-	RzILOpBitVector *acc = NULL;
+	RzILOpBitVector *lane_vals[ARM64_TBL_MAX_BYTES];
 	for (ut32 i = 0; i < l0; i++) {
-		RzILOpBitVector *lane_res = LET("k", neon_extract_lane(VARL("idx"), 8, i),
-			ITE(ULT(VARLP("k"), U8(ARM64_TBL_MAX_BYTES)),
+		lane_vals[i] = LET("k", neon_extract_lane(VARL("idx"), 8, i),
+			ITE(ULE(VARLP("k"), U8(ARM64_TBL_MAX_BYTES - 1)),
 				UNSIGNED(8, SHIFTR0(VARL("tbl"), SHIFTL0(VARLP("k"), U8(ARM64_BYTE_SHIFT_BITS)))),
 				U8(0)));
-		acc = acc ? APPEND(lane_res, acc) : lane_res;
 	}
 	return SEQ3(
 		SETL("tbl", read_vreg_idx(tbl_idx, ARM64_VREG_BITS)),
 		SETL("idx", read_vreg_idx(idx_reg, vec_bits)),
-		write_vreg_idx(dst_idx, vec_bits, acc));
+		write_vreg_idx(dst_idx, vec_bits, neon_pack_lanes(lane_vals, l0, 8)));
 }
 
 /**
@@ -3863,6 +3982,7 @@ RZ_IPI RzILOpEffect *rz_arm_cs_64_il(csh *handle, cs_insn *insn) {
 	case ARM64_INS_RBIT:
 		return rbit(insn);
 	case ARM64_INS_REV:
+		return rev(insn);
 	case ARM64_INS_REV32:
 	case ARM64_INS_REV16:
 		if (is_simd_op0(insn)) {

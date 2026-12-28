@@ -683,7 +683,7 @@ ARGS=-aarm -b64
 CMDS=<<EOF
 e cfg.bigendian=false
 wx ff7f80001032547698badcfe017fff800100800101007f8004030201010101010f0f0f0f0f0f0f0ff0f0f0f0f0f0f0f0 @ 0x200
-wx 810a40ad880ac03d890ac03d8a0ac03d201c226e201c222e231c224e241ca24e251ce24e261c624e4436004f8696012f2758206e2758202e281c626e281c622e291ca26e2a1ce26e @ 0x0
+wx 810a40ad880ac03d890ac03d8a0ac03d201c226e201c222e231c224e241ca24e251ce24e261c624e8434064f8696012f2758206e2758202e281c626e281c622e291ca26e2a1ce26e @ 0x0
 ar x20=0x200
 aezi
 aezs 4
@@ -723,7 +723,7 @@ v3 = 0x00010101000002000054000000800001
 v4 = 0x81ff7f01ffdebb9cf67f321101807fff
 v5 = 0xfefffffffefdfefb7fd4fffefeffffff
 v6 = 0x80fe7e00fedcb8987600321000007ffe
-v4 = 0x81ff7f01ffdebb9cf67f321101807fff
+v4 = 0x81ffff01ffdeff9cf67ff6110180ffff
 v6 = 0x00000000000000007600320000007fca
 v7 = 0x7f0080fe0123456789abcdefff7f8000
 v7 = 0x000000000000000089abcdefff7f8000
@@ -1006,8 +1006,8 @@ EXPECT=<<EOF
 0x400798 (set v0 (cast 128 false (>> (append (var v0) (var v0)) (bv 8 0x40) false)))
 0x4007a0 (storew 0 (+ (var sp) (bv 64 0xe8)) (var v0))
 0x407950 (set v0 (append (bv 64 0x0) (bv 64 0x0)))
-0x40f5cc (seq (set addr (var x2)) (set v1 (append (append (append (append (append (append (append (append (append (append (append (append (append (append (append (load 0 (+ (var addr) (bv 64 0xf))) (load 0 (+ (var addr) (bv 64 0xe)))) (load 0 (+ (var addr) (bv 64 0xd)))) (load 0 (+ (var addr) (bv 64 0xc)))) (load 0 (+ (var addr) (bv 64 0xb)))) (load 0 (+ (var addr) (bv 64 0xa)))) (load 0 (+ (var addr) (bv 64 0x9)))) (load 0 (+ (var addr) (bv 64 0x8)))) (load 0 (+ (var addr) (bv 64 0x7)))) (load 0 (+ (var addr) (bv 64 0x6)))) (load 0 (+ (var addr) (bv 64 0x5)))) (load 0 (+ (var addr) (bv 64 0x4)))) (load 0 (+ (var addr) (bv 64 0x3)))) (load 0 (+ (var addr) (bv 64 0x2)))) (load 0 (+ (var addr) (bv 64 0x1)))) (load 0 (var addr)))))
-0x40f80c (seq (set addr (var x2)) (set v0 (append (append (append (append (append (append (append (append (append (append (append (append (append (append (append (load 0 (+ (var addr) (bv 64 0xf))) (load 0 (+ (var addr) (bv 64 0xe)))) (load 0 (+ (var addr) (bv 64 0xd)))) (load 0 (+ (var addr) (bv 64 0xc)))) (load 0 (+ (var addr) (bv 64 0xb)))) (load 0 (+ (var addr) (bv 64 0xa)))) (load 0 (+ (var addr) (bv 64 0x9)))) (load 0 (+ (var addr) (bv 64 0x8)))) (load 0 (+ (var addr) (bv 64 0x7)))) (load 0 (+ (var addr) (bv 64 0x6)))) (load 0 (+ (var addr) (bv 64 0x5)))) (load 0 (+ (var addr) (bv 64 0x4)))) (load 0 (+ (var addr) (bv 64 0x3)))) (load 0 (+ (var addr) (bv 64 0x2)))) (load 0 (+ (var addr) (bv 64 0x1)))) (load 0 (var addr)))))
+0x40f5cc (seq (set addr (var x2)) (set v1 (append (append (load 0 (+ (var addr) (bv 64 0xf))) (append (load 0 (+ (var addr) (bv 64 0xe))) (append (load 0 (+ (var addr) (bv 64 0xd))) (append (load 0 (+ (var addr) (bv 64 0xc))) (append (load 0 (+ (var addr) (bv 64 0xb))) (append (load 0 (+ (var addr) (bv 64 0xa))) (append (load 0 (+ (var addr) (bv 64 0x9))) (load 0 (+ (var addr) (bv 64 0x8)))))))))) (append (load 0 (+ (var addr) (bv 64 0x7))) (append (load 0 (+ (var addr) (bv 64 0x6))) (append (load 0 (+ (var addr) (bv 64 0x5))) (append (load 0 (+ (var addr) (bv 64 0x4))) (append (load 0 (+ (var addr) (bv 64 0x3))) (append (load 0 (+ (var addr) (bv 64 0x2))) (append (load 0 (+ (var addr) (bv 64 0x1))) (load 0 (var addr))))))))))))
+0x40f80c (seq (set addr (var x2)) (set v0 (append (append (load 0 (+ (var addr) (bv 64 0xf))) (append (load 0 (+ (var addr) (bv 64 0xe))) (append (load 0 (+ (var addr) (bv 64 0xd))) (append (load 0 (+ (var addr) (bv 64 0xc))) (append (load 0 (+ (var addr) (bv 64 0xb))) (append (load 0 (+ (var addr) (bv 64 0xa))) (append (load 0 (+ (var addr) (bv 64 0x9))) (load 0 (+ (var addr) (bv 64 0x8)))))))))) (append (load 0 (+ (var addr) (bv 64 0x7))) (append (load 0 (+ (var addr) (bv 64 0x6))) (append (load 0 (+ (var addr) (bv 64 0x5))) (append (load 0 (+ (var addr) (bv 64 0x4))) (append (load 0 (+ (var addr) (bv 64 0x3))) (append (load 0 (+ (var addr) (bv 64 0x2))) (append (load 0 (+ (var addr) (bv 64 0x1))) (load 0 (var addr))))))))))))
 1
 1
 1
