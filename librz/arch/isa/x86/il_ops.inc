@@ -641,6 +641,9 @@ IL_LIFTER(cmov) {
  */
 IL_LIFTER(setcc) {
 	RzILOpBool *cond = x86_il_get_cc_cond(ins->mnem);
+	if (!cond) {
+		return NULL;
+	}
 
 	return x86_il_set_op(0, BOOL_TO_BV(cond, 8));
 }
@@ -2633,7 +2636,6 @@ IL_LIFTER(leave) {
 #define X86_WORD_BYTES          2
 #define X86_DWORD_BYTES         4
 #define X86_QWORD_BYTES         8
-#define X86_BYTE_BIT_SHIFT      3
 #define X86_SHXD_CNT_MASK_32    0x1f
 #define X86_SHXD_CNT_MASK_64    0x3f
 #define X86_POPCNT_M1           0x5555555555555555ULL
@@ -2668,6 +2670,9 @@ static RzILOpPure *x86_il_bswap_bv(RZ_OWN RzILOpPure *val, ut8 size_bytes) {
  * Encoding: O
  */
 IL_LIFTER(bswap) {
+	if (analysis->bits < 32) {
+		return NULL;
+	}
 	ut8 size = ins->operands[0].size;
 	if (size != X86_DWORD_BYTES && size != X86_QWORD_BYTES) {
 		return NULL;
@@ -2846,7 +2851,7 @@ IL_LIFTER(movbe) {
  */
 IL_LIFTER(crc32) {
 	if (analysis->bits < 32) {
-		return EMPTY();
+		return NULL;
 	}
 	ut8 dst_bits = ins->operands[0].size * BITS_PER_BYTE;
 	ut8 src_bits = ins->operands[1].size * BITS_PER_BYTE;
@@ -2869,6 +2874,9 @@ IL_LIFTER(crc32) {
  * Encoding: RVM
  */
 IL_LIFTER(andn) {
+	if (analysis->bits < 32) {
+		return NULL;
+	}
 	RzILOpEffect *set_res = SETL("_res", LOGAND(LOGNOT(x86_il_get_op(1)), x86_il_get_op(2)));
 	return SEQ6(
 		set_res,
@@ -2885,6 +2893,9 @@ IL_LIFTER(andn) {
  * Encoding: RMV
  */
 IL_LIFTER(bextr) {
+	if (analysis->bits < 32) {
+		return NULL;
+	}
 	ut8 op_bits = ins->operands[0].size * BITS_PER_BYTE;
 	RzILOpEffect *set_src = SETL("_src", x86_il_get_op(1));
 	RzILOpEffect *set_ctrl = SETL("_ctrl", x86_il_get_op(2));
@@ -2908,6 +2919,9 @@ IL_LIFTER(bextr) {
  * Encoding: VM
  */
 IL_LIFTER(blsi) {
+	if (analysis->bits < 32) {
+		return NULL;
+	}
 	RzILOpEffect *set_src = SETL("_src", x86_il_get_op(1));
 	RzILOpEffect *set_res = SETL("_res", LOGAND(NEG(VARL("_src")), VARL("_src")));
 	return SEQ7(
@@ -2926,6 +2940,9 @@ IL_LIFTER(blsi) {
  * Encoding: VM
  */
 IL_LIFTER(blsmsk) {
+	if (analysis->bits < 32) {
+		return NULL;
+	}
 	ut8 op_bits = ins->operands[0].size * BITS_PER_BYTE;
 	RzILOpEffect *set_src = SETL("_src", x86_il_get_op(1));
 	RzILOpEffect *set_res = SETL("_res", LOGXOR(SUB(VARL("_src"), UN(op_bits, 1)), VARL("_src")));
@@ -2945,6 +2962,9 @@ IL_LIFTER(blsmsk) {
  * Encoding: VM
  */
 IL_LIFTER(blsr) {
+	if (analysis->bits < 32) {
+		return NULL;
+	}
 	ut8 op_bits = ins->operands[0].size * BITS_PER_BYTE;
 	RzILOpEffect *set_src = SETL("_src", x86_il_get_op(1));
 	RzILOpEffect *set_res = SETL("_res", LOGAND(SUB(VARL("_src"), UN(op_bits, 1)), VARL("_src")));
@@ -2964,6 +2984,9 @@ IL_LIFTER(blsr) {
  * Encoding: RMV
  */
 IL_LIFTER(bzhi) {
+	if (analysis->bits < 32) {
+		return NULL;
+	}
 	ut8 op_bits = ins->operands[0].size * BITS_PER_BYTE;
 	RzILOpEffect *set_src = SETL("_src", x86_il_get_op(1));
 	RzILOpEffect *set_idx = SETL("_idx", UNSIGNED(8, x86_il_get_op(2)));
@@ -2986,6 +3009,9 @@ IL_LIFTER(bzhi) {
  * Encoding: RVM (op0 = hi, op1 = lo, op2 = src2, implicit src1 = EDX/RDX)
  */
 IL_LIFTER(mulx) {
+	if (analysis->bits < 32) {
+		return NULL;
+	}
 	ut8 op_bits = ins->operands[0].size * BITS_PER_BYTE;
 	X86Reg src1_reg = (op_bits == 64) ? X86_REG_RDX : X86_REG_EDX;
 	RzILOpEffect *set_prod = SETL("_prod",
@@ -3003,6 +3029,9 @@ IL_LIFTER(mulx) {
  * Encoding: RMI
  */
 IL_LIFTER(rorx) {
+	if (analysis->bits < 32) {
+		return NULL;
+	}
 	ut8 op_bits = ins->operands[0].size * BITS_PER_BYTE;
 	ut8 cnt_mask = op_bits - 1;
 	RzILOpEffect *set_src = SETL("_src", x86_il_get_op(1));
@@ -3019,6 +3048,9 @@ IL_LIFTER(rorx) {
  * Encoding: RMV
  */
 IL_LIFTER(shxx) {
+	if (analysis->bits < 32) {
+		return NULL;
+	}
 	ut8 op_bits = ins->operands[0].size * BITS_PER_BYTE;
 	ut8 cnt_mask = op_bits - 1;
 	RzILOpPure *src = x86_il_get_op(1);
@@ -3032,7 +3064,7 @@ IL_LIFTER(shxx) {
 		res = SHIFTR0(src, cnt);
 		break;
 	case X86_INS_SARX:
-		res = SHIFTRA(src, cnt);
+		res = LET("_src", src, SHIFTRA(VARLP("_src"), cnt));
 		break;
 	default:
 		rz_il_op_pure_free(src);
@@ -3119,7 +3151,6 @@ IL_LIFTER(cmpxchg) {
 #undef X86_POPCNT_M1
 #undef X86_SHXD_CNT_MASK_64
 #undef X86_SHXD_CNT_MASK_32
-#undef X86_BYTE_BIT_SHIFT
 #undef X86_QWORD_BYTES
 #undef X86_DWORD_BYTES
 #undef X86_WORD_BYTES
