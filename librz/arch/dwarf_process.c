@@ -1013,7 +1013,11 @@ static RZ_OWN RzType *type_parse_from_offset_internal(
 				goto end;
 			}
 		}
-		type = rz_type_callable(rz_type_callable_ref(callable));
+		RzCallable *ref = rz_type_callable_ref(callable);
+		if (!ref) {
+			goto end;
+		}
+		type = rz_type_callable(ref);
 		break;
 	}
 	case DW_TAG_array_type: {

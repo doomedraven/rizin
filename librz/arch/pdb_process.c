@@ -210,7 +210,7 @@ static RzType *procedure_parse(
 		// offset, so duplicates are expected. rz_type_func_save() does not take
 		// ownership on failure, so reuse the already-stored callable and free
 		// this one; otherwise it (and its whole subtree) would be leaked.
-		RzCallable *existing = rz_type_func_get((RzTypeDB *)typedb, callable->name);
+		RzCallable *existing = callable->name ? rz_type_func_get((RzTypeDB *)typedb, callable->name) : NULL;
 		rz_type_callable_free(callable);
 		typ->callable = rz_type_callable_ref(existing);
 		if (!typ->callable) {
@@ -257,7 +257,7 @@ static RzType *mfunction_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, R
 		// See procedure_parse(): rz_type_func_save() does not take ownership when
 		// a callable of the same name already exists, so free this duplicate and
 		// reuse the stored one to avoid leaking it together with its subtree.
-		RzCallable *existing = rz_type_func_get((RzTypeDB *)typedb, callable->name);
+		RzCallable *existing = callable->name ? rz_type_func_get((RzTypeDB *)typedb, callable->name) : NULL;
 		rz_type_callable_free(callable);
 		type->callable = rz_type_callable_ref(existing);
 		if (!type->callable) {

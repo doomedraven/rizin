@@ -815,16 +815,12 @@ RZ_OWN RzType *c_parser_new_callable(CParserState *state, RZ_NONNULL const char 
 	if (!found || !callable) {
 		// If not found - create a new one
 		callable = rz_type_callable_new(name);
-		if (!callable) {
-			free(type);
-			return NULL;
-		}
 	} else {
 		callable = rz_type_callable_ref(callable);
-		if (!callable) {
-			free(type);
-			return NULL;
-		}
+	}
+	if (!callable) {
+		free(type);
+		return NULL;
 	}
 	type->kind = RZ_TYPE_KIND_CALLABLE;
 	type->callable = callable;

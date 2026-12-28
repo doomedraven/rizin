@@ -1315,7 +1315,13 @@ RZ_API RZ_OWN RzType *rz_type_clone(RZ_BORROW RZ_NONNULL const RzType *type) {
 		break;
 	case RZ_TYPE_KIND_CALLABLE:
 		newtype->kind = RZ_TYPE_KIND_CALLABLE;
-		newtype->callable = rz_type_callable_ref(type->callable);
+		if (type->callable) {
+			newtype->callable = rz_type_callable_ref(type->callable);
+			if (!newtype->callable) {
+				free(newtype);
+				return NULL;
+			}
+		}
 		break;
 	default:
 		rz_warn_if_reached();

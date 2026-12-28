@@ -37,7 +37,10 @@ RZ_API RZ_OWN RzCallable *rz_type_callable_ref(RZ_BORROW RZ_NULLABLE RzCallable 
 	if (!callable) {
 		return NULL;
 	}
-	rz_return_val_if_fail(callable->refcount > 0 && callable->refcount < UT32_MAX, NULL);
+	rz_return_val_if_fail(callable->refcount > 0, NULL);
+	if (callable->refcount == UT32_MAX) {
+		return NULL;
+	}
 	callable->refcount++;
 	return callable;
 }
@@ -248,8 +251,12 @@ RZ_API bool rz_type_func_delete(RzTypeDB *typedb, RZ_NONNULL const char *name) {
 RZ_API void rz_type_func_delete_all(RzTypeDB *typedb) {
 	rz_return_if_fail(typedb);
 	rz_type_db_load_pending(typedb);
+	HtSP *new_callables = ht_sp_new(HT_STR_DUP, NULL, (HtSPFreeValue)rz_type_callable_free);
+	if (!new_callables) {
+		return;
+	}
 	ht_sp_free(typedb->callables);
-	typedb->callables = ht_sp_new(HT_STR_DUP, NULL, (HtSPFreeValue)rz_type_callable_free);
+	typedb->callables = new_callables;
 	if (typedb->parser) {
 		rz_type_parse_reset(typedb);
 	}
@@ -389,7 +396,7 @@ RZ_API RZ_BORROW const char *rz_type_func_args_name(RzTypeDB *typedb, RZ_NONNULL
  * \param typedb Type Database instance
  * \param func_name Name of the callable to search
  * \param arg_name Name of the new argument
- * \param arg_type RzType type of the new argument
+ * \param arg_type RzType type of the new argument (ownership always transferred; freed on failure, including cycle rejection)
  */
 RZ_API bool rz_type_func_arg_add(RzTypeDB *typedb, RZ_NONNULL const char *func_name, RZ_NONNULL const char *arg_name, RZ_OWN RZ_NONNULL RzType *arg_type) {
 	rz_return_val_if_fail(typedb && func_name, false);
@@ -796,7 +803,7 @@ static bool type_references_callable_rec(RZ_NULLABLE const RzType *type, RZ_NONN
 			if (!*visited) {
 				*visited = rz_set_u_new();
 				if (!*visited) {
-					return false;
+					return true;
 				}
 			}
 			ut64 key = (ut64)(uintptr_t)c;
