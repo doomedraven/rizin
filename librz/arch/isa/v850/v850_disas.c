@@ -1023,8 +1023,12 @@ static bool decode_formatXIII(V850_Inst *inst, RzBuffer *b) {
 			OPERANDS("%s, %d", list_str, xiii_imm5(inst));
 		} else if ((sub_opcode & 0x7) == 0x3) {
 			inst->id = V850_PREPARE;
-			switch (xiii_ff(inst)) {
-			case 0b00: OPERANDS("%s, %d, sp", list_str, xiii_imm5(inst)); goto ok;
+			ut8 ff = xiii_ff(inst);
+			switch (ff) {
+			case 0b00:
+				PRINT_INSTR;
+				OPERANDS("%s, %d, sp", list_str, xiii_imm5(inst));
+				goto ok;
 			case 0b01: {
 				ut16 tmp;
 				if (!rz_buf_read_le16_at(b, 4, &tmp)) {
@@ -1054,7 +1058,11 @@ static bool decode_formatXIII(V850_Inst *inst, RzBuffer *b) {
 			}
 			default: break;
 			}
-			OPERANDS("%s, %d, %d", list_str, xiii_imm5(inst), inst->imm);
+			if (ff == 0b01) {
+				OPERANDS("%s, %d, %d", list_str, xiii_imm5(inst), (st32)inst->imm);
+			} else {
+				OPERANDS("%s, %d, 0x%x", list_str, xiii_imm5(inst), inst->imm);
+			}
 		} else {
 			goto err;
 		}
