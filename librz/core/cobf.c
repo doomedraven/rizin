@@ -209,8 +209,10 @@ static bool detect_bb_opaque(RzCore *core, RzAnalysisBlock *bb, RZ_OUT ObfOpaque
 		}
 	}
 
-	// Constant flag producer immediately preceding conditional jump
-	if (bb->ninstr >= 2) {
+	// Constant flag producer immediately preceding conditional jump (x86 flag semantics)
+	const char *arch = rz_config_get(core->config, "asm.arch");
+	const bool is_x86 = arch && RZ_STR_EQ(arch, "x86");
+	if (is_x86 && bb->ninstr >= 2) {
 		ut64 prev_addr = rz_analysis_block_get_op_addr(bb, (size_t)bb->ninstr - 2);
 		ut64 prev_sz = rz_analysis_block_get_op_size(bb, (size_t)bb->ninstr - 2);
 		RzAnalysisOp prev_op;
@@ -438,6 +440,9 @@ static bool patch_x86_pair(RzCore *core, ut64 addr, ut32 total_len, bool is_near
 	if (total_len == 0 || total_len > sizeof(patch)) {
 		return false;
 	}
+	if (is_near && rz_config_get_i(core->config, "asm.bits") < 32) {
+		return false;
+	}
 	memset(patch, 0x90, total_len);
 	if (!is_near) {
 		patch[0] = 0xeb;
@@ -453,6 +458,7 @@ static void scan_x86_region(RzCore *core, ut64 base, ut64 region_size, bool do_p
 	if (base == UT64_MAX || region_size < 4) {
 		return;
 	}
+	const bool allow_near = rz_config_get_i(core->config, "asm.bits") >= 32;
 	const ut64 capped = RZ_MIN(region_size, OBF_SCAN_MAX_REGION);
 	const size_t buf_cap = OBF_SCAN_CHUNK_BYTES + OBF_SCAN_OVERLAP;
 	ut8 *buf = calloc(1, buf_cap);
@@ -494,8 +500,8 @@ static void scan_x86_region(RzCore *core, ut64 base, ut64 region_size, bool do_p
 					kind = "short_jcc_pair";
 				}
 			}
-			// Near Jcc pair: 0F 80..8F <r0_le32> 0F (op^1) <r0-6_le32>
-			if (!matched && i + 12 <= to_read && buf[i] == 0x0f &&
+			// Near Jcc pair: 0F 80..8F <r0_le32> 0F (op^1) <r0-6_le32> (32/64-bit mode only)
+			if (!matched && allow_near && i + 12 <= to_read && buf[i] == 0x0f &&
 				buf[i + 1] >= 0x80 && buf[i + 1] <= 0x8f &&
 				buf[i + 6] == 0x0f && buf[i + 7] == (buf[i + 1] ^ 1)) {
 				ut32 r0 = rz_read_le32(buf + i + 2);
@@ -533,7 +539,7 @@ static void scan_x86_region(RzCore *core, ut64 base, ut64 region_size, bool do_p
 		if (avail <= (ut64)OBF_SCAN_CHUNK_BYTES) {
 			break;
 		}
-		off += OBF_SCAN_CHUNK_BYTES;
+		off += i > 0 ? (ut64)i : (ut64)OBF_SCAN_CHUNK_BYTES;
 	}
 	free(buf);
 }
@@ -572,7 +578,7 @@ static RzCmdStatus scan_obfuscation(RzCore *core, bool do_patch, RzCmdStateOutpu
 			if (!(sec->perm & RZ_PERM_X)) {
 				continue;
 			}
-			ut64 addr = use_va ? sec->vaddr : sec->paddr;
+			ut64 addr = use_va ? rz_bin_object_addr_with_base(obj, sec->vaddr) : sec->paddr;
 			ut64 sz = use_va ? sec->vsize : sec->size;
 			if (sz > 0) {
 				scanned_section = true;
