@@ -11,7 +11,7 @@
 #define CIL_SLOT_BYTES          8u
 #define CIL_TWO_SLOT_BYTES      (CIL_SLOT_BYTES * 2u)
 #define CIL_THREE_SLOT_BYTES    (CIL_SLOT_BYTES * 3u)
-#define CIL_SLOT_SHIFT_MASK     (CIL_SLOT_BITS - 1u)
+#define CIL_SLOT_SHIFT_BITS     6u
 #define CIL_MAX_SLOTS           0x10000u
 #define CIL_ARG_FRAME_OFFSET    ((ut64)CIL_MAX_SLOTS * CIL_SLOT_BYTES)
 #define CIL_IL_MAX_SWITCH_CASES 256u
@@ -30,7 +30,7 @@
 #define CIL_SWITCH_HDR_SIZE   (CIL_OP_SINGLE_SIZE + sizeof(ut32))
 
 static const char *cil_reg_bindings[] = {
-	"sp", "fp", "r0",
+	"sp", "fp",
 	NULL
 };
 
@@ -74,26 +74,40 @@ static RZ_OWN RzILOpEffect *cil_store_var(ut16 idx, bool is_arg) {
 
 /**
  * \brief Compute an array element address `arr + idx * stride` from local IL vars
+ *
+ * `arr` is modeled as a raw pointer to element 0 (no CLR object/array header offset).
  */
 static RZ_OWN RzILOpBitVector *cil_elem_addr(ut32 stride) {
-	if (stride == sizeof(ut8)) {
+	switch (stride) {
+	case 1:
 		return ADD(VARL("arr"), VARL("idx"));
+	case 2:
+		return ADD(VARL("arr"), SHIFTL0(VARL("idx"), U8(1)));
+	case 4:
+		return ADD(VARL("arr"), SHIFTL0(VARL("idx"), U8(2)));
+	case 8:
+		return ADD(VARL("arr"), SHIFTL0(VARL("idx"), U8(3)));
+	default:
+		return ADD(VARL("arr"), MUL(VARL("idx"), U64(stride)));
 	}
-	return ADD(VARL("arr"), MUL(VARL("idx"), U64(stride)));
 }
 
 /**
  * \brief Lift `ldelem.*` to pop `(arr, idx)` and push the loaded element
+ *
+ * `arr` is modeled as a raw pointer to element 0 (no CLR object/array header offset).
  */
 static RZ_OWN RzILOpEffect *cil_ldelem(ut32 bits, bool sign_ext) {
 	RzILOpBitVector *ea = cil_elem_addr(bits / CHAR_BIT);
 	RzILOpBitVector *val = NULL;
 	if (bits == CIL_BITS_I1) {
-		val = sign_ext ? SIGNED(CIL_SLOT_BITS, LOAD(ea)) : UNSIGNED(CIL_SLOT_BITS, LOAD(ea));
+		val = sign_ext ? LET("v", LOAD(ea), SIGNED(CIL_SLOT_BITS, VARLP("v")))
+			       : UNSIGNED(CIL_SLOT_BITS, LOAD(ea));
 	} else if (bits == CIL_BITS_I8) {
 		val = LOADW(CIL_SLOT_BITS, ea);
 	} else {
-		val = sign_ext ? SIGNED(CIL_SLOT_BITS, LOADW(bits, ea)) : UNSIGNED(CIL_SLOT_BITS, LOADW(bits, ea));
+		val = sign_ext ? LET("v", LOADW(bits, ea), SIGNED(CIL_SLOT_BITS, VARLP("v")))
+			       : UNSIGNED(CIL_SLOT_BITS, LOADW(bits, ea));
 	}
 	return SEQ4(
 		SETL("idx", LOADW(CIL_SLOT_BITS, VARG("sp"))),
@@ -104,6 +118,8 @@ static RZ_OWN RzILOpEffect *cil_ldelem(ut32 bits, bool sign_ext) {
 
 /**
  * \brief Lift `stelem.*` to pop `(arr, idx, val)` and store the truncated element
+ *
+ * `arr` is modeled as a raw pointer to element 0 (no CLR object/array header offset).
  */
 static RZ_OWN RzILOpEffect *cil_stelem(ut32 bits) {
 	RzILOpBitVector *ea = cil_elem_addr(bits / CHAR_BIT);
@@ -124,10 +140,40 @@ static RZ_OWN RzILOpEffect *cil_stelem(ut32 bits) {
 }
 
 /**
- * \brief Lift a CIL `switch` jump-table instruction to a chained RzIL branch
+ * \brief Check that \p buf contains at least \p min_size bytes starting at `cilop->op_offset`
+ */
+static bool cil_has_op_bytes(RZ_NONNULL const CILOp *cilop, int len, size_t min_size) {
+	return cilop->op_offset >= 0 && cilop->size >= cilop->op_offset &&
+		cilop->size <= len && (size_t)(cilop->size - cilop->op_offset) >= min_size;
+}
+
+/**
+ * \brief Compute the absolute target address of a decoded CIL branch instruction
+ */
+static ut64 cil_branch_target(ut64 addr, RZ_NONNULL const CILOp *cilop) {
+	return addr + (ut64)cilop->size + (st64)cilop->target;
+}
+
+/**
+ * \brief Build a balanced binary search tree of RzIL branches for switch cases `[lo, hi)`
+ */
+static RZ_OWN RzILOpEffect *cil_switch_bst(RZ_NONNULL const ut8 *buf, size_t table_off, ut64 next_pc, ut32 lo, ut32 hi) {
+	if (lo + 1 == hi) {
+		st32 rel = (st32)rz_read_at_le32(buf, table_off + (size_t)lo * sizeof(ut32));
+		return JMP(U64(next_pc + (st64)rel));
+	}
+	ut32 mid = lo + (hi - lo) / 2;
+	return BRANCH(
+		ULE(VARL("idx"), U32(mid - 1)),
+		cil_switch_bst(buf, table_off, next_pc, lo, mid),
+		cil_switch_bst(buf, table_off, next_pc, mid, hi));
+}
+
+/**
+ * \brief Lift a CIL `switch` jump-table instruction to a balanced RzIL branch tree
  */
 static RZ_NULLABLE RZ_OWN RzILOpEffect *cil_lift_switch(RZ_NONNULL const CILOp *cilop, ut64 addr, RZ_NONNULL const ut8 *buf, int len) {
-	if (cilop->op_offset < 0 || cilop->size > len || cilop->size - cilop->op_offset < (int)CIL_SWITCH_HDR_SIZE) {
+	if (!cil_has_op_bytes(cilop, len, CIL_SWITCH_HDR_SIZE)) {
 		return NULL;
 	}
 	const size_t op_off = (size_t)cilop->op_offset;
@@ -136,17 +182,18 @@ static RZ_NULLABLE RZ_OWN RzILOpEffect *cil_lift_switch(RZ_NONNULL const CILOp *
 	if (count > CIL_IL_MAX_SWITCH_CASES || count > avail) {
 		return NULL;
 	}
-	RzILOpEffect *chain = EMPTY();
-	for (ut32 i = count; i > 0; i--) {
-		ut32 idx = i - 1;
-		st32 rel = (st32)rz_read_at_le32(buf, op_off + CIL_SWITCH_HDR_SIZE + (size_t)idx * sizeof(ut32));
-		ut64 target = addr + (ut64)cilop->size + (st64)rel;
-		chain = BRANCH(EQ(VARL("idx"), U32(idx)), JMP(U64(target)), chain);
+	if (count == 0) {
+		return SETG("sp", ADD(VARG("sp"), U64(CIL_SLOT_BYTES)));
 	}
+	ut64 next_pc = addr + (ut64)cilop->size;
+	RzILOpEffect *dispatch = BRANCH(
+		ULE(VARL("idx"), U32(count - 1)),
+		cil_switch_bst(buf, op_off + CIL_SWITCH_HDR_SIZE, next_pc, 0, count),
+		EMPTY());
 	return SEQ3(
 		SETL("idx", UNSIGNED(CIL_BITS_I4, LOADW(CIL_SLOT_BITS, VARG("sp")))),
 		SETG("sp", ADD(VARG("sp"), U64(CIL_SLOT_BYTES))),
-		chain);
+		dispatch);
 }
 
 /**
@@ -213,7 +260,7 @@ static RZ_OWN RzILOpEffect *cil_stind(ut32 bits) {
  * \brief Read a trailing 8-bit immediate or short local/arg index from \p buf
  */
 static bool cil_read_trailing_u8(RZ_NONNULL const CILOp *cilop, RZ_NONNULL const ut8 *buf, int len, RZ_NONNULL RZ_OUT ut8 *out) {
-	if (cilop->size < (int)CIL_IMM8_OP_MIN_SIZE || cilop->size > len) {
+	if (!cil_has_op_bytes(cilop, len, CIL_IMM8_OP_MIN_SIZE)) {
 		return false;
 	}
 	*out = buf[(size_t)cilop->size - sizeof(ut8)];
@@ -224,7 +271,7 @@ static bool cil_read_trailing_u8(RZ_NONNULL const CILOp *cilop, RZ_NONNULL const
  * \brief Read a trailing 16-bit local/arg index from a two-byte CIL instruction
  */
 static bool cil_read_trailing_u16(RZ_NONNULL const CILOp *cilop, RZ_NONNULL const ut8 *buf, int len, RZ_NONNULL RZ_OUT ut16 *out) {
-	if (cilop->size < (int)CIL_VAR16_OP_MIN_SIZE || cilop->size > len) {
+	if (!cil_has_op_bytes(cilop, len, CIL_VAR16_OP_MIN_SIZE)) {
 		return false;
 	}
 	*out = rz_read_at_le16(buf, (size_t)cilop->size - sizeof(ut16));
@@ -244,9 +291,9 @@ static RZ_NULLABLE RZ_OWN RzILOpEffect *cil_lift_double(RZ_NONNULL const CILOp *
 	case CIL_OP2_CGT_UN:
 		return cil_binop_effect(BOOL_TO_BV(UGT(VARL("a"), VARL("b")), CIL_SLOT_BITS));
 	case CIL_OP2_CLT:
-		return cil_binop_effect(BOOL_TO_BV(SLT(VARL("a"), VARL("b")), CIL_SLOT_BITS));
+		return cil_binop_effect(BOOL_TO_BV(INV(SLE(VARL("b"), VARL("a"))), CIL_SLOT_BITS));
 	case CIL_OP2_CLT_UN:
-		return cil_binop_effect(BOOL_TO_BV(ULT(VARL("a"), VARL("b")), CIL_SLOT_BITS));
+		return cil_binop_effect(BOOL_TO_BV(INV(ULE(VARL("b"), VARL("a"))), CIL_SLOT_BITS));
 	case CIL_OP2_LDARG:
 		return cil_read_trailing_u16(cilop, buf, len, &idx) ? cil_load_var(idx, true) : NULL;
 	case CIL_OP2_LDARGA:
@@ -273,6 +320,24 @@ static RZ_NULLABLE RZ_OWN RzILOpEffect *cil_lift_double(RZ_NONNULL const CILOp *
  * and stores all locals and arguments in `fp`-relative frame memory so direct
  * and address-of (`ldloca`/`ldarga`) accesses remain coherent.
  *
+ * Stateless 64-bit model caveats:
+ * - Native integers and object references (`native int`/`I`/`U`/`ref`) use
+ *   64-bit slots regardless of PE32 vs PE32+ image width.
+ * - Without static stack type tracking, `ldc.i4*` (including `ldc.i4.m1`),
+ *   `ldind.i*`, `ldelem.i*`, and `conv.i*` sign-extend `int32` to 64 bits
+ *   (while `conv.u4`, `ldind.u4`, and `ldelem.u4` zero-extend to 64 bits), so
+ *   `div.un`, `rem.un`, `shr.un`, `b*.un`, and `c*.un` on sign-extended
+ *   negative `int32` values observe `0xffffffff...` (e.g., `(int32)-1 >>u 1`
+ *   yields `0x7fffffffffffffff`).
+ * - Checked overflow arithmetic (`*.ovf`, `*.ovf.un`) and `conv.ovf.*` wrap
+ *   or truncate like their unchecked counterparts without raising
+ *   `OverflowException`.
+ * - `leave` and `leave.s` emit `JMP` without emptying the evaluation stack
+ *   (ECMA-335 III.3.42).
+ * - Method-terminating, trap, call, and floating-point opcodes (`ret`,
+ *   `endfinally`, `break`, `call*`, `throw`, `ldc.r*`, `ldind.r*`, `stind.r*`,
+ *   `ldelem.r*`, `stelem.r*`, `conv.r*`) return NULL so stepping halts cleanly.
+ *
  * \param cilop Decoded CIL instruction metadata from `cil_dis()`
  * \param addr Virtual address of the instruction
  * \param buf Raw instruction bytes
@@ -282,14 +347,10 @@ static RZ_NULLABLE RZ_OWN RzILOpEffect *cil_lift_double(RZ_NONNULL const CILOp *
 RZ_IPI RZ_NULLABLE RZ_OWN RzILOpEffect *rz_cil_il_lift(RZ_NONNULL const CILOp *cilop, ut64 addr, RZ_NONNULL const ut8 *buf, int len) {
 	rz_return_val_if_fail(cilop && buf && len > 0, NULL);
 
-	const ut64 br_target = addr + (ut64)cilop->size + (st64)cilop->target;
 	ut8 imm8 = 0;
 
 	switch (cilop->byte1) {
 	case CIL_OP_NOP:
-	case CIL_OP_BREAK:
-	case CIL_OP_RET:
-	case CIL_OP_ENDFINALLY:
 		return NOP();
 	case CIL_OP_DUP:
 		return SEQ2(
@@ -323,21 +384,15 @@ RZ_IPI RZ_NULLABLE RZ_OWN RzILOpEffect *rz_cil_il_lift(RZ_NONNULL const CILOp *c
 	case CIL_OP_LDC_I4_S:
 		return cil_read_trailing_u8(cilop, buf, len, &imm8) ? cil_push(S64((st8)imm8)) : NULL;
 	case CIL_OP_LDC_I4:
-		if (cilop->size < (int)CIL_IMM32_OP_MIN_SIZE || cilop->size > len) {
+		if (!cil_has_op_bytes(cilop, len, CIL_IMM32_OP_MIN_SIZE)) {
 			return NULL;
 		}
 		return cil_push(S64((st32)rz_read_at_le32(buf, (size_t)cilop->size - sizeof(ut32))));
 	case CIL_OP_LDC_I8:
-	case CIL_OP_LDC_R8:
-		if (cilop->size < (int)CIL_IMM64_OP_MIN_SIZE || cilop->size > len) {
+		if (!cil_has_op_bytes(cilop, len, CIL_IMM64_OP_MIN_SIZE)) {
 			return NULL;
 		}
 		return cil_push(U64(rz_read_at_le64(buf, (size_t)cilop->size - sizeof(ut64))));
-	case CIL_OP_LDC_R4:
-		if (cilop->size < (int)CIL_IMM32_OP_MIN_SIZE || cilop->size > len) {
-			return NULL;
-		}
-		return cil_push(U64(rz_read_at_le32(buf, (size_t)cilop->size - sizeof(ut32))));
 
 	/* Arguments and locals */
 	case CIL_OP_LDARG_0:
@@ -407,15 +462,15 @@ RZ_IPI RZ_NULLABLE RZ_OWN RzILOpEffect *rz_cil_il_lift(RZ_NONNULL const CILOp *c
 
 	/* Indirect memory loads and stores */
 	case CIL_OP_LDIND_I1:
-		return cil_unop_effect(SIGNED(CIL_SLOT_BITS, LOAD(VARL("a"))));
+		return cil_unop_effect(LET("v", LOAD(VARL("a")), SIGNED(CIL_SLOT_BITS, VARLP("v"))));
 	case CIL_OP_LDIND_U1:
 		return cil_unop_effect(UNSIGNED(CIL_SLOT_BITS, LOAD(VARL("a"))));
 	case CIL_OP_LDIND_I2:
-		return cil_unop_effect(SIGNED(CIL_SLOT_BITS, LOADW(CIL_BITS_I2, VARL("a"))));
+		return cil_unop_effect(LET("v", LOADW(CIL_BITS_I2, VARL("a")), SIGNED(CIL_SLOT_BITS, VARLP("v"))));
 	case CIL_OP_LDIND_U2:
 		return cil_unop_effect(UNSIGNED(CIL_SLOT_BITS, LOADW(CIL_BITS_I2, VARL("a"))));
 	case CIL_OP_LDIND_I4:
-		return cil_unop_effect(SIGNED(CIL_SLOT_BITS, LOADW(CIL_BITS_I4, VARL("a"))));
+		return cil_unop_effect(LET("v", LOADW(CIL_BITS_I4, VARL("a")), SIGNED(CIL_SLOT_BITS, VARLP("v"))));
 	case CIL_OP_LDIND_U4:
 		return cil_unop_effect(UNSIGNED(CIL_SLOT_BITS, LOADW(CIL_BITS_I4, VARL("a"))));
 	case CIL_OP_LDIND_I8:
@@ -451,7 +506,8 @@ RZ_IPI RZ_NULLABLE RZ_OWN RzILOpEffect *rz_cil_il_lift(RZ_NONNULL const CILOp *c
 	case CIL_OP_DIV_UN:
 		return cil_binop_effect(DIV(VARL("a"), VARL("b")));
 	case CIL_OP_REM:
-		return cil_binop_effect(SMOD(VARL("a"), VARL("b")));
+		/* rz_bv_smod() returns neg(x % neg(y)) for x >= 0, y < 0, which differs from ECMA-335 III.3.55. */
+		return cil_binop_effect(SUB(VARL("a"), MUL(SDIV(VARL("a"), VARL("b")), VARL("b"))));
 	case CIL_OP_REM_UN:
 		return cil_binop_effect(MOD(VARL("a"), VARL("b")));
 	case CIL_OP_AND:
@@ -460,13 +516,13 @@ RZ_IPI RZ_NULLABLE RZ_OWN RzILOpEffect *rz_cil_il_lift(RZ_NONNULL const CILOp *c
 		return cil_binop_effect(LOGOR(VARL("a"), VARL("b")));
 	case CIL_OP_XOR:
 		return cil_binop_effect(LOGXOR(VARL("a"), VARL("b")));
-	/* Shifts operate on 64-bit slots (mask 63); without stack type tracking, int32 vs int64 width is not distinguished. */
+	/* Shifts operate on 64-bit slots (low 6 bits, 0..63); without stack type tracking, int32 vs int64 width is not distinguished. */
 	case CIL_OP_SHL:
-		return cil_binop_effect(SHIFTL0(VARL("a"), LOGAND(VARL("b"), U64(CIL_SLOT_SHIFT_MASK))));
+		return cil_binop_effect(SHIFTL0(VARL("a"), UNSIGNED(CIL_SLOT_SHIFT_BITS, VARL("b"))));
 	case CIL_OP_SHR:
-		return cil_binop_effect(SHIFTRA(VARL("a"), LOGAND(VARL("b"), U64(CIL_SLOT_SHIFT_MASK))));
+		return cil_binop_effect(SHIFTRA(VARL("a"), UNSIGNED(CIL_SLOT_SHIFT_BITS, VARL("b"))));
 	case CIL_OP_SHR_UN:
-		return cil_binop_effect(SHIFTR0(VARL("a"), LOGAND(VARL("b"), U64(CIL_SLOT_SHIFT_MASK))));
+		return cil_binop_effect(SHIFTR0(VARL("a"), UNSIGNED(CIL_SLOT_SHIFT_BITS, VARL("b"))));
 	case CIL_OP_NEG:
 		return cil_unop_effect(NEG(VARL("a")));
 	case CIL_OP_NOT:
@@ -476,7 +532,7 @@ RZ_IPI RZ_NULLABLE RZ_OWN RzILOpEffect *rz_cil_il_lift(RZ_NONNULL const CILOp *c
 	case CIL_OP_CONV_I1:
 	case CIL_OP_CONV_OVF_I1:
 	case CIL_OP_CONV_OVF_I1_UN:
-		return cil_unop_effect(SIGNED(CIL_SLOT_BITS, UNSIGNED(CIL_BITS_I1, VARL("a"))));
+		return cil_unop_effect(LET("t", UNSIGNED(CIL_BITS_I1, VARL("a")), SIGNED(CIL_SLOT_BITS, VARLP("t"))));
 	case CIL_OP_CONV_U1:
 	case CIL_OP_CONV_OVF_U1:
 	case CIL_OP_CONV_OVF_U1_UN:
@@ -484,7 +540,7 @@ RZ_IPI RZ_NULLABLE RZ_OWN RzILOpEffect *rz_cil_il_lift(RZ_NONNULL const CILOp *c
 	case CIL_OP_CONV_I2:
 	case CIL_OP_CONV_OVF_I2:
 	case CIL_OP_CONV_OVF_I2_UN:
-		return cil_unop_effect(SIGNED(CIL_SLOT_BITS, UNSIGNED(CIL_BITS_I2, VARL("a"))));
+		return cil_unop_effect(LET("t", UNSIGNED(CIL_BITS_I2, VARL("a")), SIGNED(CIL_SLOT_BITS, VARLP("t"))));
 	case CIL_OP_CONV_U2:
 	case CIL_OP_CONV_OVF_U2:
 	case CIL_OP_CONV_OVF_U2_UN:
@@ -492,7 +548,7 @@ RZ_IPI RZ_NULLABLE RZ_OWN RzILOpEffect *rz_cil_il_lift(RZ_NONNULL const CILOp *c
 	case CIL_OP_CONV_I4:
 	case CIL_OP_CONV_OVF_I4:
 	case CIL_OP_CONV_OVF_I4_UN:
-		return cil_unop_effect(SIGNED(CIL_SLOT_BITS, UNSIGNED(CIL_BITS_I4, VARL("a"))));
+		return cil_unop_effect(LET("t", UNSIGNED(CIL_BITS_I4, VARL("a")), SIGNED(CIL_SLOT_BITS, VARLP("t"))));
 	case CIL_OP_CONV_U4:
 	case CIL_OP_CONV_OVF_U4:
 	case CIL_OP_CONV_OVF_U4_UN:
@@ -521,43 +577,43 @@ RZ_IPI RZ_NULLABLE RZ_OWN RzILOpEffect *rz_cil_il_lift(RZ_NONNULL const CILOp *c
 	case CIL_OP_BR:
 	case CIL_OP_LEAVE_S:
 	case CIL_OP_LEAVE:
-		return JMP(U64(br_target));
+		return JMP(U64(cil_branch_target(addr, cilop)));
 	case CIL_OP_BRFALSE_S:
 	case CIL_OP_BRFALSE:
-		return cil_branch_unop(IS_ZERO(VARL("a")), br_target);
+		return cil_branch_unop(IS_ZERO(VARL("a")), cil_branch_target(addr, cilop));
 	case CIL_OP_BRTRUE_S:
 	case CIL_OP_BRTRUE:
-		return cil_branch_unop(NON_ZERO(VARL("a")), br_target);
+		return cil_branch_unop(NON_ZERO(VARL("a")), cil_branch_target(addr, cilop));
 	case CIL_OP_BEQ_S:
 	case CIL_OP_BEQ:
-		return cil_branch_binop(EQ(VARL("a"), VARL("b")), br_target);
+		return cil_branch_binop(EQ(VARL("a"), VARL("b")), cil_branch_target(addr, cilop));
 	case CIL_OP_BNE_UN_S:
 	case CIL_OP_BNE_UN:
-		return cil_branch_binop(NE(VARL("a"), VARL("b")), br_target);
+		return cil_branch_binop(NE(VARL("a"), VARL("b")), cil_branch_target(addr, cilop));
 	case CIL_OP_BGE_S:
 	case CIL_OP_BGE:
-		return cil_branch_binop(SGE(VARL("a"), VARL("b")), br_target);
+		return cil_branch_binop(SLE(VARL("b"), VARL("a")), cil_branch_target(addr, cilop));
 	case CIL_OP_BGE_UN_S:
 	case CIL_OP_BGE_UN:
-		return cil_branch_binop(UGE(VARL("a"), VARL("b")), br_target);
+		return cil_branch_binop(ULE(VARL("b"), VARL("a")), cil_branch_target(addr, cilop));
 	case CIL_OP_BGT_S:
 	case CIL_OP_BGT:
-		return cil_branch_binop(SGT(VARL("a"), VARL("b")), br_target);
+		return cil_branch_binop(SGT(VARL("a"), VARL("b")), cil_branch_target(addr, cilop));
 	case CIL_OP_BGT_UN_S:
 	case CIL_OP_BGT_UN:
-		return cil_branch_binop(UGT(VARL("a"), VARL("b")), br_target);
+		return cil_branch_binop(UGT(VARL("a"), VARL("b")), cil_branch_target(addr, cilop));
 	case CIL_OP_BLE_S:
 	case CIL_OP_BLE:
-		return cil_branch_binop(SLE(VARL("a"), VARL("b")), br_target);
+		return cil_branch_binop(SLE(VARL("a"), VARL("b")), cil_branch_target(addr, cilop));
 	case CIL_OP_BLE_UN_S:
 	case CIL_OP_BLE_UN:
-		return cil_branch_binop(ULE(VARL("a"), VARL("b")), br_target);
+		return cil_branch_binop(ULE(VARL("a"), VARL("b")), cil_branch_target(addr, cilop));
 	case CIL_OP_BLT_S:
 	case CIL_OP_BLT:
-		return cil_branch_binop(SLT(VARL("a"), VARL("b")), br_target);
+		return cil_branch_binop(INV(SLE(VARL("b"), VARL("a"))), cil_branch_target(addr, cilop));
 	case CIL_OP_BLT_UN_S:
 	case CIL_OP_BLT_UN:
-		return cil_branch_binop(ULT(VARL("a"), VARL("b")), br_target);
+		return cil_branch_binop(INV(ULE(VARL("b"), VARL("a"))), cil_branch_target(addr, cilop));
 	case CIL_OP_SWITCH:
 		return cil_lift_switch(cilop, addr, buf, len);
 
@@ -596,12 +652,10 @@ RZ_IPI RZ_NULLABLE RZ_OWN char *rz_cil_get_reg_profile(RZ_NONNULL RzAnalysis *an
 		"=PC pc\n"
 		"=SP sp\n"
 		"=BP fp\n"
-		"=R0 r0\n"
-		"=A0 r0\n"
+		"=A0 sp\n" /* required by rz_reg_profile_to_cc() */
 		"gpr pc .64 0  0\n"
 		"gpr sp .64 8  0\n"
-		"gpr fp .64 16 0\n"
-		"gpr r0 .64 24 0\n";
+		"gpr fp .64 16 0\n";
 	return rz_str_dup(prof);
 }
 

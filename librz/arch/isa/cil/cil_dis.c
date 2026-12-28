@@ -168,7 +168,7 @@ start: // Taken after a prefix opcode has been consumed
 	byte = buf[pos++];
 
 	CILOpcodeReader opcode_reader;
-	if (byte != 0xFE) { // Single-byte
+	if (byte != CIL_OP_TWO_BYTE_PREFIX) { // Single-byte
 		op->byte1 = byte;
 		opcode_reader = opcode_readers_single[byte];
 	} else { // Double-byte
