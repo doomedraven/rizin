@@ -3488,6 +3488,19 @@ EXPECT=<<EOF
 EOF
 RUN
 
+NAME=Mach-O 32-bit __cfstring rendered as dword struct data
+FILE=bins/mach0/FileDP
+CMDS=<<EOF
+pd 4 @ 0x30a4
+EOF
+EXPECT=<<EOF
+            ;-- str.cstr.file_name_is:_____protection_class:
+            0x000030a4      .dword 0x00000000                          ; cstr.file name is:%@ - protection class:%@
+            0x000030a8      .dword 0x000007c8
+            0x000030ac      .dword 0x00002eea ; str.file_name_is:_____protection_class:
+            0x000030b0      .dword 0x00000025
+EOF
+RUN
 NAME=i (file x86_64)
 FILE=bins/elf/analysis/hello-linux-x86_64
 CMDS=<<EOF
