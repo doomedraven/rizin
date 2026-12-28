@@ -1473,17 +1473,17 @@ static bool asm_run_in_process(RzTestAsmPool *pool, RzAsmTest *test, RzAsmTestOu
 
 	if (test->mode & RZ_ASM_TEST_MODE_ASSEMBLE) {
 		rz_asm_set_pc(w->a, test->offset);
-		RzAssemblerOutput *acode = rz_asm_assemble_source(w->a, test->disasm);
+		RzAssemblerOutput *output = rz_asm_assemble_source(w->a, test->disasm);
 		out->as_ret = 1;
-		if (acode && acode->size > 0) {
-			out->bytes = malloc(acode->size);
+		if (output && output->size > 0) {
+			out->bytes = malloc(output->size);
 			if (out->bytes) {
-				memcpy(out->bytes, acode->bytes, acode->size);
-				out->bytes_size = acode->size;
+				memcpy(out->bytes, output->bytes, output->size);
+				out->bytes_size = output->size;
 				out->as_ret = 0;
 			}
 		}
-		rz_assembler_output_free(acode);
+		rz_assembler_output_free(output);
 	}
 
 	if (test->mode & RZ_ASM_TEST_MODE_DISASSEMBLE) {
@@ -1494,14 +1494,12 @@ static bool asm_run_in_process(RzTestAsmPool *pool, RzAsmTest *test, RzAsmTestOu
 		}
 		if (disas_ready && test->bytes && test->bytes_size > 0) {
 			rz_asm_set_pc(w->a, test->offset);
-			char *disasm = rz_asm_mdisassemble(w->a, test->bytes, test->bytes_size);
-			if (RZ_STR_ISNOTEMPTY(disasm)) {
-				rz_str_trim(disasm);
-				rz_str_replace_char(disasm, '\n', ';');
-				out->disasm = disasm;
+			char *assembly = rz_asm_mdisassemble(w->a, test->bytes, test->bytes_size);
+			if (assembly) {
+				out->disasm = assembly;
+				rz_str_trim(out->disasm);
+				rz_str_replace_char(out->disasm, '\n', ';');
 				out->disas_ret = 0;
-			} else {
-				free(disasm);
 			}
 		}
 	}
