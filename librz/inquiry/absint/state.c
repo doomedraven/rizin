@@ -31,6 +31,7 @@ RZ_API RZ_OWN RzAbsIntState *rz_absint_state_new(
 		ut64 reg_hash = rz_il_var_name_hash(rname);
 		if (!ht_up_insert(state->globals, reg_hash, aval)) {
 			RZ_LOG_ERROR("Failed to add %s to the global variable map.", rname);
+			val_domain(inst)->val_free(aval);
 			goto err_globals;
 		}
 	}
@@ -42,19 +43,8 @@ RZ_API RZ_OWN RzAbsIntState *rz_absint_state_new(
 		return NULL;
 	}
 	return state;
-	RzIterator it = (RzIterator){ 0 };
-	RzAbsIntVal **v;
 err_globals:
-	if (!ht_up_as_iter(state->globals, &it)) {
-		ht_up_free(state->globals);
-		free(state);
-		return NULL;
-	}
-	rz_iterator_foreach(&it, v) {
-		val_domain(inst)->val_free(*v);
-	}
-	ht_up_free(state->globals);
-	free(state);
+	rz_absint_state_free(inst, state);
 	return NULL;
 }
 
