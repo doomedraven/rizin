@@ -51,20 +51,6 @@ static void trait_method_fini(void *e, void *user) {
 }
 
 /**
- * \brief Check if a section has a standard read-only vtable section name.
- */
-static bool section_is_named_vtable_section(RzBinSection *section) {
-	if (section->is_segment || !section->name) {
-		return false;
-	}
-	return !strcmp(section->name, ".rodata") ||
-		!strcmp(section->name, ".rdata") ||
-		!strcmp(section->name, ".data.rel.ro") ||
-		!strcmp(section->name, ".data.rel.ro.local") ||
-		rz_str_endswith(section->name, "__const");
-}
-
-/**
  * \brief Check if a non-executable readable section is eligible for fallback vtable scanning.
  */
 static bool section_is_fallback_vtable_section(RzBinSection *section) {
@@ -107,7 +93,7 @@ static bool has_named_vtable_sections(const RzPVector /*<RzBinSection *>*/ *sect
 	void **iter;
 	rz_pvector_foreach (sections, iter) {
 		RzBinSection *section = *iter;
-		if (section->size && section->vsize && section_is_named_vtable_section(section)) {
+		if (section->size && section->vsize && rz_bin_section_is_rodata(section)) {
 			return true;
 		}
 	}
@@ -118,7 +104,7 @@ static bool has_named_vtable_sections(const RzPVector /*<RzBinSection *>*/ *sect
  * \brief Check whether a section may hold Rust trait vtables.
  */
 static bool section_can_contain_vtables(RzBinSection *section, bool allow_fallback) {
-	return section_is_named_vtable_section(section) ||
+	return rz_bin_section_is_rodata(section) ||
 		(allow_fallback && section_is_fallback_vtable_section(section));
 }
 
