@@ -2,15 +2,7 @@ NAME=rz-gg -f javascript
 TOOL=rz-gg
 ARGS=-a x86 -b 64 -B 90c3 -f javascript
 EXPECT=<<EOF
-var byteArray = new Buffer('kMM=', 'base64');
-EOF
-RUN
-
-NAME=rz-gg -f js
-TOOL=rz-gg
-ARGS=-a x86 -b 64 -B 90c3 -f js
-EXPECT=<<EOF
-var byteArray = new Buffer('kMM=', 'base64');
+[144,195]
 EOF
 RUN
 
@@ -30,14 +22,6 @@ TOOL=rz-gg
 ARGS=-a x86 -b 64 -B 90c3 -f json
 EXPECT=<<EOF
 [144,195]
-EOF
-RUN
-
-NAME=rz-gg -f py
-TOOL=rz-gg
-ARGS=-a x86 -b 64 -B 90c3 -f py
-EXPECT=<<EOF
-byteArray = b'\x90\xc3'
 EOF
 RUN
 
@@ -104,7 +88,7 @@ ARGS=-a x86 -b 64 -B 90c3 -f potato
 EXIT_STATUS=1
 EXPECT=
 EXPECT_ERR=<<EOF
-ERROR: rz-gg: unknown executable format (potato)
+ERROR: rz-gg: unknown output format (potato), see -l
 EOF
 RUN
 

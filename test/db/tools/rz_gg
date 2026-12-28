@@ -783,7 +783,7 @@ ARGS=-a x86 -b 64 -f nonexistent -B 90
 EXIT_STATUS=1
 EXPECT=
 EXPECT_ERR=<<EOF
-ERROR: rz-gg: unknown executable format (nonexistent)
+ERROR: rz-gg: unknown output format (nonexistent), see -l
 EOF
 RUN
 

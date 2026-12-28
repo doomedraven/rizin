@@ -851,11 +851,6 @@ static void block_update_bp_off(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAn
 	if (sp_entry == RZ_STACK_ADDR_INVALID || !bp_reg || !sp_reg || !block->size || !block->ninstr) {
 		return;
 	}
-	const char *bp_reg = rz_reg_get_name(analysis->reg, RZ_REG_NAME_BP);
-	const char *sp_reg = rz_reg_get_name(analysis->reg, RZ_REG_NAME_SP);
-	if (!bp_reg || !sp_reg) {
-		return;
-	}
 	// zeroed: the read does not fill the unmapped bytes
 	ut8 *buf = RZ_NEWS0(ut8, block->size);
 	if (!buf) {

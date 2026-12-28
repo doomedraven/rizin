@@ -569,7 +569,7 @@ RZ_API int rz_main_rz_gg(int argc, const char **argv) {
 	}
 
 	// initialize egg
-	if (!rz_egg_setup(egg, arch, bits, 0, os) && (arch_explicit || file || shellcode || encoder)) {
+	if (!rz_egg_setup(egg, arch, bits, 0, os) && !rz_asm_is_valid(egg->rasm, arch) && (arch_explicit || file || shellcode || encoder)) {
 		RZ_LOG_ERROR("rz-gg: unsupported architecture '%s'\n", arch);
 		goto fail;
 	}
