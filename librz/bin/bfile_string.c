@@ -366,6 +366,41 @@ static bool create_string_search_thread(RzThreadPool *pool, RzThreadQueue /*<Sea
 #define CFSTRING_FLAG_IS_UNICODE 0x0010
 #define CFSTRING_MAX_INLINE_LEN  4096
 
+/**
+ * \brief Create a \c cstr.-prefixed \p RzBinString for a CFString entry and record it.
+ *
+ * \param o          The \p RzBinObject used to translate \p vaddr to a physical offset.
+ * \param strings_db Hash table mapping virtual addresses to discovered \p RzBinString items.
+ * \param results    Output vector receiving ownership of the allocated \p RzBinString.
+ * \param text       Decoded string text without the \c cstr. prefix.
+ * \param type       String encoding.
+ * \param length     String length in code units.
+ * \param size       String size in bytes.
+ * \param vaddr      Virtual address of the CFString entry.
+ * \return true on success, false on allocation failure.
+ */
+static bool cfstring_add(RzBinObject *o, HtUP *strings_db, RzPVector /*<RzBinString *>*/ *results,
+	const char *text, RzStrEnc type, ut32 length, ut32 size, ut64 vaddr) {
+	RzBinString *bs = RZ_NEW0(RzBinString);
+	if (!bs) {
+		RZ_LOG_ERROR("bin_file_strings: cannot allocate RzBinString\n");
+		return false;
+	}
+	bs->string = rz_str_newf("cstr.%s", text);
+	if (!bs->string) {
+		free(bs);
+		return false;
+	}
+	bs->type = type;
+	bs->length = length;
+	bs->size = size;
+	bs->vaddr = vaddr;
+	bs->paddr = rz_bin_object_v2p(o, vaddr);
+	rz_pvector_push(results, bs);
+	ht_up_insert(strings_db, bs->vaddr, bs);
+	return true;
+}
+
 static void string_scan_range_cfstring(RzBinFile *bf, HtUP *strings_db, RzPVector /*<RzBinString *>*/ *results, const RzBinSection *section, size_t min_length) {
 	// load objc/swift strings from CFstring table section
 
@@ -400,67 +435,57 @@ static void string_scan_range_cfstring(RzBinFile *bf, HtUP *strings_db, RzPVecto
 			continue;
 		}
 
+		const char *text = NULL;
+		char *decoded = NULL;
+		RzStrEnc enc = RZ_STRING_ENC_UTF8;
+		ut32 str_length = 0;
+		ut32 str_size = 0;
 		RzBinString *s = ht_up_find(strings_db, cstr_vaddr, NULL);
 		if (s) {
-			RzBinString *bs = RZ_NEW0(RzBinString);
-			if (!bs) {
-				RZ_LOG_ERROR("bin_file_strings: cannot allocate RzBinString\n");
+			text = s->string;
+			enc = s->type;
+			str_length = s->length;
+			str_size = s->size;
+		} else {
+			if ((flags & CFSTRING_FLAG_CONST_MASK) != CFSTRING_FLAG_CONST_MASK || !str_len || str_len < min_length || str_len > CFSTRING_MAX_INLINE_LEN) {
+				continue;
+			}
+			const ut64 cstr_paddr = rz_bin_object_v2p(o, cstr_vaddr);
+			if (cstr_paddr == UT64_MAX || cstr_paddr >= bf->size) {
+				continue;
+			}
+			const bool is_utf16 = (flags & CFSTRING_FLAG_IS_UNICODE) != 0;
+			const ut64 byte_len = is_utf16 ? str_len * 2 : str_len;
+			if (byte_len > bf->size - cstr_paddr) {
+				continue;
+			}
+			ut8 *raw = malloc(byte_len);
+			if (!raw) {
 				break;
 			}
-			bs->type = s->type;
-			bs->length = s->length;
-			bs->size = s->size;
-			bs->vaddr = cfstr_vaddr;
-			bs->paddr = rz_bin_object_v2p(o, bs->vaddr);
-			bs->string = rz_str_newf("cstr.%s", s->string);
-			rz_pvector_push(results, bs);
-			ht_up_insert(strings_db, bs->vaddr, bs);
-			continue;
-		}
-
-		if ((flags & CFSTRING_FLAG_CONST_MASK) != CFSTRING_FLAG_CONST_MASK || !str_len || str_len < min_length || str_len > CFSTRING_MAX_INLINE_LEN) {
-			continue;
-		}
-		const ut64 cstr_paddr = rz_bin_object_v2p(o, cstr_vaddr);
-		if (cstr_paddr == UT64_MAX || cstr_paddr >= bf->size) {
-			continue;
-		}
-		const bool is_utf16 = (flags & CFSTRING_FLAG_IS_UNICODE) != 0;
-		const ut64 byte_len = is_utf16 ? str_len * 2 : str_len;
-		if (byte_len > bf->size - cstr_paddr) {
-			continue;
-		}
-		ut8 *raw = malloc(byte_len);
-		if (!raw) {
-			break;
-		}
-		if (rz_buf_read_at(bf->buf, cstr_paddr, raw, byte_len) != (st64)byte_len) {
+			if (rz_buf_read_at(bf->buf, cstr_paddr, raw, byte_len) != (st64)byte_len) {
+				free(raw);
+				continue;
+			}
+			// rz_str_utf16_to_utf8() takes big_endian in utf16.c despite its header parameter name.
+			decoded = is_utf16
+				? (char *)rz_str_utf16_to_utf8(raw, byte_len, be)
+				: rz_str_ndup((const char *)raw, byte_len);
 			free(raw);
-			continue;
+			if (RZ_STR_ISEMPTY(decoded)) {
+				free(decoded);
+				continue;
+			}
+			text = decoded;
+			enc = is_utf16 ? (be ? RZ_STRING_ENC_UTF16BE : RZ_STRING_ENC_UTF16LE) : RZ_STRING_ENC_UTF8;
+			str_length = (ut32)str_len;
+			str_size = (ut32)byte_len;
 		}
-		char *decoded = is_utf16
-			? (char *)rz_str_utf16_to_utf8(raw, byte_len, !be)
-			: rz_str_ndup((const char *)raw, byte_len);
-		free(raw);
-		if (RZ_STR_ISEMPTY(decoded)) {
-			free(decoded);
-			continue;
-		}
-		RzBinString *bs = RZ_NEW0(RzBinString);
-		if (!bs) {
-			free(decoded);
-			RZ_LOG_ERROR("bin_file_strings: cannot allocate RzBinString\n");
+		bool added = cfstring_add(o, strings_db, results, text, enc, str_length, str_size, cfstr_vaddr);
+		free(decoded);
+		if (!added) {
 			break;
 		}
-		bs->type = is_utf16 ? (be ? RZ_STRING_ENC_UTF16BE : RZ_STRING_ENC_UTF16LE) : RZ_STRING_ENC_UTF8;
-		bs->length = (ut32)str_len;
-		bs->size = (ut32)byte_len;
-		bs->vaddr = cfstr_vaddr;
-		bs->paddr = rz_bin_object_v2p(o, bs->vaddr);
-		bs->string = rz_str_newf("cstr.%s", decoded);
-		free(decoded);
-		rz_pvector_push(results, bs);
-		ht_up_insert(strings_db, bs->vaddr, bs);
 	}
 	free(sbuf);
 }

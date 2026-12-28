@@ -42,6 +42,7 @@ if get_option('enable_tests')
     'bin_classes': [rz_bin_dep],
     'bin_lines': [rz_bin_dep],
     'bin_cf_dict': [rz_bin_dep],
+    'bin_cfstring': [rz_bin_dep],
     'bin_mach0': [rz_bin_dep],
     'bitvector': [],
     'bits': [],
