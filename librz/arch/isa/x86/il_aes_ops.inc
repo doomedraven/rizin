@@ -20,7 +20,7 @@
 #define X86_AES_SBOX_BITS       (X86_AES_SBOX_BYTES * BITS_PER_BYTE)
 #define X86_AES_STATE_BYTES     16
 #define X86_AES_STATE_BITS      128
-#define X86_AES_SHIFT_TAIL_BITS (X86_AES_STATE_BITS - BITS_PER_BYTE)
+#define X86_AES_HALF_BYTES      8
 #define X86_AES_COLS            4
 #define X86_AES_COL_SHIFT_BITS  (X86_AES_STATE_BITS - 32)
 #define X86_AES_COL_BYTE3_SHIFT 24
@@ -77,49 +77,73 @@ static RzILOpBitVector *x86_il_aes_xtime(RZ_OWN RZ_NONNULL RzILOpBitVector *val)
 }
 
 /**
+ * \brief Pack one 64-bit half of AES `ShiftRows` / `InvShiftRows` from 64-bit `_sr_lo`/`_sr_hi`.
+ */
+static RzILOpBitVector *x86_il_aes_shift_rows_half(const ut8 *perm, ut32 base) {
+	RzILOpBitVector *acc = NULL;
+	for (ut32 i = 0; i < X86_AES_HALF_BYTES; i++) {
+		ut8 src_idx = perm[base + i];
+		const char *half = (src_idx < X86_AES_HALF_BYTES) ? "_sr_lo" : "_sr_hi";
+		RzILOpBitVector *lane = x86_il_extract_lane64(half, src_idx % X86_AES_HALF_BYTES, 8);
+		acc = acc ? APPEND(lane, acc) : lane;
+	}
+	return acc;
+}
+
+/**
  * \brief Apply AES `ShiftRows` (\p inv == false) or `InvShiftRows` (\p inv == true)
  * to a 128-bit column-major state vector.
  */
 static RzILOpBitVector *x86_il_aes_shift_rows(RZ_OWN RZ_NONNULL RzILOpBitVector *state, bool inv) {
-	static const ut8 shift_rows[16] = {
+	static const ut8 shift_rows[X86_AES_STATE_BYTES] = {
 		0, 5, 10, 15,
 		4, 9, 14, 3,
 		8, 13, 2, 7,
 		12, 1, 6, 11
 	};
-	static const ut8 inv_shift_rows[16] = {
+	static const ut8 inv_shift_rows[X86_AES_STATE_BYTES] = {
 		0, 13, 10, 7,
 		4, 1, 14, 11,
 		8, 5, 2, 15,
 		12, 9, 6, 3
 	};
 	const ut8 *perm = inv ? inv_shift_rows : shift_rows;
-	RzILOpBitVector *acc = NULL;
-	for (ut32 i = 0; i < 16; i++) {
-		RzILOpBitVector *lane = x86_il_extract_lane("_sr", perm[i], 8);
-		acc = acc ? APPEND(lane, acc) : lane;
-	}
-	return LET("_sr", state, acc);
+	RzILOpBitVector *lo64 = x86_il_aes_shift_rows_half(perm, 0);
+	RzILOpBitVector *hi64 = x86_il_aes_shift_rows_half(perm, X86_AES_HALF_BYTES);
+	return x86_il_let_xmm_halves("_sr", "_sr_lo", "_sr_hi", state, APPEND(hi64, lo64));
 }
 
 /**
- * \brief Apply byte-wise S-box or InvS-box substitution to 128-bit \p state,
- * writing the substituted 128-bit result into local variable `_sb`.
+ * \brief Apply byte-wise S-box or InvS-box substitution to \p nbytes bytes in \p state,
+ * writing the substituted result into local variable `_sb`.
  */
-static RzILOpEffect *x86_il_aes_sub_bytes(RZ_OWN RZ_NONNULL RzILOpBitVector *state, const ut8 table[X86_AES_SBOX_BYTES]) {
-	RzILOpBitVector *sbox_bv = rz_il_op_new_bitv(rz_bv_new_from_bytes_le(table, 0, X86_AES_SBOX_BITS));
+static RzILOpEffect *x86_il_aes_sub_bytes(RZ_OWN RZ_NONNULL RzILOpBitVector *state,
+	const ut8 table[X86_AES_SBOX_BYTES], ut32 nbytes) {
+	RzBitVector *bv = rz_bv_new_from_bytes_le(table, 0, X86_AES_SBOX_BITS);
+	if (!bv) {
+		rz_il_op_pure_free(state);
+		return NULL;
+	}
+	RzILOpBitVector *sbox_bv = rz_il_op_new_bitv(bv);
+	if (!sbox_bv) {
+		rz_bv_free(bv);
+		rz_il_op_pure_free(state);
+		return NULL;
+	}
+	ut32 nbits = nbytes * BITS_PER_BYTE;
+	ut32 tail_bits = nbits - BITS_PER_BYTE;
 	RzILOpBitVector *cur_byte = CAST(8, IL_FALSE, VARL("_st"));
 	RzILOpBitVector *sbox_shift = SHIFTL0(UNSIGNED(16, cur_byte), U8(X86_AES_BYTE_BIT_SHIFT));
 	RzILOpBitVector *sub_byte = CAST(8, IL_FALSE, SHIFTR0(sbox_bv, sbox_shift));
 	RzILOpEffect *loop = REPEAT(
-		ULT(VARL("_i"), U8(X86_AES_STATE_BYTES)),
+		ULT(VARL("_i"), U8(nbytes)),
 		SEQ3(
-			SETL("_sb", APPEND(sub_byte, CAST(X86_AES_SHIFT_TAIL_BITS, IL_FALSE, SHIFTR0(VARL("_sb"), U8(8))))),
+			SETL("_sb", APPEND(sub_byte, CAST(tail_bits, IL_FALSE, SHIFTR0(VARL("_sb"), U8(8))))),
 			SETL("_st", SHIFTR0(VARL("_st"), U8(8))),
 			SETL("_i", ADD(VARL("_i"), U8(1)))));
 	return SEQ4(
 		SETL("_st", state),
-		SETL("_sb", UN(X86_AES_STATE_BITS, 0)),
+		SETL("_sb", UN(nbits, 0)),
 		SETL("_i", U8(0)),
 		loop);
 }
@@ -182,10 +206,14 @@ static RzILOpEffect *x86_il_aes_round(const X86ILIns *ins, ut64 pc, RzAnalysis *
 		return NULL;
 	}
 	RzILOpBitVector *state = x86_il_get_xmm128_op(ins->operands[0], analysis->bits, pc);
-	RzILOpBitVector *rkey = x86_il_get_xmm128_op(ins->operands[1], analysis->bits, pc);
 	RzILOpEffect *sub = x86_il_aes_sub_bytes(
 		x86_il_aes_shift_rows(state, inv),
-		inv ? x86_aes_inv_sbox : x86_aes_sbox);
+		inv ? x86_aes_inv_sbox : x86_aes_sbox,
+		X86_AES_STATE_BYTES);
+	if (!sub) {
+		return NULL;
+	}
+	RzILOpBitVector *rkey = x86_il_get_xmm128_op(ins->operands[1], analysis->bits, pc);
 	if (last) {
 		return SEQ3(
 			SETL("_rk", rkey),
@@ -255,15 +283,22 @@ IL_LIFTER(aeskeygenassist) {
 	}
 	ut32 rcon = (ut8)ins->operands[2].imm.value.u;
 	RzILOpBitVector *src = x86_il_get_xmm128_op(ins->operands[1], analysis->bits, pc);
+	RzILOpBitVector *x1 = CAST(32, IL_FALSE, SHIFTR0(VARLP("_src"), U8(32)));
+	RzILOpBitVector *x3 = CAST(32, IL_FALSE, SHIFTR0(VARLP("_src"), U8(X86_AES_WORD3_SHIFT)));
+	RzILOpEffect *sub = x86_il_aes_sub_bytes(LET("_src", src, APPEND(x3, x1)),
+		x86_aes_sbox, X86_AES_HALF_BYTES);
+	if (!sub) {
+		return NULL;
+	}
 	RzILOpBitVector *sw1 = VARL("_sw1");
 	RzILOpBitVector *sw3 = VARL("_sw3");
 	RzILOpBitVector *rw1 = LOGXOR(LOGOR(SHIFTR0(DUP(sw1), U8(8)), SHIFTL0(DUP(sw1), U8(X86_AES_COL_BYTE3_SHIFT))), U32(rcon));
 	RzILOpBitVector *rw3 = LOGXOR(LOGOR(SHIFTR0(DUP(sw3), U8(8)), SHIFTL0(DUP(sw3), U8(X86_AES_COL_BYTE3_SHIFT))), U32(rcon));
 	RzILOpBitVector *res = APPEND(APPEND(rw3, sw3), APPEND(rw1, sw1));
 	return SEQ4(
-		x86_il_aes_sub_bytes(src, x86_aes_sbox),
-		SETL("_sw1", CAST(32, IL_FALSE, SHIFTR0(VARL("_sb"), U8(32)))),
-		SETL("_sw3", CAST(32, IL_FALSE, SHIFTR0(VARL("_sb"), U8(X86_AES_WORD3_SHIFT)))),
+		sub,
+		SETL("_sw1", CAST(32, IL_FALSE, VARL("_sb"))),
+		SETL("_sw3", CAST(32, IL_FALSE, SHIFTR0(VARL("_sb"), U8(32)))),
 		x86_il_set_xmm128_op(ins->operands[0], res, analysis->bits, pc));
 }
 
@@ -283,7 +318,7 @@ IL_LIFTER(pclmulqdq) {
 	RzILOpEffect *loop = REPEAT(
 		NON_ZERO(VARL("_b")),
 		SEQ3(
-			SETL("_res", ITE(LSB(VARL("_b")), LOGXOR(VARL("_res"), VARL("_a")), VARL("_res"))),
+			BRANCH(LSB(VARL("_b")), SETL("_res", LOGXOR(VARL("_res"), VARL("_a"))), NOP()),
 			SETL("_a", SHIFTL0(VARL("_a"), U8(1))),
 			SETL("_b", SHIFTR0(VARL("_b"), U8(1)))));
 	return SEQ5(
@@ -302,7 +337,7 @@ IL_LIFTER(pclmulqdq) {
 #undef X86_AES_COL_BYTE3_SHIFT
 #undef X86_AES_COL_SHIFT_BITS
 #undef X86_AES_COLS
-#undef X86_AES_SHIFT_TAIL_BITS
+#undef X86_AES_HALF_BYTES
 #undef X86_AES_STATE_BITS
 #undef X86_AES_STATE_BYTES
 #undef X86_AES_SBOX_BITS
