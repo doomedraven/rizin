@@ -84,7 +84,6 @@ o malloc://0x1000 0x40000 rw
 o malloc://0x10 0x50000 rw
 w AnyColourYouLike @ 0x50000
 wv8 0x50000 @ 0x40ff8
-omf rw @ obj.seckrit
 ar sp=0x41000
 ar x0=0x50000
 echo "--- aezr until ret ---"

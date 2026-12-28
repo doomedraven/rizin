@@ -1914,11 +1914,14 @@ static bool test_rzil_vm_snapshot() {
 	RzILVMSnapshot *snap = rz_il_vm_snapshot_new(vm);
 	mu_assert_notnull(snap, "capture snapshot");
 
-	// Mismatched address size restore must fail without mutating target VM
+	// Mismatched address size or PC bit-length restore must fail without mutating target VM
 	RzILVM *vm32 = rz_il_vm_new(SNAP_PC_RESUMED, SNAP_ADDR_BITS_32, false, RZ_IL_EVENT_EXC_NONE);
 	mu_assert_notnull(vm32, "create 32-bit vm");
 	mu_assert_false(rz_il_vm_snapshot_restore(vm32, snap), "reject mismatched addr_size restore");
 	mu_assert_eq(rz_bv_to_ut64(vm32->pc), SNAP_PC_RESUMED, "target vm pc untouched");
+	vm32->addr_size = SNAP_ADDR_BITS_16;
+	mu_assert_false(rz_il_vm_snapshot_restore(vm32, snap), "reject mismatched pc bit-length restore");
+	mu_assert_eq(rz_bv_to_ut64(vm32->pc), SNAP_PC_RESUMED, "target vm pc untouched after pc len mismatch");
 	rz_il_vm_free(vm32);
 
 	// Mutate globals, add extra global + local var, and trigger div-by-zero halt

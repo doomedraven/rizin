@@ -4942,10 +4942,20 @@ RZ_IPI RzCmdStatus rz_il_vm_status_handler(RzCore *core, int argc, const char **
 }
 
 RZ_IPI RzCmdStatus rz_il_vm_run_snippet_handler(RzCore *core, int argc, const char **argv, RzOutputMode mode) {
+	ut64 until_addr = UT64_MAX;
+	ut64 max_steps = 0;
+	if (argc >= 2 && !rz_num_math_ut64_checked(core->num, argv[1], &until_addr)) {
+		RZ_LOG_ERROR("RzIL: invalid until_addr '%s'\n", argv[1]);
+		return RZ_CMD_STATUS_INVALID;
+	}
+	if (argc >= 3 && !rz_num_math_ut64_checked(core->num, argv[2], &max_steps)) {
+		RZ_LOG_ERROR("RzIL: invalid max_steps '%s'\n", argv[2]);
+		return RZ_CMD_STATUS_INVALID;
+	}
 	RzCoreILSnippetOptions opts = {
 		.start_addr = core->offset,
-		.until_addr = argc >= 2 ? rz_num_math_ut64(core->num, argv[1]) : UT64_MAX,
-		.max_steps = argc >= 3 ? rz_num_math_ut64(core->num, argv[2]) : 0,
+		.until_addr = until_addr,
+		.max_steps = max_steps,
 		.stop_on_ret = argc < 2,
 		.stop_on_call = false,
 		.vm = NULL,

@@ -507,40 +507,69 @@ static char *snippet_resolve_call_name(RzCore *core, ut64 target) {
 	return NULL;
 }
 
-static void snippet_record_call(RzCore *core, RzPVector /*<RzCoreILSnippetCall *>*/ *calls, ut64 from, ut64 to) {
+static bool snippet_record_call(RzCore *core, RzPVector /*<RzCoreILSnippetCall *>*/ *calls, ut64 from, ut64 to) {
 	RzCoreILSnippetCall *call = RZ_NEW0(RzCoreILSnippetCall);
 	if (!call) {
-		return;
+		return false;
 	}
 	call->from = from;
 	call->to = to;
 	call->name = snippet_resolve_call_name(core, to);
-	rz_pvector_push(calls, call);
+	if (!rz_pvector_push(calls, call)) {
+		snippet_call_free(call);
+		return false;
+	}
+	return true;
 }
 
-static char *snippet_val_to_str(const RzILVal *val, bool *is_nonzero) {
+static bool snippet_val_is_nonzero(const RzILVal *val) {
 	switch (val->type) {
 	case RZ_IL_TYPE_PURE_BITVECTOR:
-		*is_nonzero = !rz_bv_is_zero_vector(val->data.bv);
+		return !rz_bv_is_zero_vector(val->data.bv);
+	case RZ_IL_TYPE_PURE_BOOL:
+		return val->data.b->b;
+	case RZ_IL_TYPE_PURE_FLOAT:
+		return !rz_float_is_zero(val->data.f);
+	default:
+		rz_warn_if_reached();
+		return false;
+	}
+}
+
+static char *snippet_val_to_str(const RzILVal *val) {
+	switch (val->type) {
+	case RZ_IL_TYPE_PURE_BITVECTOR:
 		return rz_bv_as_hex_string(val->data.bv, true);
 	case RZ_IL_TYPE_PURE_BOOL:
-		*is_nonzero = val->data.b->b;
 		return rz_str_dup(rz_str_bool(val->data.b->b));
 	case RZ_IL_TYPE_PURE_FLOAT:
-		*is_nonzero = !rz_float_is_zero(val->data.f);
 		return rz_float_as_hex_string(val->data.f, true);
 	default:
 		rz_warn_if_reached();
-		*is_nonzero = false;
 		return NULL;
 	}
 }
 
+static void snippet_init_vars_fini_kv(HtSPKv *kv, RZ_UNUSED void *user) {
+	free(kv->key);
+	rz_il_value_free(kv->value);
+}
+
 static HtSP /*<char *, RzILVal *>*/ *snippet_capture_init_vars(RzILVM *vm) {
-	HtSP /*<char *, RzILVal *>*/ *map = ht_sp_new(HT_STR_DUP, NULL, (HtSPFreeValue)rz_il_value_free);
-	RzPVector /*<RzILVar *>*/ *vars = map ? rz_il_vm_get_all_vars(vm, RZ_IL_VAR_KIND_GLOBAL) : NULL;
+	RzPVector /*<RzILVar *>*/ *vars = rz_il_vm_get_all_vars(vm, RZ_IL_VAR_KIND_GLOBAL);
 	if (!vars) {
-		ht_sp_free(map);
+		return NULL;
+	}
+	HtSPOptions opt = {
+		.cmp = (HtSPComparator)strcmp,
+		.dupkey = (HtSPDupKey)rz_str_dup,
+		.calcsizeK = (HtSPCalcSizeK)strlen,
+		.finiKV = snippet_init_vars_fini_kv,
+	};
+	ut32 initial_size = (ut32)RZ_MIN(rz_pvector_len(vars), (size_t)UT32_MAX);
+	HtSP /*<char *, RzILVal *>*/ *map = ht_sp_new_opt_size(&opt, initial_size);
+	if (!map) {
+		rz_pvector_free(vars);
 		return NULL;
 	}
 	void **it;
@@ -551,12 +580,12 @@ static HtSP /*<char *, RzILVal *>*/ *snippet_capture_init_vars(RzILVM *vm) {
 			continue;
 		}
 		RzILVal *dup = rz_il_value_dup(val);
-		if (!dup) {
+		if (!dup || !ht_sp_insert(map, var->name, dup)) {
+			rz_il_value_free(dup);
 			rz_pvector_free(vars);
 			ht_sp_free(map);
 			return NULL;
 		}
-		ht_sp_insert(map, var->name, dup);
 	}
 	rz_pvector_free(vars);
 	return map;
@@ -579,11 +608,14 @@ static RzPVector /*<RzCoreILSnippetReg *>*/ *snippet_collect_regs(RzILVM *vm, Ht
 		}
 		RzILVal *init = ht_sp_find(init_vars, var->name, NULL);
 		bool changed = !init || !rz_il_value_eq(init, cur);
-		bool nonzero = false;
-		char *val_str = snippet_val_to_str(cur, &nonzero);
-		if (!val_str || (!changed && !nonzero)) {
-			free(val_str);
+		if (!changed && !snippet_val_is_nonzero(cur)) {
 			continue;
+		}
+		char *val_str = snippet_val_to_str(cur);
+		if (!val_str) {
+			rz_pvector_free(vars);
+			rz_pvector_free(out);
+			return NULL;
 		}
 		RzCoreILSnippetReg *reg = RZ_NEW0(RzCoreILSnippetReg);
 		char *name_dup = reg ? rz_str_dup(var->name) : NULL;
@@ -597,14 +629,29 @@ static RzPVector /*<RzCoreILSnippetReg *>*/ *snippet_collect_regs(RzILVM *vm, Ht
 		reg->name = name_dup;
 		reg->value = val_str;
 		reg->changed = changed;
-		rz_pvector_push(out, reg);
+		if (!rz_pvector_push(out, reg)) {
+			snippet_reg_free(reg);
+			rz_pvector_free(vars);
+			rz_pvector_free(out);
+			return NULL;
+		}
 	}
 	rz_pvector_free(vars);
 	return out;
 }
 
+static char *snippet_bytes_to_hex(const ut8 *data, ut64 size) {
+	if (size >= (ut64)((INT_MAX - 1) / 2)) {
+		return NULL;
+	}
+	return rz_hex_bin2strdup(data, (int)size);
+}
+
 static char *snippet_bytes_to_ascii(const ut8 *data, ut64 size) {
-	char *ascii = malloc(size + 1);
+	if (size >= SIZE_MAX) {
+		return NULL;
+	}
+	char *ascii = malloc((size_t)size + 1);
 	if (!ascii) {
 		return NULL;
 	}
@@ -660,6 +707,11 @@ RZ_API void rz_core_il_snippet_result_free(RZ_NULLABLE RzCoreILSnippetResult *re
  * \p core->analysis->reg and frees it on return. When \p opts->vm is provided and
  * \p opts->rollback is true, checkpoints \p opts->vm with rz_analysis_il_vm_snapshot_new()
  * before stepping and rolls it back after exporting registers, dirty memory, and calls.
+ *
+ * Stop semantics: unconditional `RET` (`stop_on_ret`) and unconditional `CALL`/`UCALL`
+ * (`stop_on_call`) stop pre-execution before stepping the instruction, whereas conditional
+ * `CRET` and `CCALL`/`UCCALL` step first and stop post-execution only when taken
+ * (`next_pc != fallthrough`).
  */
 RZ_API RZ_OWN RzCoreILSnippetResult *rz_core_il_run_snippet(RZ_NONNULL RzCore *core, RZ_NULLABLE const RzCoreILSnippetOptions *opts) {
 	rz_return_val_if_fail(core && core->analysis, NULL);
@@ -697,6 +749,9 @@ RZ_API RZ_OWN RzCoreILSnippetResult *rz_core_il_run_snippet(RZ_NONNULL RzCore *c
 	RzCoreILSnippetResult *res = NULL;
 
 	if (vm) {
+		if (!vm->vm || !vm->vm->pc) {
+			return NULL;
+		}
 		if (cfg.rollback) {
 			rollback_snap = rz_analysis_il_vm_snapshot_new(vm);
 			if (!rollback_snap) {
@@ -706,7 +761,6 @@ RZ_API RZ_OWN RzCoreILSnippetResult *rz_core_il_run_snippet(RZ_NONNULL RzCore *c
 		if (cfg.start_addr != UT64_MAX) {
 			rz_bv_set_from_ut64(vm->vm->pc, cfg.start_addr);
 		}
-		cfg.start_addr = rz_bv_to_ut64(vm->vm->pc);
 	} else {
 		vm = rz_analysis_il_vm_new_isolated(analysis, rz_analysis_get_reg(analysis));
 		if (!vm) {
@@ -715,6 +769,7 @@ RZ_API RZ_OWN RzCoreILSnippetResult *rz_core_il_run_snippet(RZ_NONNULL RzCore *c
 		owns_vm = true;
 		rz_bv_set_from_ut64(vm->vm->pc, cfg.start_addr);
 	}
+	cfg.start_addr = rz_bv_to_ut64(vm->vm->pc);
 
 	res = RZ_NEW0(RzCoreILSnippetResult);
 	init_vars = res ? snippet_capture_init_vars(vm->vm) : NULL;
@@ -726,7 +781,7 @@ RZ_API RZ_OWN RzCoreILSnippetResult *rz_core_il_run_snippet(RZ_NONNULL RzCore *c
 	}
 
 	RzILMem *mem0 = rz_il_vm_get_mem(vm->vm, 0);
-	bool use_io_cache = mem0 && rz_buf_type(mem0->buf) == RZ_BUFFER_IO_CACHE;
+	bool use_io_cache = mem0 && mem0->buf && rz_buf_type(mem0->buf) == RZ_BUFFER_IO_CACHE;
 
 	RzCoreILSnippetStopReason reason = RZ_CORE_IL_SNIPPET_STOP_MAX_STEPS;
 	ut64 steps = 0;
@@ -734,6 +789,10 @@ RZ_API RZ_OWN RzCoreILSnippetResult *rz_core_il_run_snippet(RZ_NONNULL RzCore *c
 	while (true) {
 		if (rz_interrupt_is_breaked(core->intr)) {
 			reason = RZ_CORE_IL_SNIPPET_STOP_INTERRUPTED;
+			break;
+		}
+		if (vm->vm->halt) {
+			reason = RZ_CORE_IL_SNIPPET_STOP_FAULT;
 			break;
 		}
 		ut64 addr = rz_bv_to_ut64(vm->vm->pc);
@@ -745,36 +804,46 @@ RZ_API RZ_OWN RzCoreILSnippetResult *rz_core_il_run_snippet(RZ_NONNULL RzCore *c
 			reason = RZ_CORE_IL_SNIPPET_STOP_MAX_STEPS;
 			break;
 		}
-		if (core->io && !rz_io_is_valid_offset(core->io, addr, 0)) {
+		if (!rz_io_has_range_perm(core->io, addr, 1, RZ_PERM_R)) {
 			reason = RZ_CORE_IL_SNIPPET_STOP_FAULT;
 			break;
 		}
 
 		ut8 code[RZ_CORE_IL_SNIPPET_OP_BUF_SIZE] = { 0 };
-		if (!use_io_cache || rz_buf_read_at(mem0->buf, addr, code, sizeof(code)) < 0) {
-			rz_io_read_at_mapped(core->io, addr, code, sizeof(code));
+		bool fetched = false;
+		if (use_io_cache) {
+			fetched = rz_buf_read_at(mem0->buf, addr, code, sizeof(code)) > 0;
+		} else {
+			fetched = rz_io_read_at_mapped(core->io, addr, code, sizeof(code));
+		}
+		if (!fetched) {
+			reason = RZ_CORE_IL_SNIPPET_STOP_FAULT;
+			break;
 		}
 
 		rz_analysis_op_init(&op);
 		int r = rz_analysis_op(analysis, &op, addr, code, sizeof(code),
 			RZ_ANALYSIS_OP_MASK_IL | RZ_ANALYSIS_OP_MASK_HINT);
-		if (r < 0) {
+		ut32 op_type = op.type;
+		ut32 base_type = op_type & RZ_ANALYSIS_OP_TYPE_MASK;
+		if (r <= 0 || base_type == RZ_ANALYSIS_OP_TYPE_ILL) {
 			reason = RZ_CORE_IL_SNIPPET_STOP_FAULT;
 			rz_analysis_op_fini(&op);
 			break;
 		}
 
-		ut32 op_type = op.type;
-		ut32 base_type = op_type & RZ_ANALYSIS_OP_TYPE_MASK;
 		if (cfg.stop_on_ret && base_type == RZ_ANALYSIS_OP_TYPE_RET) {
 			reason = RZ_CORE_IL_SNIPPET_STOP_RET;
 			rz_analysis_op_fini(&op);
 			break;
 		}
 		if (cfg.stop_on_call && snippet_op_is_uncond_call(op_type)) {
-			snippet_record_call(core, res->calls_hit, addr, op.jump);
-			reason = RZ_CORE_IL_SNIPPET_STOP_CALL;
+			ut64 target = op.jump;
 			rz_analysis_op_fini(&op);
+			if (!snippet_record_call(core, res->calls_hit, addr, target)) {
+				goto err;
+			}
+			reason = RZ_CORE_IL_SNIPPET_STOP_CALL;
 			break;
 		}
 		if (!op.il_op) {
@@ -796,7 +865,9 @@ RZ_API RZ_OWN RzCoreILSnippetResult *rz_core_il_run_snippet(RZ_NONNULL RzCore *c
 		ut64 next_pc = rz_bv_to_ut64(vm->vm->pc);
 		if (snippet_op_is_call(op_type) && (snippet_op_is_uncond_call(op_type) || next_pc != fallthrough)) {
 			ut64 target = jump_target != UT64_MAX ? jump_target : next_pc;
-			snippet_record_call(core, res->calls_hit, addr, target);
+			if (!snippet_record_call(core, res->calls_hit, addr, target)) {
+				goto err;
+			}
 			if (cfg.stop_on_call) {
 				reason = RZ_CORE_IL_SNIPPET_STOP_CALL;
 				break;
@@ -813,8 +884,9 @@ RZ_API RZ_OWN RzCoreILSnippetResult *rz_core_il_run_snippet(RZ_NONNULL RzCore *c
 	res->end_addr = rz_bv_to_ut64(vm->vm->pc);
 	res->steps = steps;
 	res->regs = snippet_collect_regs(vm->vm, init_vars);
-	res->dirty_mem = rz_analysis_il_vm_get_dirty_mem(vm);
-	if (!res->dirty_mem) {
+	if (use_io_cache) {
+		res->dirty_mem = rz_analysis_il_vm_get_dirty_mem(vm);
+	} else {
 		res->dirty_mem = rz_pvector_new((RzPVectorFree)rz_buf_io_cache_dirty_region_free);
 	}
 	if (!res->regs || !res->dirty_mem) {
@@ -829,7 +901,11 @@ err:
 cleanup:
 	ht_sp_free(init_vars);
 	if (rollback_snap) {
-		rz_analysis_il_vm_snapshot_restore(vm, rollback_snap);
+		if (!rz_analysis_il_vm_snapshot_restore(vm, rollback_snap)) {
+			RZ_LOG_ERROR("RzIL: failed to restore VM snapshot during snippet rollback\n");
+			rz_core_il_snippet_result_free(res);
+			res = NULL;
+		}
 		rz_analysis_il_vm_snapshot_free(rollback_snap);
 	}
 	if (owns_vm) {
@@ -860,7 +936,7 @@ static bool snippet_print_json(RzCore *core, const RzCoreILSnippetResult *res) {
 	pj_ka(pj, "dirty_mem");
 	rz_pvector_foreach (res->dirty_mem, it) {
 		const RzBufIOCacheDirtyRegion *region = *it;
-		char *hex = rz_hex_bin2strdup(region->data, (int)RZ_MIN(region->size, (ut64)INT_MAX));
+		char *hex = snippet_bytes_to_hex(region->data, region->size);
 		char *ascii = snippet_bytes_to_ascii(region->data, region->size);
 		pj_o(pj);
 		pj_kn(pj, "addr", region->addr);
@@ -878,7 +954,11 @@ static bool snippet_print_json(RzCore *core, const RzCoreILSnippetResult *res) {
 		const RzCoreILSnippetCall *call = *it;
 		pj_o(pj);
 		pj_kn(pj, "from", call->from);
-		pj_kn(pj, "to", call->to);
+		if (call->to == UT64_MAX) {
+			pj_knull(pj, "to");
+		} else {
+			pj_kn(pj, "to", call->to);
+		}
 		pj_ks(pj, "name", call->name ? call->name : "");
 		pj_end(pj);
 	}
@@ -908,7 +988,7 @@ static void snippet_print_standard(RzCore *core, const RzCoreILSnippetResult *re
 		rz_cons_println(core->cons, "dirty_mem:");
 		rz_pvector_foreach (res->dirty_mem, it) {
 			const RzBufIOCacheDirtyRegion *region = *it;
-			char *hex = rz_hex_bin2strdup(region->data, (int)RZ_MIN(region->size, (ut64)INT_MAX));
+			char *hex = snippet_bytes_to_hex(region->data, region->size);
 			char *ascii = snippet_bytes_to_ascii(region->data, region->size);
 			rz_cons_printf(core->cons, "  0x%08" PFMT64x " (%" PFMT64u " bytes): %s | %s\n",
 				region->addr, region->size, hex ? hex : "", ascii ? ascii : "");
@@ -920,7 +1000,9 @@ static void snippet_print_standard(RzCore *core, const RzCoreILSnippetResult *re
 		rz_cons_println(core->cons, "calls_hit:");
 		rz_pvector_foreach (res->calls_hit, it) {
 			const RzCoreILSnippetCall *call = *it;
-			if (call->name) {
+			if (call->to == UT64_MAX) {
+				rz_cons_printf(core->cons, "  0x%08" PFMT64x " -> <unresolved>\n", call->from);
+			} else if (call->name) {
 				rz_cons_printf(core->cons, "  0x%08" PFMT64x " -> 0x%08" PFMT64x " (%s)\n",
 					call->from, call->to, call->name);
 			} else {

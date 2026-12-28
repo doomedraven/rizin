@@ -46,7 +46,7 @@ typedef enum {
 	RZ_BUFFER_FILE,
 	RZ_BUFFER_IO_FD,
 	RZ_BUFFER_IO, ///< A buffer over RzIO.
-	RZ_BUFFER_IO_CACHE, ///< A buffer over RzIO with a per-buffer write overlay respecting IO map permissions and bounds.
+	RZ_BUFFER_IO_CACHE, ///< A buffer over RzIO with a per-buffer write overlay restricted to mapped IO ranges.
 	RZ_BUFFER_BYTES, ///< A buffer over raw bytes.
 	RZ_BUFFER_MMAP,
 	RZ_BUFFER_SPARSE,
@@ -447,10 +447,14 @@ typedef struct rz_buf_io_cache_dirty_region_t {
 } RzBufIOCacheDirtyRegion;
 
 typedef struct rz_buf_io_cache_snapshot_t RzBufIOCacheSnapshot;
+typedef struct rz_buf_io_cache_prepared_t RzBufIOCachePrepared;
 
 RZ_API void rz_buf_io_cache_dirty_region_free(RZ_NULLABLE RzBufIOCacheDirtyRegion *region);
 RZ_API RZ_OWN RzPVector /*<RzBufIOCacheDirtyRegion *>*/ *rz_buf_io_cache_get_dirty_regions(RZ_NONNULL RzBuffer *b);
 RZ_API RZ_OWN RzBufIOCacheSnapshot *rz_buf_io_cache_snapshot_new(RZ_NONNULL RzBuffer *b);
+RZ_API RZ_OWN RzBufIOCachePrepared *rz_buf_io_cache_snapshot_prepare(RZ_NONNULL RzBuffer *b, RZ_NONNULL const RzBufIOCacheSnapshot *snap);
+RZ_API void rz_buf_io_cache_snapshot_commit(RZ_NONNULL RzBuffer *b, RZ_OWN RZ_NONNULL RzBufIOCachePrepared *prepared);
+RZ_API void rz_buf_io_cache_prepared_free(RZ_NULLABLE RzBufIOCachePrepared *prepared);
 RZ_API bool rz_buf_io_cache_snapshot_restore(RZ_NONNULL RzBuffer *b, RZ_NONNULL const RzBufIOCacheSnapshot *snap);
 RZ_API void rz_buf_io_cache_snapshot_free(RZ_NULLABLE RzBufIOCacheSnapshot *snap);
 RZ_API bool rz_buf_io_cache_reset(RZ_NONNULL RzBuffer *b);

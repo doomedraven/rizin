@@ -971,11 +971,11 @@ typedef enum {
 } RzCoreILSnippetStopReason;
 
 typedef struct rz_core_il_snippet_options_t {
-	ut64 start_addr; ///< Start PC (UT64_MAX = core->offset)
+	ut64 start_addr; ///< Start PC (UT64_MAX = core->offset when \p vm is NULL, or current `vm->vm->pc` when \p vm is provided)
 	ut64 until_addr; ///< Optional stop PC (UT64_MAX = none)
 	ut64 max_steps; ///< Step cap (0 = rzil.step.max or RZ_CORE_IL_SNIPPET_DEFAULT_MAX_STEPS)
-	bool stop_on_ret; ///< Stop upon encountering a return instruction
-	bool stop_on_call; ///< Stop upon encountering a call instruction
+	bool stop_on_ret; ///< Stop pre-exec on unconditional RET, or post-exec on taken conditional CRET
+	bool stop_on_call; ///< Stop pre-exec on unconditional CALL/UCALL, or post-exec on taken conditional CCALL/UCCALL
 	RZ_NULLABLE RzAnalysisILVM *vm; ///< Optional pre-existing isolated VM to run on
 	bool rollback; ///< When \p vm is provided, roll it back to its pre-run checkpoint
 } RzCoreILSnippetOptions;

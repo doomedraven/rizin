@@ -29,16 +29,18 @@ static bool buf_io_fini(RzBuffer *b) {
 	return true;
 }
 
-static st64 buf_io_seek(RzBuffer *b, st64 addr, int whence) {
-	BufIOPriv *priv = b->priv;
-	st64 val = rz_seek_offset(priv->offset, 0, addr, whence);
-	if (val == -1) {
+static st64 buf_io_seek_offset(ut64 *offset, st64 addr, int whence) {
+	st64 val = rz_seek_offset(*offset, 0, addr, whence);
+	if (val < 0) {
 		return -1;
 	}
-	priv->offset = val;
-	// can't express the seek right if the highest bit is set,
-	// but at least tell the caller there was no error:
-	return RZ_MIN(priv->offset, ST64_MAX);
+	*offset = (ut64)val;
+	return val;
+}
+
+static st64 buf_io_seek(RzBuffer *b, st64 addr, int whence) {
+	BufIOPriv *priv = b->priv;
+	return buf_io_seek_offset(&priv->offset, addr, whence);
 }
 
 static st64 buf_io_read(RzBuffer *b, ut8 *buf, ut64 len) {
@@ -67,18 +69,21 @@ static const RzBufferMethods buffer_io_methods = {
 };
 
 typedef struct buf_io_cache_priv {
-	RzIOBind *iob;
+	RzIOBind iob;
 	RzBuffer *overlay;
 	ut64 offset;
 } BufIOCachePriv;
 
 static void buf_io_cache_overlay_read(RzBuffer *overlay, ut64 addr, ut8 *buf, ut64 len) {
-	ut64 last = (len - 1 > UT64_MAX - addr) ? UT64_MAX : addr + (len - 1);
-	if (!rz_buf_sparse_populated_in(overlay, addr, last)) {
-		return;
-	}
 	size_t count = 0;
 	const RzBufferSparseChunk *chunks = rz_buf_sparse_get_chunks(overlay, &count);
+	if (!chunks || !count) {
+		return;
+	}
+	ut64 last = (len - 1 > UT64_MAX - addr) ? UT64_MAX : addr + (len - 1);
+	if (chunks[0].from > last || chunks[count - 1].to < addr) {
+		return;
+	}
 	size_t lo = 0;
 	size_t hi = count;
 	while (lo < hi) {
@@ -100,7 +105,7 @@ static void buf_io_cache_overlay_read(RzBuffer *overlay, ut64 addr, ut8 *buf, ut
 static bool buf_io_cache_init(RzBuffer *b, const void *user) {
 	BufIOUser u = (void *)user;
 	rz_return_val_if_fail(u, false);
-	if (!u->io || !u->read_at || !u->is_range_writable) {
+	if (!u->io || !u->read_at || !u->has_range_perm) {
 		return false;
 	}
 	BufIOCachePriv *priv = RZ_NEW0(BufIOCachePriv);
@@ -112,7 +117,7 @@ static bool buf_io_cache_init(RzBuffer *b, const void *user) {
 		free(priv);
 		return false;
 	}
-	priv->iob = u;
+	priv->iob = *u;
 	priv->overlay = overlay;
 	priv->offset = 0;
 	b->priv = priv;
@@ -130,37 +135,7 @@ static bool buf_io_cache_fini(RzBuffer *b) {
 
 static st64 buf_io_cache_seek(RzBuffer *b, st64 addr, int whence) {
 	BufIOCachePriv *priv = b->priv;
-	if (whence == RZ_BUF_END) {
-		ut64 size = rz_buf_size(priv->overlay);
-		if (addr < 0) {
-			ut64 neg = (ut64)(-(addr + 1)) + 1;
-			if (neg > size) {
-				return -1;
-			}
-			ut64 target = size - neg;
-			if (target > (ut64)ST64_MAX) {
-				return -1;
-			}
-			priv->offset = target;
-			return (st64)target;
-		}
-		if ((ut64)addr > (ut64)ST64_MAX || size > (ut64)ST64_MAX - (ut64)addr) {
-			return -1;
-		}
-		priv->offset = size + (ut64)addr;
-		return (st64)priv->offset;
-	}
-	st64 val = rz_seek_offset(priv->offset, 0, addr, whence);
-	if (val < 0) {
-		return -1;
-	}
-	priv->offset = (ut64)val;
-	return val;
-}
-
-static ut64 buf_io_cache_size(RzBuffer *b) {
-	BufIOCachePriv *priv = b->priv;
-	return rz_buf_size(priv->overlay);
+	return buf_io_seek_offset(&priv->offset, addr, whence);
 }
 
 static st64 buf_io_cache_read(RzBuffer *b, ut8 *buf, ut64 len) {
@@ -170,7 +145,15 @@ static st64 buf_io_cache_read(RzBuffer *b, ut8 *buf, ut64 len) {
 	}
 	len = RZ_MIN(INT_MAX, len);
 	ut64 addr = priv->offset;
-	if (!priv->iob->read_at(priv->iob->io, addr, buf, len)) {
+	if (!priv->iob.read_at(priv->iob.io, addr, buf, len)) {
+		if (priv->iob.nread_at) {
+			int n = priv->iob.nread_at(priv->iob.io, addr, buf, len);
+			if (n > 0) {
+				buf_io_cache_overlay_read(priv->overlay, addr, buf, (ut64)n);
+				priv->offset = ((ut64)n > (ut64)ST64_MAX - addr) ? (ut64)ST64_MAX : addr + (ut64)n;
+				return n;
+			}
+		}
 		return -1;
 	}
 	buf_io_cache_overlay_read(priv->overlay, addr, buf, len);
@@ -186,7 +169,7 @@ static st64 buf_io_cache_write(RzBuffer *b, const ut8 *buf, ut64 len) {
 	if (len > (ut64)ST64_MAX || priv->offset > (ut64)ST64_MAX || len - 1 > (ut64)ST64_MAX - priv->offset) {
 		return -1;
 	}
-	if (!priv->iob->is_range_writable(priv->iob->io, priv->offset, len)) {
+	if (!priv->iob.has_range_perm(priv->iob.io, priv->offset, len, 0)) {
 		return -1;
 	}
 	st64 written = rz_buf_write_at(priv->overlay, priv->offset, buf, len);
@@ -202,13 +185,17 @@ static const RzBufferMethods buffer_io_cache_methods = {
 	.fini = buf_io_cache_fini,
 	.read = buf_io_cache_read,
 	.write = buf_io_cache_write,
-	.get_size = buf_io_cache_size,
 	.seek = buf_io_cache_seek,
 };
 
 struct rz_buf_io_cache_snapshot_t {
 	ut64 offset;
 	RzPVector /*<RzBufIOCacheDirtyRegion *>*/ *regions;
+};
+
+struct rz_buf_io_cache_prepared_t {
+	ut64 offset;
+	RzBuffer *overlay;
 };
 
 /**
@@ -258,8 +245,12 @@ RZ_API RZ_OWN RzPVector /*<RzBufIOCacheDirtyRegion *>*/ *rz_buf_io_cache_get_dir
 			return NULL;
 		}
 		ut64 total_size = run_end - run_start + 1;
+		if (total_size > SIZE_MAX) {
+			rz_pvector_free(res);
+			return NULL;
+		}
 		RzBufIOCacheDirtyRegion *region = RZ_NEW0(RzBufIOCacheDirtyRegion);
-		ut8 *data = region ? malloc(total_size) : NULL;
+		ut8 *data = region ? malloc((size_t)total_size) : NULL;
 		if (!data) {
 			free(region);
 			rz_pvector_free(res);
@@ -272,7 +263,11 @@ RZ_API RZ_OWN RzPVector /*<RzBufIOCacheDirtyRegion *>*/ *rz_buf_io_cache_get_dir
 			ut64 chunk_len = chunks[k].to - chunks[k].from + 1;
 			memcpy(region->data + (chunks[k].from - run_start), chunks[k].data, chunk_len);
 		}
-		rz_pvector_push(res, region);
+		if (!rz_pvector_push(res, region)) {
+			rz_buf_io_cache_dirty_region_free(region);
+			rz_pvector_free(res);
+			return NULL;
+		}
 		i = j;
 	}
 	return res;
@@ -302,6 +297,67 @@ RZ_API RZ_OWN RzBufIOCacheSnapshot *rz_buf_io_cache_snapshot_new(RZ_NONNULL RzBu
 }
 
 /**
+ * \brief Build the replacement overlay for \p snap without mutating \p b.
+ *
+ * Pair with rz_buf_io_cache_snapshot_commit() for infallible commit or
+ * rz_buf_io_cache_prepared_free() to discard on abort.
+ */
+RZ_API RZ_OWN RzBufIOCachePrepared *rz_buf_io_cache_snapshot_prepare(RZ_NONNULL RzBuffer *b, RZ_NONNULL const RzBufIOCacheSnapshot *snap) {
+	rz_return_val_if_fail(b && snap, NULL);
+	if (!buf_io_cache_priv(b)) {
+		return NULL;
+	}
+	RzBufIOCachePrepared *prepared = RZ_NEW0(RzBufIOCachePrepared);
+	RzBuffer *new_overlay = prepared ? rz_buf_new_sparse(0) : NULL;
+	if (!new_overlay) {
+		free(prepared);
+		return NULL;
+	}
+	void **it;
+	rz_pvector_foreach (snap->regions, it) {
+		const RzBufIOCacheDirtyRegion *region = *it;
+		if (region->addr > (ut64)ST64_MAX ||
+			rz_buf_seek(new_overlay, (st64)region->addr, RZ_BUF_SET) < 0 ||
+			rz_buf_write(new_overlay, region->data, region->size) != (st64)region->size) {
+			rz_buf_free(new_overlay);
+			free(prepared);
+			return NULL;
+		}
+	}
+	prepared->offset = snap->offset;
+	prepared->overlay = new_overlay;
+	return prepared;
+}
+
+/**
+ * \brief Commit a prepared snapshot state into \p b (infallible, consumes \p prepared).
+ */
+RZ_API void rz_buf_io_cache_snapshot_commit(RZ_NONNULL RzBuffer *b, RZ_OWN RZ_NONNULL RzBufIOCachePrepared *prepared) {
+	rz_return_if_fail(b && prepared);
+	BufIOCachePriv *priv = buf_io_cache_priv(b);
+	if (!priv) {
+		rz_buf_io_cache_prepared_free(prepared);
+		return;
+	}
+	rz_buf_free(priv->overlay);
+	priv->overlay = prepared->overlay;
+	priv->offset = prepared->offset;
+	RZ_FREE(b->whole_buf);
+	free(prepared);
+}
+
+/**
+ * \brief Discard an uncommitted prepared snapshot state.
+ */
+RZ_API void rz_buf_io_cache_prepared_free(RZ_NULLABLE RzBufIOCachePrepared *prepared) {
+	if (!prepared) {
+		return;
+	}
+	rz_buf_free(prepared->overlay);
+	free(prepared);
+}
+
+/**
  * \brief Restore an RZ_BUFFER_IO_CACHE buffer to a previously captured snapshot.
  *
  * Rebuilds the overlay before replacing the active buffer state so failures leave
@@ -309,26 +365,11 @@ RZ_API RZ_OWN RzBufIOCacheSnapshot *rz_buf_io_cache_snapshot_new(RZ_NONNULL RzBu
  */
 RZ_API bool rz_buf_io_cache_snapshot_restore(RZ_NONNULL RzBuffer *b, RZ_NONNULL const RzBufIOCacheSnapshot *snap) {
 	rz_return_val_if_fail(b && snap, false);
-	BufIOCachePriv *priv = buf_io_cache_priv(b);
-	if (!priv) {
+	RzBufIOCachePrepared *prepared = rz_buf_io_cache_snapshot_prepare(b, snap);
+	if (!prepared) {
 		return false;
 	}
-	RzBuffer *new_overlay = rz_buf_new_sparse(0);
-	if (!new_overlay) {
-		return false;
-	}
-	void **it;
-	rz_pvector_foreach (snap->regions, it) {
-		const RzBufIOCacheDirtyRegion *region = *it;
-		if (rz_buf_write_at(new_overlay, region->addr, region->data, region->size) != (st64)region->size) {
-			rz_buf_free(new_overlay);
-			return false;
-		}
-	}
-	rz_buf_free(priv->overlay);
-	priv->overlay = new_overlay;
-	priv->offset = snap->offset;
-	RZ_FREE(b->whole_buf);
+	rz_buf_io_cache_snapshot_commit(b, prepared);
 	return true;
 }
 

@@ -164,10 +164,21 @@ static bool stop_at_addr(RzAnalysisILVM *vm, void *user) {
 	return rz_bv_to_ut64(vm->vm->pc) != target;
 }
 
+static bool vm_has_mem_write_event(RzILVM *vm) {
+	void **it;
+	rz_pvector_foreach (vm->events, it) {
+		const RzILEvent *evt = *it;
+		if (evt->type == RZ_IL_EVENT_MEM_WRITE) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /**
  * Test running multiple isolated RzAnalysisILVM instances over a shared read-only
- * RzIO without enabling global io.cache, verifying memory isolation and map
- * permission enforcement.
+ * RzIO without enabling global io.cache, verifying memory isolation, default
+ * read-only open writes, and rejected unmapped stores.
  */
 static bool test_analysis_il_vm_isolated() {
 	RzCore *core = rz_core_new();
@@ -221,15 +232,12 @@ static bool test_analysis_il_vm_isolated() {
 	mu_assert_eq(rz_buf_write_at(mem1->buf, 0x50000, (const ut8 *)"AnyColourYouLike", 16), 16, "write vm1 key");
 	mu_assert_eq(rz_buf_write_at(mem2->buf, 0x50000, (const ut8 *)"WrongKey12345678", 16), 16, "write vm2 key");
 
-	// Attempting to write to non-writable .text and RO data must fail without modifying memory
+	// Unmapped writes are rejected; mapped .data stays read-only on RzIO while accepting overlay writes
 	const ut8 patch[4] = { 0xde, 0xad, 0xbe, 0xef };
-	mu_assert_eq(rz_buf_write_at(mem1->buf, f->addr, patch, sizeof(patch)), -1, "reject write to RX .text");
-	mu_assert_eq(rz_buf_write_at(mem1->buf, obj_seckrit, patch, sizeof(patch)), -1, "reject write to RO map before enabling W perm");
-
-	// Mark the .data map writable (underlying ELF fd stays RZ_PERM_R and io.cache stays false)
+	mu_assert_eq(rz_buf_write_at(mem1->buf, 0x90000, patch, sizeof(patch)), -1, "reject write to unmapped address");
 	RzIOMap *data_map = rz_io_map_get(core->io, obj_seckrit);
 	mu_assert_notnull(data_map, "data map");
-	data_map->perm |= RZ_PERM_W;
+	mu_assert_eq(data_map->perm & RZ_PERM_W, 0, "data map remains read-only in shared RzIO");
 
 	// Execute both VMs through sym.decrypt -> 0x914
 	ut64 stop_pc = 0x914;
@@ -254,7 +262,9 @@ static bool test_analysis_il_vm_isolated() {
 	mu_assert_true(rz_io_read_at_mapped(core->io, 0x50000, io_key, sizeof(io_key)), "read RzIO key");
 	mu_assert_memeq(io_key, zero_key, sizeof(zero_key), "RzIO key buffer untouched");
 
-	// Verify instruction fetch reads patched/self-modified code from the isolated VM overlay
+	// Verify instruction fetch reads patched/self-modified code from the isolated VM overlay.
+	// Note: seeing overlay-written instructions depends on the arch plugin decoding from the
+	// passed `code` buffer (plugins such as Hexagon that read directly from RzIO bypass it).
 	rz_core_file_open_load(core, "malloc://0x10", 0x60000, RZ_PERM_RWX, false);
 	const ut8 mov_x0_1337[4] = { 0xe0, 0x66, 0x82, 0xd2 }; // movz x0, #0x1337
 	mu_assert_eq(rz_buf_write_at(mem1->buf, 0x60000, mov_x0_1337, sizeof(mov_x0_1337)), 4, "patch code in vm1 overlay");
@@ -265,6 +275,30 @@ static bool test_analysis_il_vm_isolated() {
 	ut8 io_code[4] = { 0 };
 	mu_assert_true(rz_io_read_at_mapped(core->io, 0x60000, io_code, sizeof(io_code)), "read RzIO code page");
 	mu_assert_memeq(io_code, zero_key, sizeof(io_code), "RzIO code page untouched");
+
+	// Rejected stores to unmapped addresses (byte store and word store): step still returns
+	// SUCCESS, no mem_write event is emitted, and the overlay remains unchanged.
+	const ut8 strb_w1_x0[4] = { 0x01, 0x00, 0x00, 0x39 }; // strb w1, [x0]
+	const ut8 str_x1_x0[4] = { 0x01, 0x00, 0x00, 0xf9 }; // str x1, [x0]
+	mu_assert_eq(rz_buf_write_at(mem1->buf, 0x60004, strb_w1_x0, sizeof(strb_w1_x0)), 4, "write strb into vm1 overlay");
+	mu_assert_eq(rz_buf_write_at(mem1->buf, 0x60008, str_x1_x0, sizeof(str_x1_x0)), 4, "write str into vm1 overlay");
+	rz_reg_set_value_by_role(reg1, RZ_REG_NAME_PC, 0x60004);
+	rz_reg_setv(reg1, "x0", 0x90000);
+	rz_reg_setv(reg1, "x1", 0x1122334455667788ULL);
+	mu_assert_eq(rz_analysis_il_vm_step(core->analysis, vm1, reg1, core->cons), RZ_ANALYSIS_IL_STEP_RESULT_SUCCESS, "strb to unmapped returns SUCCESS");
+	mu_assert_false(vm_has_mem_write_event(vm1->vm), "rejected strb emits no mem_write event");
+	ut8 unmapped_byte = 0xaa;
+	mu_assert_eq(rz_buf_read_at(mem1->buf, 0x90000, &unmapped_byte, 1), -1, "unmapped byte stays unmapped after strb");
+	mu_assert_eq(rz_analysis_il_vm_step(core->analysis, vm1, reg1, core->cons), RZ_ANALYSIS_IL_STEP_RESULT_SUCCESS, "str to unmapped returns SUCCESS");
+	mu_assert_false(vm_has_mem_write_event(vm1->vm), "rejected str emits no mem_write event");
+	// Straddling mapped->unmapped word store leaves the mapped prefix untouched
+	rz_reg_set_value_by_role(reg1, RZ_REG_NAME_PC, 0x60008);
+	rz_reg_setv(reg1, "x0", 0x6000c);
+	mu_assert_eq(rz_analysis_il_vm_step(core->analysis, vm1, reg1, core->cons), RZ_ANALYSIS_IL_STEP_RESULT_SUCCESS, "straddling str returns SUCCESS");
+	mu_assert_false(vm_has_mem_write_event(vm1->vm), "rejected straddling str emits no mem_write event");
+	ut8 tail_bytes[4] = { 0 };
+	mu_assert_eq(rz_buf_read_at(mem1->buf, 0x6000c, tail_bytes, sizeof(tail_bytes)), 4, "read mapped prefix after straddling str");
+	mu_assert_memeq(tail_bytes, zero_key, sizeof(tail_bytes), "mapped prefix untouched after rejected straddling str");
 
 	// Directly verify rz_analysis_il_context_resolve_isolated() vs rz_analysis_il_context_resolve()
 	RzAnalysisILContext *std_ctx = rz_analysis_il_context_resolve(core->analysis);
@@ -297,6 +331,54 @@ static bool test_analysis_il_vm_isolated() {
 	mu_end;
 }
 
+static bool high_addr_read_at(RzAnalysis *analysis, ut64 addr, ut8 *buf, int len) {
+	static const ut8 mov_x0_1337[4] = { 0xe0, 0x66, 0x82, 0xd2 }; // movz x0, #0x1337
+	if (addr == 0xffff000000001000ULL && len >= (int)sizeof(mov_x0_1337)) {
+		memset(buf, 0, len);
+		memcpy(buf, mov_x0_1337, sizeof(mov_x0_1337));
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Standard RZ_BUFFER_IO VMs must keep fetching instructions via analysis->cb.read_at
+ * so unbound a->iob callers and > ST64_MAX 64-bit addresses keep working.
+ */
+static bool test_analysis_il_vm_std_unbound_high_addr() {
+	RzAnalysis *analysis = rz_analysis_new(NULL);
+	mu_assert_notnull(analysis, "create analysis");
+	mu_assert_true(rz_analysis_use(analysis, "arm"), "use arm plugin");
+	mu_assert_true(rz_analysis_set_bits(analysis, 64), "set 64 bits");
+	rz_analysis_get_callbacks(analysis)->read_at = high_addr_read_at;
+	memset(rz_analysis_get_io_bind(analysis), 0, sizeof(RzIOBind));
+
+	RzReg *reg = rz_reg_new();
+	mu_assert_notnull(reg, "create reg");
+	char *profile = rz_analysis_get_reg_profile(analysis);
+	mu_assert_notnull(profile, "reg profile");
+	mu_assert_true(rz_reg_set_profile_string(reg, profile), "apply profile");
+	free(profile);
+
+	const ut64 hi_pc = 0xffff000000001000ULL;
+	rz_reg_set_value_by_role(reg, RZ_REG_NAME_PC, hi_pc);
+	rz_reg_setv(reg, "x0", 0);
+
+	RzAnalysisILVM *vm = rz_analysis_il_vm_new(analysis, reg);
+	mu_assert_notnull(vm, "create standard vm with unbound iob");
+	RzCons *cons = rz_cons_new();
+	mu_assert_notnull(cons, "create cons");
+	mu_assert_eq(rz_analysis_il_vm_step(analysis, vm, reg, cons), RZ_ANALYSIS_IL_STEP_RESULT_SUCCESS, "step at > ST64_MAX with unbound iob");
+	mu_assert_eq(rz_reg_getv(reg, "x0"), 0x1337, "decoded instruction at > ST64_MAX");
+	mu_assert_eq(rz_reg_get_value_by_role(reg, RZ_REG_NAME_PC), hi_pc + 4, "pc advanced at > ST64_MAX");
+
+	rz_cons_free(cons);
+	rz_analysis_il_vm_free(vm);
+	rz_reg_free(reg);
+	rz_analysis_free(analysis);
+	mu_end;
+}
+
 static bool test_analysis_il_vm_snapshot_and_dirty() {
 #define SNAP_STACK_BASE   0x40000
 #define SNAP_STACK_TOP    0x41000
@@ -321,10 +403,6 @@ static bool test_analysis_il_vm_snapshot_and_dirty() {
 	ut64 obj_seckrit = rz_num_get(core->num, "obj.seckrit");
 	ut8 orig_seckrit[SNAP_SECKRIT_SIZE] = { 0 };
 	mu_assert_true(rz_io_read_at_mapped(core->io, obj_seckrit, orig_seckrit, sizeof(orig_seckrit)), "read orig seckrit");
-
-	RzIOMap *data_map = rz_io_map_get(core->io, obj_seckrit);
-	mu_assert_notnull(data_map, "data map");
-	data_map->perm |= RZ_PERM_W;
 
 	char *profile = rz_analysis_get_reg_profile(core->analysis);
 	mu_assert_notnull(profile, "reg profile");
@@ -489,10 +567,6 @@ static bool test_core_il_run_snippet() {
 	ut64 obj_seckrit = rz_num_get(core->num, "obj.seckrit");
 	ut8 orig_seckrit[SNIP_SECKRIT_SIZE] = { 0 };
 	mu_assert_true(rz_io_read_at_mapped(core->io, obj_seckrit, orig_seckrit, sizeof(orig_seckrit)), "read orig seckrit");
-
-	RzIOMap *data_map = rz_io_map_get(core->io, obj_seckrit);
-	mu_assert_notnull(data_map, "data map");
-	data_map->perm |= RZ_PERM_W;
 
 	RzReg *core_reg = rz_analysis_get_reg(core->analysis);
 	rz_reg_setv(core_reg, "sp", SNIP_STACK_TOP);
@@ -689,6 +763,45 @@ static bool test_core_il_run_snippet() {
 	mu_assert_eq(res->steps, 0, "zero steps on interrupted");
 	rz_core_il_snippet_result_free(res);
 
+	// Already-halted VM must immediately stop with fault and 0 steps
+	iso_vm->vm->halt = true;
+	vm_opts.start_addr = f->addr;
+	vm_opts.until_addr = UT64_MAX;
+	vm_opts.stop_on_ret = false;
+	vm_opts.stop_on_call = false;
+	vm_opts.rollback = false;
+	res = rz_core_il_run_snippet(core, &vm_opts);
+	mu_assert_notnull(res, "run already-halted vm");
+	mu_assert_eq(res->stop_reason, RZ_CORE_IL_SNIPPET_STOP_FAULT, "halted vm stops with fault");
+	mu_assert_eq(res->steps, 0, "halted vm executes 0 steps");
+	rz_core_il_snippet_result_free(res);
+	iso_vm->vm->halt = false;
+
+	// Caller-provided RzAnalysisILVM with NULL inner vm must return NULL cleanly
+	RzAnalysisILVM empty_vm = { 0 };
+	RzCoreILSnippetOptions bad_vm_opts = { .vm = &empty_vm };
+	mu_assert_null(rz_core_il_run_snippet(core, &bad_vm_opts), "NULL inner vm returns NULL");
+
+	// Unresolved UCALL (blr x8) with stop_on_call records to == UT64_MAX
+	const ut8 blr_x8[4] = { 0x00, 0x01, 0x3f, 0xd6 };
+	mu_assert_true(rz_io_write_at(core->io, SNIP_PATCH_ADDR, blr_x8, sizeof(blr_x8)), "write blr x8");
+	RzCoreILSnippetOptions ucall_opts = {
+		.start_addr = SNIP_PATCH_ADDR,
+		.until_addr = UT64_MAX,
+		.stop_on_ret = false,
+		.stop_on_call = true,
+	};
+	res = rz_core_il_run_snippet(core, &ucall_opts);
+	mu_assert_notnull(res, "run unresolved ucall");
+	mu_assert_eq(res->stop_reason, RZ_CORE_IL_SNIPPET_STOP_CALL, "stop on unresolved ucall");
+	mu_assert_eq(res->steps, 0, "pre-exec stop executes 0 steps");
+	mu_assert_eq(rz_pvector_len(res->calls_hit), 1, "1 unresolved call recorded");
+	call = rz_pvector_at(res->calls_hit, 0);
+	mu_assert_eq(call->from, SNIP_PATCH_ADDR, "ucall from addr");
+	mu_assert_eq(call->to, UT64_MAX, "ucall target is UT64_MAX");
+	mu_assert_null(call->name, "ucall name is NULL");
+	rz_core_il_snippet_result_free(res);
+
 	rz_analysis_il_vm_free(iso_vm);
 
 	// 9. Runtime VM halt exception (div0 on ppc64) -> fault, plus unsupported arch -> NULL
@@ -726,6 +839,7 @@ static bool test_core_il_run_snippet() {
 #undef SNIP_MAX_STEPS_3
 	mu_end;
 }
+
 
 static bool test_analysis_il_optional_events(void) {
 	// 6502: lda #1; lda #2; lda #3; lda #4; lda #5
@@ -828,6 +942,7 @@ bool all_tests() {
 	mu_run_test(test_analysis_il_vm_step);
 	mu_run_test(test_analysis_il);
 	mu_run_test(test_analysis_il_vm_isolated);
+	mu_run_test(test_analysis_il_vm_std_unbound_high_addr);
 	mu_run_test(test_analysis_il_vm_snapshot_and_dirty);
 	mu_run_test(test_core_il_run_snippet);
 	mu_run_test(test_analysis_il_optional_events);

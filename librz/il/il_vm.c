@@ -416,7 +416,8 @@ static bool snapshot_collect_var_cb(void *user, RZ_UNUSED const char *k, const v
 /**
  * \brief Capture a checkpoint snapshot of \p vm's PC, global variables, and halt state.
  *
- * Cloning runs in O(global_vars) and does not snapshot attached RzILMem buffers.
+ * Cloning runs in O(global_vars) and does not snapshot attached RzILMem buffers or
+ * `vm_global_label_table` (arch hooks/labels are treated as static VM configuration).
  * The returned snapshot can be restored multiple times via rz_il_vm_snapshot_restore().
  */
 RZ_API RZ_OWN RzILVMSnapshot *rz_il_vm_snapshot_new(RZ_NONNULL RzILVM *vm) {
@@ -429,12 +430,16 @@ RZ_API RZ_OWN RzILVMSnapshot *rz_il_vm_snapshot_new(RZ_NONNULL RzILVM *vm) {
 	snap->halt = vm->halt;
 	snap->pc = rz_bv_dup(vm->pc);
 	rz_vector_init(&snap->global_vars, sizeof(RzILVMSnapshotVar), snapshot_var_fini, NULL);
+	bool ok = snap->pc != NULL;
+	if (ok && vm->global_vars.vars && vm->global_vars.vars->size) {
+		ok = rz_vector_reserve(&snap->global_vars, vm->global_vars.vars->size) != NULL;
+	}
 	SnapshotCollectCtx ctx = {
 		.src = &vm->global_vars,
 		.dst = &snap->global_vars,
-		.ok = snap->pc != NULL,
+		.ok = ok,
 	};
-	if (ctx.ok) {
+	if (ctx.ok && vm->global_vars.vars) {
 		ht_sp_foreach(vm->global_vars.vars, snapshot_collect_var_cb, &ctx);
 	}
 	if (!ctx.ok) {
@@ -444,20 +449,122 @@ RZ_API RZ_OWN RzILVMSnapshot *rz_il_vm_snapshot_new(RZ_NONNULL RzILVM *vm) {
 	return snap;
 }
 
+typedef enum {
+	IL_SNAP_INPLACE_OK,
+	IL_SNAP_INPLACE_FALLBACK,
+	IL_SNAP_INPLACE_OOM,
+} ILSnapInplaceStatus;
+
+static ILSnapInplaceStatus il_vm_snapshot_restore_inplace(RzILVM *vm, const RzILVMSnapshot *snap, RzBitVector *new_pc) {
+	size_t n = rz_vector_len(&snap->global_vars);
+	if (!vm->global_vars.vars || !vm->global_vars.contents || vm->global_vars.vars->size != n) {
+		return IL_SNAP_INPLACE_FALLBACK;
+	}
+	if (!n) {
+		ht_sp_clear(vm->global_vars.contents);
+		rz_il_var_set_reset(&vm->local_vars);
+		rz_il_var_set_reset(&vm->local_pure_vars);
+		rz_bv_free(vm->pc);
+		vm->pc = new_pc;
+		vm->halt = snap->halt;
+		rz_il_vm_clear_events(vm);
+		return IL_SNAP_INPLACE_OK;
+	}
+	HtSPKv **kvs = RZ_NEWS0(HtSPKv *, n);
+	RzILVal **new_vals = RZ_NEWS0(RzILVal *, n);
+	if (!kvs || !new_vals) {
+		free(kvs);
+		free(new_vals);
+		return IL_SNAP_INPLACE_OOM;
+	}
+	bool has_unbound = false;
+	for (size_t i = 0; i < n; i++) {
+		const RzILVMSnapshotVar *entry = rz_vector_index_ptr(&snap->global_vars, i);
+		RzILVar *var = ht_sp_find(vm->global_vars.vars, entry->name, NULL);
+		if (!var || !rz_il_sort_pure_eq(var->sort, entry->sort)) {
+			free(kvs);
+			free(new_vals);
+			return IL_SNAP_INPLACE_FALLBACK;
+		}
+		if (entry->val) {
+			HtSPKv *kv = ht_sp_find_kv(vm->global_vars.contents, entry->name, NULL);
+			if (!kv) {
+				free(kvs);
+				free(new_vals);
+				return IL_SNAP_INPLACE_FALLBACK;
+			}
+			kvs[i] = kv;
+		} else {
+			has_unbound = true;
+		}
+	}
+	for (size_t i = 0; i < n; i++) {
+		const RzILVMSnapshotVar *entry = rz_vector_index_ptr(&snap->global_vars, i);
+		if (entry->val) {
+			new_vals[i] = rz_il_value_dup(entry->val);
+			if (!new_vals[i]) {
+				for (size_t j = 0; j < i; j++) {
+					rz_il_value_free(new_vals[j]);
+				}
+				free(kvs);
+				free(new_vals);
+				return IL_SNAP_INPLACE_OOM;
+			}
+		}
+	}
+	// Pass 1: swap all bound values in-place before any ht_sp_delete() so kvs[] stays valid.
+	for (size_t i = 0; i < n; i++) {
+		if (kvs[i]) {
+			rz_il_value_free(kvs[i]->value);
+			kvs[i]->value = new_vals[i];
+		}
+	}
+	if (has_unbound) {
+		for (size_t i = 0; i < n; i++) {
+			const RzILVMSnapshotVar *entry = rz_vector_index_ptr(&snap->global_vars, i);
+			if (!entry->val) {
+				ht_sp_delete(vm->global_vars.contents, entry->name);
+			}
+		}
+	}
+	free(kvs);
+	free(new_vals);
+	rz_il_var_set_reset(&vm->local_vars);
+	rz_il_var_set_reset(&vm->local_pure_vars);
+	rz_bv_free(vm->pc);
+	vm->pc = new_pc;
+	vm->halt = snap->halt;
+	rz_il_vm_clear_events(vm);
+	return IL_SNAP_INPLACE_OK;
+}
+
 /**
  * \brief Restore \p vm's PC, global variables, and halt state from \p snap.
  *
- * Rebuilds the global variable set and PC before mutating \p vm so failures leave
- * \p vm unchanged. Local variable sets and recorded step events are cleared on success.
+ * Updates values in place when \p vm's global variable set matches \p snap, or
+ * rebuilds the global variable set before mutating \p vm so failures leave \p vm
+ * unchanged. Local variable sets and recorded step events are cleared on success.
+ * Attached RzILMem buffers and `vm_global_label_table` are not modified.
  */
 RZ_API bool rz_il_vm_snapshot_restore(RZ_NONNULL RzILVM *vm, RZ_NONNULL const RzILVMSnapshot *snap) {
-	rz_return_val_if_fail(vm && snap && snap->pc, false);
-	if (vm->addr_size != snap->addr_size) {
+	rz_return_val_if_fail(vm && vm->pc && snap && snap->pc, false);
+	if (vm->addr_size != snap->addr_size || rz_bv_len(vm->pc) != rz_bv_len(snap->pc)) {
 		return false;
 	}
 	RzBitVector *new_pc = rz_bv_dup(snap->pc);
+	if (!new_pc) {
+		return false;
+	}
+	ILSnapInplaceStatus inplace = il_vm_snapshot_restore_inplace(vm, snap, new_pc);
+	if (inplace == IL_SNAP_INPLACE_OK) {
+		return true;
+	}
+	if (inplace == IL_SNAP_INPLACE_OOM) {
+		rz_bv_free(new_pc);
+		return false;
+	}
 	RzILVarSet new_globals = { 0 };
-	if (!new_pc || !rz_il_var_set_init(&new_globals)) {
+	if (!rz_il_var_set_init(&new_globals)) {
 		goto err;
 	}
 	RzILVMSnapshotVar *entry;
