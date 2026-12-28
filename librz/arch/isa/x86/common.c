@@ -339,27 +339,6 @@ bool x86_il_is_gpr(X86Reg reg) {
 }
 
 /**
- * \brief Get size of \p reg
- *
- * \param reg
- */
-ut8 x86_il_get_reg_size(X86Reg reg) {
-	for (unsigned int i = 0; i < GPR_FAMILY_COUNT; i++) {
-		if (reg == gpr_hregs[i] || reg == gpr_lregs[i]) {
-			return 8;
-		} else if (reg == gpr_xregs[i]) {
-			return 16;
-		} else if (reg == gpr_eregs[i]) {
-			return 32;
-		} else if (reg == gpr_rregs[i]) {
-			return 64;
-		}
-	}
-
-	return 0;
-}
-
-/**
  * \brief  Get the higher 8 bits (8-16) of register \p reg
  *
  * \param reg
@@ -557,22 +536,23 @@ bool is_pc_reg(X86Reg reg) {
 struct extreg_lookup_helper_t {
 	X86Reg curr_reg; ///< register being used
 	X86Reg base_reg; ///< base register for `curr_reg`
+	ut8 size; ///< register size in bits
 	RzILOpPure *(*get_handler)(X86Reg, int); ///< getter
 	RzILOpEffect *(*set_handler)(X86Reg, RzILOpPure *, int); ///< setter
 };
 
 const struct extreg_lookup_helper_t extreg_lookup_table[] = {
 	// 64-bit wide
-	extreg_lookup(, x86_il_get_gpr64, x86_il_set_gpr64)
+	extreg_lookup(, 64, x86_il_get_gpr64, x86_il_set_gpr64)
 
 	// 8-bit wide (byte)
-	extreg_lookup(B, x86_il_get_gprl, x86_il_set_gprl)
+	extreg_lookup(B, 8, x86_il_get_gprl, x86_il_set_gprl)
 
 	// 16-bit wide (word)
-	extreg_lookup(W, x86_il_get_gpr16, x86_il_set_gpr16)
+	extreg_lookup(W, 16, x86_il_get_gpr16, x86_il_set_gpr16)
 
 	// 32-bit wide (dword)
-	extreg_lookup(D, x86_il_get_gpr32, x86_il_set_gpr32)
+	extreg_lookup(D, 32, x86_il_get_gpr32, x86_il_set_gpr32)
 };
 
 /**
@@ -588,6 +568,32 @@ int get_extreg_ind(X86Reg reg) {
 	}
 
 	return -1;
+}
+
+/**
+ * \brief Get size of \p reg
+ *
+ * \param reg
+ */
+ut8 x86_il_get_reg_size(X86Reg reg) {
+	for (unsigned int i = 0; i < GPR_FAMILY_COUNT; i++) {
+		if (reg == gpr_hregs[i] || reg == gpr_lregs[i]) {
+			return 8;
+		} else if (reg == gpr_xregs[i]) {
+			return 16;
+		} else if (reg == gpr_eregs[i]) {
+			return 32;
+		} else if (reg == gpr_rregs[i]) {
+			return 64;
+		}
+	}
+
+	int ind = get_extreg_ind(reg);
+	if (ind != -1) {
+		return extreg_lookup_table[ind].size;
+	}
+
+	return 0;
 }
 
 /**
