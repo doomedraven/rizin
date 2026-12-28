@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 #include <rz_core.h>
-#include "core_private.h"
 #include <rz_util/rz_base64.h>
 #include <rz_util/rz_json.h>
 #include <ctype.h>
@@ -22,8 +21,6 @@
 #define RPC_MAX_BATCH_CMDS       256u
 #define RPC_MAX_HEADERS          32u
 #define RPC_LINE_INIT_CAP        1024u
-#define RPC_MAX_DIAGNOSTICS      64u
-#define RPC_MAX_DIAG_MSG_BYTES   512u
 #define RPC_MAX_FIELDS           64u
 #define RPC_DEFAULT_CHUNK_BYTES  (64u * 1024u)
 #define RPC_MIN_CHUNK_BYTES      1024u
@@ -32,9 +29,6 @@
 typedef struct {
 	const char *cmd;
 	ut64 max_bytes;
-	bool has_timeout;
-	ut64 timeout;
-	bool want_diag;
 	bool has_page_opts;
 	ut64 page_offset;
 	ut64 page_limit;
@@ -50,65 +44,6 @@ typedef struct {
 	const RzJson *req_id;
 	bool io_err;
 } RpcStreamCtx;
-
-typedef struct {
-	RzLogLevel level;
-	char *msg;
-} RpcDiagEntry;
-
-typedef struct {
-	RpcDiagEntry entries[RPC_MAX_DIAGNOSTICS];
-	size_t count;
-	size_t dropped;
-} RpcDiagCapture;
-
-static const char *rpc_log_level_str(RzLogLevel level) {
-	switch (level) {
-	case RZ_LOGLVL_DEBUG: return "DEBUG";
-	case RZ_LOGLVL_VERBOSE: return "VERBOSE";
-	case RZ_LOGLVL_INFO: return "INFO";
-	case RZ_LOGLVL_WARN: return "WARN";
-	case RZ_LOGLVL_ERROR: return "ERROR";
-	case RZ_LOGLVL_FATAL: return "FATAL";
-	default: return "UNKNOWN";
-	}
-}
-
-static void rpc_diag_observer(RzLogLevel level, const char *msg, void *user) {
-	RpcDiagCapture *cap = (RpcDiagCapture *)user;
-	if (!cap || !msg || level < RZ_LOGLVL_WARN) {
-		return;
-	}
-	if (cap->count >= RPC_MAX_DIAGNOSTICS) {
-		cap->dropped++;
-		return;
-	}
-	size_t len = strlen(msg);
-	while (len > 0 && (msg[len - 1] == '\n' || msg[len - 1] == '\r')) {
-		len--;
-	}
-	if (len > RPC_MAX_DIAG_MSG_BYTES) {
-		len = RPC_MAX_DIAG_MSG_BYTES;
-	}
-	char *copy = malloc(len + 1);
-	if (!copy) {
-		cap->dropped++;
-		return;
-	}
-	memcpy(copy, msg, len);
-	copy[len] = '\0';
-	cap->entries[cap->count].level = level;
-	cap->entries[cap->count].msg = copy;
-	cap->count++;
-}
-
-static void rpc_diag_capture_fini(RZ_NONNULL RpcDiagCapture *cap) {
-	for (size_t i = 0; i < cap->count; i++) {
-		free(cap->entries[i].msg);
-	}
-	cap->count = 0;
-	cap->dropped = 0;
-}
 
 static bool rpc_is_valid_id(RZ_NULLABLE const RzJson *id_node) {
 	if (!id_node) {
@@ -313,21 +248,6 @@ static bool rpc_extract_common_opts(RZ_NONNULL const RzJson *params, RZ_NONNULL 
 			return false;
 		}
 		opts->max_bytes = (ut64)mb_node->num.s_value;
-	}
-	const RzJson *to_node = rz_json_get(params, "timeout");
-	if (to_node) {
-		if (to_node->type != RZ_JSON_INTEGER || to_node->num.dbl_value < 0) {
-			return false;
-		}
-		opts->has_timeout = true;
-		opts->timeout = to_node->num.u_value;
-	}
-	const RzJson *diag_node = rz_json_get(params, "diagnostics");
-	if (diag_node) {
-		if (diag_node->type != RZ_JSON_BOOLEAN) {
-			return false;
-		}
-		opts->want_diag = (bool)diag_node->num.u_value;
 	}
 	const RzJson *off_node = rz_json_get(params, "offset");
 	if (off_node) {
@@ -708,66 +628,10 @@ static void rpc_write_cmdj_payload(RZ_NONNULL PJ *pj, RZ_NULLABLE char *out, siz
 	pj_free(val_pj);
 }
 
-static void rpc_write_cmd_suggestion(RZ_NONNULL RzCore *core, RZ_NONNULL PJ *pj,
-	RzCmdStatus cmd_status, RZ_NONNULL const char *cmd) {
-	if (cmd_status == RZ_CMD_STATUS_OK || !core->rcmd) {
-		return;
-	}
-	if (core->last_cmd_info && core->last_cmd_info->suggestion_cmd) {
-		rz_cmd_status_suggestion_json(core->rcmd, pj, core->last_cmd_info->suggestion_cmd);
-		return;
-	}
-	if (cmd_status != RZ_CMD_STATUS_NONEXISTINGCMD && cmd_status != RZ_CMD_STATUS_WRONG_ARGS) {
-		return;
-	}
-	const char *p = cmd;
-	while (*p && isspace((unsigned char)*p)) {
-		p++;
-	}
-	const char *end = p;
-	while (*end && !isspace((unsigned char)*end) &&
-		*end != ';' && *end != '@' && *end != '|' && *end != '>' && *end != '<' && *end != '~') {
-		end++;
-	}
-	size_t tok_len = (size_t)(end - p);
-	if (tok_len == 0 || tok_len >= 128) {
-		return;
-	}
-	char tok[128];
-	memcpy(tok, p, tok_len);
-	tok[tok_len] = '\0';
-	RzCmdDesc *scd = (cmd_status == RZ_CMD_STATUS_WRONG_ARGS)
-		? rz_cmd_get_desc(core->rcmd, tok)
-		: rz_cmd_get_desc_best(core->rcmd, tok);
-	if (scd && scd->name) {
-		rz_cmd_status_suggestion_json(core->rcmd, pj, scd->name);
-	}
-}
-
 static RzCmdStatus rpc_exec_cmd_into_pj(RZ_NONNULL RzCore *core, RZ_NONNULL const RpcCmdParams *opts,
 	bool want_json, RZ_NULLABLE PJ *pj, RZ_NULLABLE RpcStreamCtx *sctx, RZ_NULLABLE RZ_OUT bool *should_exit) {
-	RpcDiagCapture diag_cap = { 0 };
-	bool prev_diag = core->cmd_diagnostics;
-	bool enabled_diag = false;
-	if (opts->want_diag) {
-		rz_log_add_observer(rpc_diag_observer, &diag_cap);
-		if (!prev_diag) {
-			rz_core_cmd_set_diagnostics(core, true);
-			enabled_diag = true;
-		}
-	}
-	ut64 prev_timeout = core->cmd_timeout;
-	if (opts->has_timeout) {
-		core->cmd_timeout = opts->timeout;
-	}
 	RzCmdStatus cmd_status = RZ_CMD_STATUS_OK;
 	char *out = rz_core_cmd_str_status(core, opts->cmd, &cmd_status);
-	if (opts->has_timeout) {
-		core->cmd_timeout = prev_timeout;
-	}
-	if (opts->want_diag) {
-		rz_log_del_observer(rpc_diag_observer, &diag_cap);
-	}
 	if (cmd_status == RZ_CMD_STATUS_EXIT && should_exit) {
 		*should_exit = true;
 	}
@@ -777,22 +641,7 @@ static RzCmdStatus rpc_exec_cmd_into_pj(RZ_NONNULL RzCore *core, RZ_NONNULL cons
 		pj_o(pj);
 		pj_ki(pj, "status", (int)cmd_status);
 		pj_ks(pj, "status_str", rz_cmd_status_tostring(cmd_status));
-		pj_kb(pj, "timed_out", core->last_cmd_timed_out);
 		pj_kn(pj, "offset", core->offset);
-		if (opts->want_diag) {
-			pj_ka(pj, "diagnostics");
-			for (size_t i = 0; i < diag_cap.count; i++) {
-				pj_o(pj);
-				pj_ks(pj, "level", rpc_log_level_str(diag_cap.entries[i].level));
-				pj_ks(pj, "message", diag_cap.entries[i].msg);
-				pj_end(pj);
-			}
-			pj_end(pj);
-			if (diag_cap.dropped > 0) {
-				pj_kn(pj, "diagnostics_dropped", diag_cap.dropped);
-			}
-		}
-		rpc_write_cmd_suggestion(core, pj, cmd_status, opts->cmd);
 		if (want_json) {
 			rpc_write_cmdj_payload(pj, out, text_len, opts, sctx);
 		} else {
@@ -802,10 +651,6 @@ static RzCmdStatus rpc_exec_cmd_into_pj(RZ_NONNULL RzCore *core, RZ_NONNULL cons
 		}
 		pj_end(pj);
 	}
-	if (enabled_diag && !rz_config_get_b(core->config, "cfg.cmd.diagnostics")) {
-		rz_core_cmd_set_diagnostics(core, false);
-	}
-	rpc_diag_capture_fini(&diag_cap);
 	free(out);
 	return cmd_status;
 }
@@ -1078,9 +923,6 @@ static RZ_OWN char *rpc_dispatch_ex(RZ_NONNULL RzCore *core, RZ_NONNULL const ch
 				pj_ko(pj, "result");
 				pj_kb(pj, "pong", true);
 				pj_ks(pj, "version", RZ_VERSION);
-				pj_kb(pj, "shell_enabled", rz_config_get_b(core->config, "cfg.shell"));
-				pj_kb(pj, "headless", rz_config_get_b(core->config, "cfg.headless"));
-				pj_kN(pj, "maxbuf", (st64)rz_cons_get_max_buffer_size(core->cons));
 				pj_ka(pj, "capabilities");
 				pj_s(pj, "ping");
 				pj_s(pj, "cmd");
@@ -1091,9 +933,6 @@ static RZ_OWN char *rpc_dispatch_ex(RZ_NONNULL RzCore *core, RZ_NONNULL const ch
 				pj_s(pj, "io.read");
 				pj_s(pj, "io.write");
 				pj_s(pj, "quit");
-				pj_s(pj, "timeout");
-				pj_s(pj, "diagnostics");
-				pj_s(pj, "suggestions");
 				pj_end(pj);
 				pj_end(pj);
 				pj_end(pj);
@@ -1169,17 +1008,17 @@ static RZ_OWN char *rpc_dispatch_ex(RZ_NONNULL RzCore *core, RZ_NONNULL const ch
  * Supported methods:
  * - `ping` / `rizin.ping`: returns `{pong: true, version: "...", capabilities: [...]}`
  * - `cmd` / `rizin.cmd`: executes command string (`params` as string or
- *   `{cmd, max_bytes, timeout, diagnostics, stream, chunk_bytes}`), returns
- *   `{output, status, status_str, timed_out, truncated, offset}` (plus `total_bytes` on
- *   truncation/streaming; emits `rizin.chunk` notifications when `stream: true` in `rz_core_rpc_loop()`)
+ *   `{cmd, max_bytes, stream, chunk_bytes}`), returns `{output, status, status_str, truncated, offset}`
+ *   (plus `total_bytes` on truncation/streaming; emits `rizin.chunk` notifications when `stream: true`
+ *   in `rz_core_rpc_loop()`)
  * - `cmdj` / `rizin.cmdj`: executes command string, validates strict RFC 8259 JSON, and embeds
  *   the JSON value in `data` (`json_valid: true`) or falls back to `output` (`json_valid: false`).
  *   Supports `offset`, `limit`, `fields` (up to 64 unique keys), element-boundary `max_bytes`
  *   (preserving valid JSON arrays with `page: {offset, total, returned, has_more, next_offset}`),
  *   and `stream` / `chunk_bytes` (`rizin.chunk` array/text notifications).
  * - `batch` / `rizin.batch`: executes an array of commands (`params` as `[...]` or
- *   `{cmds, stop_on_error, json, max_bytes, timeout, diagnostics, offset, limit, fields}`),
- *   returning `{results, executed, stopped_on_error, offset}`
+ *   `{cmds, stop_on_error, json, max_bytes, offset, limit, fields}`), returning
+ *   `{results, executed, stopped_on_error, offset}`
  * - `io.read` / `rizin.io.read`: reads `1..1048576` raw bytes at `addr` as base64 (`{addr, size, mapped, data_b64}`)
  * - `io.write` / `rizin.io.write`: writes base64 payload at `addr` (`{addr, size, written}`)
  * - `quit` / `shutdown`: sets `*should_exit = true` and returns `{ok: true}`

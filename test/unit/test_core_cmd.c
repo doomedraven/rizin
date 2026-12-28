@@ -2818,17 +2818,13 @@ bool test_core_rpc_dispatch_and_framing(void) {
 	RzCore *core = rz_core_new();
 	mu_assert_notnull(core, "core");
 
-	// 1. ping (with hardening telemetry & capabilities)
+	// 1. ping
 	bool should_exit = true;
 	char *resp = rz_core_rpc_dispatch(core, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", &should_exit);
 	mu_assert_notnull(resp, "ping resp");
 	mu_assert_false(should_exit, "ping does not exit");
 	mu_assert_notnull(strstr(resp, "\"pong\":true"), "ping pong");
 	mu_assert_notnull(strstr(resp, "\"id\":1"), "ping id 1");
-	mu_assert_notnull(strstr(resp, "\"shell_enabled\":true"), "ping shell_enabled default true");
-	mu_assert_notnull(strstr(resp, "\"headless\":false"), "ping headless default false");
-	mu_assert_notnull(strstr(resp, "\"maxbuf\":0"), "ping maxbuf default 0");
-	mu_assert_notnull(strstr(resp, "\"suggestions\""), "ping capabilities includes suggestions");
 	free(resp);
 
 	// 2. cmd with string params and max_bytes truncation
@@ -2905,16 +2901,6 @@ bool test_core_rpc_dispatch_and_framing(void) {
 	mu_assert_notnull(resp, "cmd q resp");
 	mu_assert_true(should_exit, "cmd q sets should_exit");
 	free(resp);
-
-	// 3e. Agentic RPC extensions: per-request timeout restore and diagnostics capture
-	core->cmd_timeout = 7;
-	resp = rz_core_rpc_dispatch(core, "{\"jsonrpc\":\"2.0\",\"id\":45,\"method\":\"cmd\",\"params\":{\"cmd\":\"zzz_nonexistent_rpc_cmd\",\"timeout\":2,\"diagnostics\":true}}", &should_exit);
-	mu_assert_notnull(resp, "diag + timeout resp");
-	mu_assert_eq(core->cmd_timeout, 7, "cmd_timeout restored after per-request override");
-	mu_assert_notnull(strstr(resp, "\"diagnostics\":["), "diagnostics array emitted");
-	mu_assert_notnull(strstr(resp, "zzz_nonexistent_rpc_cmd"), "captured error log in diagnostics");
-	free(resp);
-	core->cmd_timeout = 0;
 
 	// 4. JSON-RPC error codes (-32700, -32600, -32601, -32602) and notification (no id)
 	resp = rz_core_rpc_dispatch(core, "{not valid json", NULL);
@@ -3064,71 +3050,6 @@ bool test_core_rpc_dispatch_and_framing(void) {
 	mu_assert_notnull(strstr(resp, "-32602"), "io.write mid-padding base64 invalid params");
 	free(resp);
 
-	// 9. Gap 2: timed_out field and structured command suggestion (both with and without diagnostics:true)
-	RzCmdDesc *cd_exp = rz_cmd_desc_argv_new(core->rcmd, rz_cmd_get_root(core->rcmd),
-		"test_expire_timeout", expire_timeout_handler, &expire_timeout_help);
-	mu_assert_notnull(cd_exp, "register test_expire_timeout for rpc");
-
-	resp = rz_core_rpc_dispatch(core,
-		"{\"jsonrpc\":\"2.0\",\"id\":90,\"method\":\"cmd\",\"params\":{\"cmd\":\"test_expire_timeout\",\"timeout\":5,\"diagnostics\":true}}",
-		&should_exit);
-	mu_assert_notnull(resp, "rpc timeout resp");
-	mu_assert_notnull(strstr(resp, "\"status_str\":\"ERROR\""), "rpc timeout ERROR status");
-	mu_assert_notnull(strstr(resp, "\"timed_out\":true"), "rpc timeout sets timed_out:true");
-	mu_assert_notnull(strstr(resp, "timed out after 5 s"), "rpc timeout diagnostic captured");
-	free(resp);
-
-	resp = rz_core_rpc_dispatch(core,
-		"{\"jsonrpc\":\"2.0\",\"id\":91,\"method\":\"cmd\",\"params\":\"echo alive\"}",
-		&should_exit);
-	mu_assert_notnull(resp, "rpc post-timeout resp");
-	mu_assert_notnull(strstr(resp, "\"timed_out\":false"), "rpc post-timeout clears timed_out");
-	free(resp);
-
-	resp = rz_core_rpc_dispatch(core,
-		"{\"jsonrpc\":\"2.0\",\"id\":92,\"method\":\"cmd\",\"params\":\"agfj_typo\"}",
-		&should_exit);
-	mu_assert_notnull(resp, "rpc suggestion without diagnostics resp");
-	mu_assert_notnull(strstr(resp, "\"suggestion\":{"), "rpc suggestion emitted on NONEXISTINGCMD");
-	mu_assert_notnull(strstr(resp, "\"command\":\"agf\""), "rpc suggestion resolves closest ancestor agf");
-	free(resp);
-
-	resp = rz_core_rpc_dispatch(core,
-		"{\"jsonrpc\":\"2.0\",\"id\":93,\"method\":\"cmd\",\"params\":{\"cmd\":\"agfj_typo\",\"diagnostics\":true}}",
-		&should_exit);
-	mu_assert_notnull(resp, "rpc suggestion with diagnostics resp");
-	mu_assert_notnull(strstr(resp, "\"suggestion\":{"), "rpc suggestion emitted with diagnostics:true");
-	mu_assert_notnull(strstr(resp, "\"command\":\"agf\""), "rpc suggestion with diagnostics resolves agf");
-	mu_assert_false(core->cmd_diagnostics, "cmd_diagnostics restored to false after per-request diagnostics:true");
-	free(resp);
-
-	// 10. Gap 5: hardening telemetry in ping + --no-shell blocking shell escapes over RPC
-	rz_config_set_b(core->config, "cfg.shell", false);
-	rz_config_set_b(core->config, "cfg.headless", true);
-	rz_config_set_i(core->config, "scr.maxbuf", 65536);
-
-	resp = rz_core_rpc_dispatch(core, "{\"jsonrpc\":\"2.0\",\"id\":94,\"method\":\"ping\"}", &should_exit);
-	mu_assert_notnull(resp, "hardened ping resp");
-	mu_assert_notnull(strstr(resp, "\"shell_enabled\":false"), "ping reflects cfg.shell=false");
-	mu_assert_notnull(strstr(resp, "\"headless\":true"), "ping reflects cfg.headless=true");
-	mu_assert_notnull(strstr(resp, "\"maxbuf\":65536"), "ping reflects scr.maxbuf=65536");
-	free(resp);
-
-	resp = rz_core_rpc_dispatch(core,
-		"{\"jsonrpc\":\"2.0\",\"id\":95,\"method\":\"cmd\",\"params\":{\"cmd\":\"!echo pwned\",\"diagnostics\":true}}",
-		&should_exit);
-	mu_assert_notnull(resp, "no-shell bang resp");
-	mu_assert_notnull(strstr(resp, "\"status_str\":\"ERROR\""), "no-shell blocks ! over RPC");
-	mu_assert_null(strstr(resp, "pwned"), "no-shell ! did not execute");
-	free(resp);
-
-	resp = rz_core_rpc_dispatch(core,
-		"{\"jsonrpc\":\"2.0\",\"id\":96,\"method\":\"cmd\",\"params\":{\"cmd\":\"echo a | cat\",\"diagnostics\":true}}",
-		&should_exit);
-	mu_assert_notnull(resp, "no-shell pipe resp");
-	mu_assert_notnull(strstr(resp, "\"status_str\":\"ERROR\""), "no-shell blocks | over RPC");
-	free(resp);
-
 	rz_core_free(core);
 	mu_end;
 }
@@ -3141,7 +3062,6 @@ static bool test_core_rpc_pagination_and_streaming(void) {
 	rz_core_bin_load(core, NULL, UT64_MAX);
 	rz_config_set_i(core->config, "scr.color", COLOR_MODE_DISABLED);
 
-	// Create 60 flags so `fj` produces a non-trivial JSON array (>4 KiB)
 	for (int i = 0; i < 60; i++) {
 		char name[32];
 		snprintf(name, sizeof(name), "rpc_item_%02d", i);
@@ -3150,14 +3070,12 @@ static bool test_core_rpc_pagination_and_streaming(void) {
 
 	bool should_exit = false;
 
-	// 1. ping advertises cmdj.paginate and stream capabilities
 	char *resp = rz_core_rpc_dispatch(core, "{\"jsonrpc\":\"2.0\",\"id\":200,\"method\":\"ping\"}", &should_exit);
 	mu_assert_notnull(resp, "ping resp");
 	mu_assert_notnull(strstr(resp, "\"cmdj.paginate\""), "ping advertises cmdj.paginate");
 	mu_assert_notnull(strstr(resp, "\"stream\""), "ping advertises stream");
 	free(resp);
 
-	// 2. cmdj pagination: offset + limit + fields projection stays valid JSON
 	resp = rz_core_rpc_dispatch(core,
 		"{\"jsonrpc\":\"2.0\",\"id\":201,\"method\":\"cmdj\",\"params\":{\"cmd\":\"flj\",\"offset\":5,\"limit\":3,\"fields\":[\"name\",\"offset\"]}}",
 		&should_exit);
@@ -3172,7 +3090,6 @@ static bool test_core_rpc_pagination_and_streaming(void) {
 	mu_assert_null(strstr(resp, "\"size\":"), "fields projection excludes unrequested size key");
 	free(resp);
 
-	// 3. cmdj element-boundary max_bytes keeps json_valid:true (never breaks mid-object)
 	resp = rz_core_rpc_dispatch(core,
 		"{\"jsonrpc\":\"2.0\",\"id\":202,\"method\":\"cmdj\",\"params\":{\"cmd\":\"flj\",\"max_bytes\":256}}",
 		&should_exit);
@@ -3183,7 +3100,6 @@ static bool test_core_rpc_pagination_and_streaming(void) {
 	mu_assert_notnull(strstr(resp, "\"has_more\":true"), "max_bytes cmdj sets page.has_more:true");
 	free(resp);
 
-	// 4. cmdj object field projection
 	resp = rz_core_rpc_dispatch(core,
 		"{\"jsonrpc\":\"2.0\",\"id\":203,\"method\":\"cmdj\",\"params\":{\"cmd\":\"ij\",\"fields\":[\"core\"]}}",
 		&should_exit);
@@ -3193,7 +3109,6 @@ static bool test_core_rpc_pagination_and_streaming(void) {
 	mu_assert_notnull(strstr(resp, "\"core\":{"), "object projection keeps requested core key");
 	free(resp);
 
-	// 5. End-to-end streaming via rz_core_rpc_loop (both cmdj array chunks and cmd text chunks)
 	FILE *in = tmpfile();
 	FILE *out = tmpfile();
 	mu_assert_notnull(in, "tmpfile in");
@@ -3219,7 +3134,6 @@ static bool test_core_rpc_pagination_and_streaming(void) {
 	fclose(in);
 	fclose(out);
 
-	// Validate every NDJSON line is valid JSON and count chunk notifications
 	int arr_chunks = 0;
 	int txt_chunks = 0;
 	bool saw_301 = false;
@@ -3249,8 +3163,8 @@ static bool test_core_rpc_pagination_and_streaming(void) {
 		}
 		line = nl ? nl + 1 : NULL;
 	}
-	mu_assert_true(arr_chunks >= 2, "cmdj fj streamed into >= 2 chunks at 1024 bytes");
-	mu_assert_true(txt_chunks >= 2, "cmd f streamed into >= 2 chunks at 1024 bytes");
+	mu_assert_true(arr_chunks >= 2, "cmdj flj streamed into >= 2 chunks at 1024 bytes");
+	mu_assert_true(txt_chunks >= 2, "cmd fl streamed into >= 2 chunks at 1024 bytes");
 	mu_assert_true(saw_301, "saw final response for 301");
 	mu_assert_true(saw_302, "saw final response for 302");
 	free(buf);
