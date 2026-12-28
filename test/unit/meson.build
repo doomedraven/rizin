@@ -28,6 +28,7 @@ if get_option('enable_tests')
     'analysis_hints': [rz_arch_dep],
     'analysis_meta': [rz_arch_dep],
     'analysis_prelude': [rz_arch_dep, rz_search_dep],
+    'analysis_rtti_delphi': all_unit_deps,
     'analysis_var': all_unit_deps,
     'analysis_xrefs': [rz_arch_dep],
     'assembler': [rz_arch_dep],
