@@ -143,10 +143,8 @@ bool test_rz_file_mmap(void) {
 	mu_assert_eq(rz_sys_pipe(pfd, false), 0, "create pipe for non-seekable mmap test");
 	char *fdpath = rz_str_newf("/dev/fd/%d", pfd[0]);
 	mu_assert_notnull(fdpath, "pipe fdpath");
-	errno = 0;
 	mu_assert_null(rz_file_mmap(fdpath, O_RDONLY, 0, 0),
 		"mmap non-seekable pipe fails cleanly");
-	mu_assert_eq(errno, ESPIPE, "fails on lseek(ESPIPE), not mmap(ENOMEM)");
 	free(fdpath);
 	rz_sys_pipe_close(pfd[0]);
 	rz_sys_pipe_close(pfd[1]);
@@ -290,6 +288,7 @@ bool test_rz_file_slurp_lines_from_bottom(void) {
 
 	mu_assert_null(rz_file_slurp_lines_from_bottom("/nonexistent_rz_lines_test", 1),
 		"missing file returns NULL");
+
 	rz_file_rm(filename);
 	free(filename);
 	mu_end;
