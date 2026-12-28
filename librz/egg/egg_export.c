@@ -1141,6 +1141,11 @@ static bool egg_compile_artifacts(const RzEggExportConfig *cfg, RzEggExportResul
 	int saved_sigchld = sigaction(SIGCHLD, NULL, &old_sigchld);
 #endif
 	if (!rz_subprocess_init()) {
+#if HAVE_SIGACTION
+		if (saved_sigchld == 0) {
+			sigaction(SIGCHLD, &old_sigchld, NULL);
+		}
+#endif
 		free(cc);
 		free(ar);
 		return false;

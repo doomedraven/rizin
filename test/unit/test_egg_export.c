@@ -49,12 +49,26 @@ static char *make_temp_dir(const char *tag) {
 
 #if (defined(__x86_64__) || defined(__aarch64__)) && !defined(_WIN32)
 static char *run_binary_capture(const char *exe, const char **args, size_t n_args, int *out_rc) {
+#if HAVE_SIGACTION
+	struct sigaction old_sigchld;
+	int saved_sigchld = sigaction(SIGCHLD, NULL, &old_sigchld);
+#endif
 	if (!rz_subprocess_init()) {
+#if HAVE_SIGACTION
+		if (saved_sigchld == 0) {
+			sigaction(SIGCHLD, &old_sigchld, NULL);
+		}
+#endif
 		return NULL;
 	}
 	RzSubprocess *proc = rz_subprocess_start(exe, args, n_args, NULL, NULL, 0);
 	if (!proc) {
 		rz_subprocess_fini();
+#if HAVE_SIGACTION
+		if (saved_sigchld == 0) {
+			sigaction(SIGCHLD, &old_sigchld, NULL);
+		}
+#endif
 		return NULL;
 	}
 	rz_subprocess_wait(proc, UT64_MAX);
@@ -73,6 +87,11 @@ static char *run_binary_capture(const char *exe, const char **args, size_t n_arg
 	rz_subprocess_output_free(out);
 	rz_subprocess_free(proc);
 	rz_subprocess_fini();
+#if HAVE_SIGACTION
+	if (saved_sigchld == 0) {
+		sigaction(SIGCHLD, &old_sigchld, NULL);
+	}
+#endif
 	return stdout_str;
 }
 #endif
