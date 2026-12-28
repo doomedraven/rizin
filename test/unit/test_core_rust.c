@@ -260,6 +260,50 @@ static bool test_rust_arm64_unaligned_gap_recovery(void) {
 	mu_end;
 }
 
+static bool test_rust_x64_push_imm8_pop_not_clobbered(void) {
+	ut8 *mem = calloc(1, RUST_TEST_MEM_SIZE);
+	mu_assert_notnull(mem, "alloc mem");
+
+	const char *s = "push_pop_str1";
+	const ut64 s_va = RUST_TEST_RODATA_VA;
+	memcpy(mem + s_va, s, strlen(s));
+
+	ut64 pc = RUST_TEST_TEXT_VA;
+	ut8 *p = mem + RUST_TEST_TEXT_VA;
+
+	/* push len(s); pop rdx; lea rax, [rip+s]; ret */
+	*p++ = 0x6a;
+	*p++ = (ut8)strlen(s);
+	*p++ = 0x5a; /* pop rdx */
+	pc += 3;
+	size_t n = emit_x64_lea_rax_rip(p, pc, s_va);
+	p += n;
+	*p++ = 0xc3; /* ret */
+	ut64 bb_size = (ut64)(p - (mem + RUST_TEST_TEXT_VA));
+
+	RzCore *core = rust_test_core_new("x86", mem, RUST_TEST_MEM_SIZE);
+	free(mem);
+	mu_assert_notnull(core, "rust_test_core_new x86 push/pop");
+
+	RzAnalysisFunction *fcn = rz_analysis_create_function(core->analysis, "sym.test_push_pop",
+		RUST_TEST_TEXT_VA, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb = rz_analysis_create_block(core->analysis, RUST_TEST_TEXT_VA, bb_size);
+	mu_assert_notnull(fcn, "create push/pop fcn");
+	mu_assert_notnull(bb, "create push/pop bb");
+	rz_analysis_block_analyze_ops(bb);
+	rz_analysis_function_add_block(fcn, bb);
+	rz_analysis_block_unref(bb);
+
+	RzCoreRustInfo *info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover x64 push/pop metadata");
+	mu_assert_eq(info->code_strings_recovered, 1, "push imm8; pop rdx followed by lea rax recovered");
+	mu_assert_notnull(rz_flag_get_i(core->flags, s_va), "push/pop string flagged");
+
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+	mu_end;
+}
+
 static bool test_rust_x64_main_jmp_rel8_and_clobber(void) {
 	ut8 *mem = calloc(1, RUST_TEST_MEM_SIZE);
 	mu_assert_notnull(mem, "alloc mem");
@@ -1011,9 +1055,129 @@ static bool test_rust_x86_32_got_eax_and_clobbers(void) {
 	mu_end;
 }
 
+static bool test_rust_panic_tail_call_thunk_not_noreturn(void) {
+	ut8 *mem = calloc(1, RUST_TEST_MEM_SIZE);
+	if (!mem) {
+		mu_fail("calloc mem");
+		return false;
+	}
+
+	static const char path[] = "src/tail_thunk.rs";
+	const ut64 loc_va = RUST_TEST_RODATA_VA;
+	const ut64 path_va = RUST_TEST_RODATA_VA + 0x20;
+	memcpy(mem + path_va, path, sizeof(path) - 1);
+	rz_write_le64(mem + loc_va, path_va);
+	rz_write_le64(mem + loc_va + 8, (ut64)(sizeof(path) - 1));
+	rz_write_le32(mem + loc_va + 16, 42);
+	rz_write_le32(mem + loc_va + 20, 5);
+
+	const ut64 call1_va = 0x1000;
+	const ut64 call2_va = 0x1010;
+	const ut64 call3_va = 0x1020;
+	const ut64 call4_va = 0x1030;
+	const ut64 direct_thunk_va = 0x1040;
+	const ut64 indirect_thunk_va = 0x1050;
+	const ut64 returning_helper_va = 0x1060;
+	const ut64 real_panic_va = 0x1070;
+	const ut64 panic_thunk_va = 0x1080;
+
+	/* Call sites followed by ud2 (has_trap_after = true) */
+	emit_x64_call_rel32(mem + call1_va, call1_va, direct_thunk_va);
+	mem[call1_va + 5] = 0x0f;
+	mem[call1_va + 6] = 0x0b; /* ud2 */
+
+	emit_x64_call_rel32(mem + call2_va, call2_va, indirect_thunk_va);
+	mem[call2_va + 5] = 0x0f;
+	mem[call2_va + 6] = 0x0b; /* ud2 */
+
+	emit_x64_call_rel32(mem + call3_va, call3_va, real_panic_va);
+	mem[call3_va + 5] = 0x0f;
+	mem[call3_va + 6] = 0x0b; /* ud2 */
+
+	emit_x64_call_rel32(mem + call4_va, call4_va, panic_thunk_va);
+	mem[call4_va + 5] = 0x0f;
+	mem[call4_va + 6] = 0x0b; /* ud2 */
+
+	/* direct_thunk @ 0x1040: jmp returning_helper (0x1060) */
+	mem[direct_thunk_va] = 0xe9;
+	rz_write_le32(mem + direct_thunk_va + 1, (ut32)(st32)(returning_helper_va - (direct_thunk_va + 5)));
+
+	/* indirect_thunk @ 0x1050: jmp rax (UJMP) */
+	mem[indirect_thunk_va] = 0xff;
+	mem[indirect_thunk_va + 1] = 0xe0;
+
+	/* returning_helper @ 0x1060: xor eax, eax; ret */
+	mem[returning_helper_va] = 0x31;
+	mem[returning_helper_va + 1] = 0xc0;
+	mem[returning_helper_va + 2] = 0xc3;
+
+	/* real_panic @ 0x1070: ud2 */
+	mem[real_panic_va] = 0x0f;
+	mem[real_panic_va + 1] = 0x0b;
+
+	/* panic_thunk @ 0x1080: jmp real_panic (0x1070) */
+	mem[panic_thunk_va] = 0xe9;
+	rz_write_le32(mem + panic_thunk_va + 1, (ut32)(st32)(real_panic_va - (panic_thunk_va + 5)));
+
+	RzCore *core = rust_test_core_new("x86", mem, RUST_TEST_MEM_SIZE);
+	free(mem);
+	mu_assert_notnull(core, "rust_test_core_new x86 tail thunk");
+
+	RzAnalysisFunction *f_direct = rz_analysis_create_function(core->analysis, "sym.direct_thunk",
+		direct_thunk_va, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb_direct = rz_analysis_create_block(core->analysis, direct_thunk_va, 5);
+	rz_analysis_function_add_block(f_direct, bb_direct);
+	rz_analysis_block_unref(bb_direct);
+
+	RzAnalysisFunction *f_indirect = rz_analysis_create_function(core->analysis, "sym.indirect_thunk",
+		indirect_thunk_va, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb_indirect = rz_analysis_create_block(core->analysis, indirect_thunk_va, 2);
+	rz_analysis_function_add_block(f_indirect, bb_indirect);
+	rz_analysis_block_unref(bb_indirect);
+
+	RzAnalysisFunction *f_helper = rz_analysis_create_function(core->analysis, "sym.returning_helper",
+		returning_helper_va, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb_helper = rz_analysis_create_block(core->analysis, returning_helper_va, 3);
+	rz_analysis_function_add_block(f_helper, bb_helper);
+	rz_analysis_block_unref(bb_helper);
+
+	RzAnalysisFunction *f_panic = rz_analysis_create_function(core->analysis, "sym.real_panic",
+		real_panic_va, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb_panic = rz_analysis_create_block(core->analysis, real_panic_va, 2);
+	rz_analysis_function_add_block(f_panic, bb_panic);
+	rz_analysis_block_unref(bb_panic);
+
+	RzAnalysisFunction *f_pthunk = rz_analysis_create_function(core->analysis, "sym.panic_thunk",
+		panic_thunk_va, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb_pthunk = rz_analysis_create_block(core->analysis, panic_thunk_va, 5);
+	rz_analysis_function_add_block(f_pthunk, bb_pthunk);
+	rz_analysis_block_unref(bb_pthunk);
+
+	rz_analysis_xrefs_set(core->analysis, call1_va, loc_va, RZ_ANALYSIS_XREF_TYPE_DATA);
+	rz_analysis_xrefs_set(core->analysis, call2_va, loc_va, RZ_ANALYSIS_XREF_TYPE_DATA);
+	rz_analysis_xrefs_set(core->analysis, call3_va, loc_va, RZ_ANALYSIS_XREF_TYPE_DATA);
+	rz_analysis_xrefs_set(core->analysis, call4_va, loc_va, RZ_ANALYSIS_XREF_TYPE_DATA);
+
+	RzCoreRustInfo *info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover x64 tail thunk metadata");
+	mu_assert_false(f_direct->is_noreturn, "direct tail-call thunk to returning helper must NOT be noreturn");
+	mu_assert_false(rz_analysis_noreturn_at_addr(core->analysis, direct_thunk_va),
+		"direct tail-call thunk address must NOT be noreturn");
+	mu_assert_false(f_indirect->is_noreturn, "indirect UJMP tail-call thunk must NOT be noreturn");
+	mu_assert_false(rz_analysis_noreturn_at_addr(core->analysis, indirect_thunk_va),
+		"indirect UJMP tail-call thunk address must NOT be noreturn");
+	mu_assert_true(f_panic->is_noreturn, "real panic function marked noreturn");
+	mu_assert_true(f_pthunk->is_noreturn, "tail-call thunk to noreturn panic propagated");
+
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_rust_metadata_api_edge_cases);
 	mu_run_test(test_rust_x64_indirect_jmp_resets_stack_slots);
+	mu_run_test(test_rust_x64_push_imm8_pop_not_clobbered);
 	mu_run_test(test_rust_arm64_unaligned_gap_recovery);
 	mu_run_test(test_rust_x64_main_jmp_rel8_and_clobber);
 	mu_run_test(test_rust_x64_main_stack_fat_ptr_and_clobber);
@@ -1024,6 +1188,7 @@ bool all_tests() {
 	mu_run_test(test_rust_noreturn_false_positive_guards);
 	mu_run_test(test_rust_arm_thumb_skip_and_cret);
 	mu_run_test(test_rust_x86_32_got_eax_and_clobbers);
+	mu_run_test(test_rust_panic_tail_call_thunk_not_noreturn);
 	return tests_passed != tests_run;
 }
 

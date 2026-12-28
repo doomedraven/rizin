@@ -1680,13 +1680,20 @@ static void scan_x64_analyzed_fcns(RustRecoverCtx *ctx, RzVector /*<RustMemRange
 		RustStackSlot slots[RUST_TRACK_STACK_SLOTS] = { 0 };
 		if (bb->ninstr > 0 && bb->size <= UT16_MAX &&
 			bb->op_pos && (size_t)(bb->ninstr - 1) <= bb->op_pos_size) {
+			ut64 min_off = 0;
 			for (int idx = 0; idx < bb->ninstr; idx++) {
 				ut16 off = rz_analysis_block_get_op_offset(bb, idx);
 				if (off >= avail) {
 					break;
 				}
-				scan_x64_insn_window(ctx, bb->addr + off, bb_buf + off,
+				if ((ut64)off < min_off) {
+					continue;
+				}
+				size_t dec_sz = scan_x64_insn_window(ctx, bb->addr + off, bb_buf + off,
 					avail - off, regs, slots);
+				if (dec_sz > 0) {
+					min_off = (ut64)off + dec_sz;
+				}
 			}
 		} else {
 			for (ut64 off = 0; off < avail;) {
@@ -3022,6 +3029,19 @@ static void try_emit_arm32_reg_pairs(RustRecoverCtx *ctx, RustArm32RegVal regs[R
 	}
 }
 
+static bool arm32_read_literal_u32(const RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, size_t len, ut64 lit_va, ut32 *out) {
+	if (lit_va >= base_va && lit_va - base_va <= len && len - (lit_va - base_va) >= sizeof(ut32)) {
+		*out = rz_read_ble32(buf + (lit_va - base_va), ctx->big_endian);
+		return true;
+	}
+	ut8 lbuf[sizeof(ut32)];
+	if (rz_io_nread_at(ctx->core->io, lit_va, lbuf, sizeof(lbuf)) == (int)sizeof(lbuf)) {
+		*out = rz_read_ble32(lbuf, ctx->big_endian);
+		return true;
+	}
+	return false;
+}
+
 static void scan_arm32_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, size_t len) {
 	RustArm32RegVal regs[RUST_ARM32_NUM_REGS] = { 0 };
 	RustStackSlot slots[RUST_TRACK_STACK_SLOTS] = { 0 };
@@ -3041,10 +3061,9 @@ static void scan_arm32_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, 
 			ut64 lit_va = (insn & RUST_ARM32_LDR_U_BIT)
 				? (ut32)(pc + RUST_ARM32_PC_BIAS + imm12)
 				: (ut32)(pc + RUST_ARM32_PC_BIAS - imm12);
-			ut8 lbuf[4];
+			ut32 val = 0;
 			regs[rd] = (RustArm32RegVal){ 0 };
-			if (rz_io_nread_at(ctx->core->io, lit_va, lbuf, 4) == 4) {
-				ut32 val = rz_read_ble32(lbuf, ctx->big_endian);
+			if (arm32_read_literal_u32(ctx, base_va, buf, len, lit_va, &val)) {
 				regs[rd].has_lit = true;
 				regs[rd].lit_val = val;
 				RzCoreRustPanicLoc *loc = ht_up_find(ctx->loc_by_addr, val, NULL);
@@ -3542,7 +3561,7 @@ static bool inspect_arm32_lang_start_wrapper(RustRecoverCtx *ctx, ut64 wrapper_v
 			ut64 lit_va = (insn & RUST_ARM32_LDR_U_BIT)
 				? (ut32)(pc + RUST_ARM32_PC_BIAS + imm12)
 				: (ut32)(pc + RUST_ARM32_PC_BIAS - imm12);
-			ut8 lbuf[4];
+			ut32 val = 0;
 			reg_has_lit[rd] = false;
 			reg_has_movw[rd] = false;
 			reg_text[rd] = UT64_MAX;
@@ -3550,8 +3569,7 @@ static bool inspect_arm32_lang_start_wrapper(RustRecoverCtx *ctx, ut64 wrapper_v
 			if (rd == RUST_ARM32_REG_R0) {
 				arg0_is_sp = false;
 			}
-			if (rz_io_nread_at(ctx->core->io, lit_va, lbuf, 4) == 4) {
-				ut32 val = rz_read_ble32(lbuf, ctx->big_endian);
+			if (arm32_read_literal_u32(ctx, wrapper_va, code, (size_t)nr, lit_va, &val)) {
 				reg_has_lit[rd] = true;
 				reg_lit[rd] = val;
 				if (range_contains(&ctx->exec_ranges, val, 1)) {
@@ -3743,56 +3761,79 @@ static bool is_known_rust_panic_symbol(const char *name) {
 	return RZ_STR_EQ(name, "rust_panic") || RZ_STR_EQ(name, "sym.rust_panic");
 }
 
-static bool rust_callee_has_no_ret(RustRecoverCtx *ctx, ut64 target) {
+typedef enum {
+	RUST_CALLEE_RETURNING = 0,
+	RUST_CALLEE_MAYBE_NORETURN,
+	RUST_CALLEE_NORETURN,
+} RustCalleeRetState;
+
+static RustCalleeRetState rust_callee_has_no_ret(RustRecoverCtx *ctx, ut64 target) {
 	RzAnalysisFunction *fcn = rz_analysis_get_function_at(ctx->core->analysis, target);
 	if (fcn && fcn->bbs && !rz_pvector_empty(fcn->bbs)) {
+		bool has_pending_tail_jmp = false;
 		void **it;
 		rz_pvector_foreach (fcn->bbs, it) {
+			if (rz_interrupt_is_breaked(ctx->core->intr)) {
+				return RUST_CALLEE_MAYBE_NORETURN;
+			}
 			RzAnalysisBlock *bb = *it;
 			if (!bb || bb->size == 0) {
 				continue;
 			}
 			if (bb->size > RUST_MAX_BB_SIZE) {
-				return false;
+				return RUST_CALLEE_RETURNING;
 			}
 			ut8 *bb_buf = malloc(bb->size);
 			if (!bb_buf) {
-				return false;
+				return RUST_CALLEE_RETURNING;
 			}
 			int nr = rz_io_nread_at(ctx->core->io, bb->addr, bb_buf, (int)bb->size);
 			if (nr <= 0 || (ut64)nr < bb->size) {
 				free(bb_buf);
-				return false;
+				return RUST_CALLEE_RETURNING;
 			}
-			bool saw_ret = false;
+			bool rejects = false;
 			for (int off = 0; off < nr;) {
 				RzAnalysisOp aop = { 0 };
 				rz_analysis_op_init(&aop);
 				int sz = rz_analysis_op(ctx->core->analysis, &aop, bb->addr + (ut64)off,
 					bb_buf + off, nr - off, RZ_ANALYSIS_OP_MASK_BASIC);
 				ut32 bt = aop.type & RZ_ANALYSIS_OP_TYPE_MASK;
+				ut64 jmp = aop.jump;
 				rz_analysis_op_fini(&aop);
-				if (rust_op_is_ret(bt)) {
-					saw_ret = true;
+				if (rust_op_is_ret(bt) || bt == RZ_ANALYSIS_OP_TYPE_UJMP ||
+					bt == RZ_ANALYSIS_OP_TYPE_UCJMP) {
+					rejects = true;
 					break;
+				}
+				if ((bt == RZ_ANALYSIS_OP_TYPE_JMP || bt == RZ_ANALYSIS_OP_TYPE_CJMP) &&
+					(jmp == UT64_MAX || !rz_analysis_function_contains(fcn, jmp))) {
+					if (jmp == UT64_MAX || !range_contains(&ctx->exec_ranges, jmp, 1)) {
+						rejects = true;
+						break;
+					}
+					if (!rz_analysis_noreturn_at_addr(ctx->core->analysis, jmp)) {
+						has_pending_tail_jmp = true;
+					}
 				}
 				off += sz > 0 ? sz : 1;
 			}
 			free(bb_buf);
-			if (saw_ret) {
-				return false;
+			if (rejects) {
+				return RUST_CALLEE_RETURNING;
 			}
 		}
-		return true;
+		return has_pending_tail_jmp ? RUST_CALLEE_MAYBE_NORETURN : RUST_CALLEE_NORETURN;
 	}
 
 	// Unanalyzed callee: linear scan up to RUST_PANIC_CALLEE_SCAN_INSNS instructions
 	ut8 buf[256];
 	int nr = rz_io_nread_at(ctx->core->io, target, buf, sizeof(buf));
 	if (nr < 2) {
-		return false;
+		return RUST_CALLEE_RETURNING;
 	}
 	int off = 0;
+	bool saw_pending_call = false;
 	for (int step = 0; step < RUST_PANIC_CALLEE_SCAN_INSNS && off < nr; step++) {
 		RzAnalysisOp aop = { 0 };
 		rz_analysis_op_init(&aop);
@@ -3803,21 +3844,30 @@ static bool rust_callee_has_no_ret(RustRecoverCtx *ctx, ut64 target) {
 		rz_analysis_op_fini(&aop);
 		if (sz <= 0 || rust_op_is_ret(bt) || bt == RZ_ANALYSIS_OP_TYPE_UJMP ||
 			bt == RZ_ANALYSIS_OP_TYPE_CJMP || bt == RZ_ANALYSIS_OP_TYPE_UCJMP) {
-			return false;
+			return saw_pending_call ? RUST_CALLEE_MAYBE_NORETURN : RUST_CALLEE_RETURNING;
 		}
 		if (bt == RZ_ANALYSIS_OP_TYPE_TRAP) {
-			return true;
+			return RUST_CALLEE_NORETURN;
 		}
 		if (bt == RZ_ANALYSIS_OP_TYPE_JMP) {
-			return jmp != UT64_MAX && rz_analysis_noreturn_at_addr(ctx->core->analysis, jmp);
+			if (jmp != UT64_MAX && rz_analysis_noreturn_at_addr(ctx->core->analysis, jmp)) {
+				return RUST_CALLEE_NORETURN;
+			}
+			return (jmp != UT64_MAX && range_contains(&ctx->exec_ranges, jmp, 1))
+				? RUST_CALLEE_MAYBE_NORETURN
+				: RUST_CALLEE_RETURNING;
 		}
-		if (bt == RZ_ANALYSIS_OP_TYPE_CALL && jmp != UT64_MAX &&
-			rz_analysis_noreturn_at_addr(ctx->core->analysis, jmp)) {
-			return true;
+		if (bt == RZ_ANALYSIS_OP_TYPE_CALL && jmp != UT64_MAX) {
+			if (rz_analysis_noreturn_at_addr(ctx->core->analysis, jmp)) {
+				return RUST_CALLEE_NORETURN;
+			}
+			if (range_contains(&ctx->exec_ranges, jmp, 1)) {
+				saw_pending_call = true;
+			}
 		}
 		off += sz;
 	}
-	return false;
+	return saw_pending_call ? RUST_CALLEE_MAYBE_NORETURN : RUST_CALLEE_RETURNING;
 }
 
 typedef struct {
@@ -3842,15 +3892,23 @@ static bool propagate_panic_callee_cb(void *user, const ut64 key, const void *va
 	void **pack = user;
 	RustRecoverCtx *ctx = pack[0];
 	RzSetU *marked = pack[1];
-	bool *changed = pack[2];
+	RzSetU *returning = pack[2];
+	bool *changed = pack[3];
 	const RustPanicCalleeStat *st = val;
-	if (!st || rz_set_u_contains(marked, key)) {
+	if (rz_interrupt_is_breaked(ctx->core->intr)) {
+		return false;
+	}
+	if (!st || rz_set_u_contains(marked, key) || (returning && rz_set_u_contains(returning, key))) {
 		return true;
 	}
-	if ((st->has_trap_after || st->call_count >= RUST_PANIC_MIN_CALLS) &&
-		rust_callee_has_no_ret(ctx, key)) {
-		mark_rust_noreturn_addr(ctx, key, marked);
-		*changed = true;
+	if (st->has_trap_after || st->call_count >= RUST_PANIC_MIN_CALLS) {
+		RustCalleeRetState state = rust_callee_has_no_ret(ctx, key);
+		if (state == RUST_CALLEE_NORETURN) {
+			mark_rust_noreturn_addr(ctx, key, marked);
+			*changed = true;
+		} else if (state == RUST_CALLEE_RETURNING && returning) {
+			rz_set_u_add(returning, key);
+		}
 	}
 	return true;
 }
@@ -3950,12 +4008,14 @@ static void propagate_rust_panic_noreturn(RustRecoverCtx *ctx) {
 					}
 				}
 			}
+			RzSetU *returning = rz_set_u_new();
 			bool changed = true;
-			while (changed) {
+			while (changed && !rz_interrupt_is_breaked(ctx->core->intr)) {
 				changed = false;
-				void *pack[3] = { ctx, marked, &changed };
+				void *pack[4] = { ctx, marked, returning, &changed };
 				ht_up_foreach(stats, propagate_panic_callee_cb, pack);
 			}
+			rz_set_u_free(returning);
 			ht_up_free(stats);
 		}
 	}
