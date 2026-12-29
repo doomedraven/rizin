@@ -4,6 +4,20 @@
 #include <rz_core.h>
 #include "minunit.h"
 
+static RzAnalysisBlock *add_test_bb(RzAnalysis *analysis, RzAnalysisFunction *fcn, ut64 addr, ut64 size) {
+	RzAnalysisBlock *bb = rz_analysis_create_block(analysis, addr, size);
+	if (!bb) {
+		return NULL;
+	}
+	if (size > 0) {
+		bb->ninstr = 1;
+	}
+	if (fcn) {
+		rz_analysis_function_add_block(fcn, bb);
+	}
+	return bb;
+}
+
 static bool test_rz_core_bb_starts_in_middle_basic(void) {
 	RzCore *core = rz_core_new();
 	mu_assert_notnull(core, "core should be allocated");
@@ -14,18 +28,16 @@ static bool test_rz_core_bb_starts_in_middle_basic(void) {
 	RzAnalysisFunction *fcn = rz_analysis_create_function(core->analysis, "fcn_basic", 0x1000, RZ_ANALYSIS_FCN_TYPE_FCN);
 	mu_assert_notnull(fcn, "function created");
 
-	RzAnalysisBlock *bb0 = rz_analysis_create_block(core->analysis, 0x1000, 4);
+	RzAnalysisBlock *bb0 = add_test_bb(core->analysis, fcn, 0x1000, 4);
 	mu_assert_notnull(bb0, "bb0 created");
-	rz_analysis_function_add_block(fcn, bb0);
 	rz_analysis_block_unref(bb0);
 
 	// Block starting at exact `at` is not in the middle
 	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x1000, 5), 0, "block at exact start");
 
 	// Adjacent block at `at + oplen` is not strictly inside (at, at + oplen)
-	RzAnalysisBlock *bb5 = rz_analysis_create_block(core->analysis, 0x1005, 4);
+	RzAnalysisBlock *bb5 = add_test_bb(core->analysis, fcn, 0x1005, 4);
 	mu_assert_notnull(bb5, "bb5 created");
-	rz_analysis_function_add_block(fcn, bb5);
 	rz_analysis_block_unref(bb5);
 	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x1000, 5), 0, "adjacent block at at+oplen");
 	// With larger oplen=6, 0x1005 falls strictly inside (0x1000, 0x1006)
@@ -37,9 +49,8 @@ static bool test_rz_core_bb_starts_in_middle_basic(void) {
 	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x1000, -4), 0, "oplen < 0");
 
 	// 1-byte block strictly inside (at, at + oplen)
-	RzAnalysisBlock *bb4 = rz_analysis_create_block(core->analysis, 0x1004, 1);
+	RzAnalysisBlock *bb4 = add_test_bb(core->analysis, fcn, 0x1004, 1);
 	mu_assert_notnull(bb4, "bb4 created");
-	rz_analysis_function_add_block(fcn, bb4);
 	rz_analysis_block_unref(bb4);
 	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x1000, 5), 4, "1-byte block at at+4");
 
@@ -50,38 +61,35 @@ static bool test_rz_core_bb_starts_in_middle_basic(void) {
 static bool test_rz_core_bb_starts_in_middle_nested_overlapping(void) {
 	RzCore *core = rz_core_new();
 	mu_assert_notnull(core, "core should be allocated");
+	rz_config_set_b(core->config, "analysis.jmp.mid", false);
 
 	RzAnalysisFunction *fcn1 = rz_analysis_create_function(core->analysis, "fcn1", 0x1000, RZ_ANALYSIS_FCN_TYPE_FCN);
 	RzAnalysisFunction *fcn2 = rz_analysis_create_function(core->analysis, "fcn2", 0x1002, RZ_ANALYSIS_FCN_TYPE_FCN);
 	mu_assert_notnull(fcn1, "fcn1 created");
 	mu_assert_notnull(fcn2, "fcn2 created");
 
-	// Outer block spanning [0x0ff0, 0x1020) in fcn1
-	RzAnalysisBlock *outer = rz_analysis_create_block(core->analysis, 0x0ff0, 0x30);
+	// Outer block spanning [0x0ff0, 0x1003) in fcn1
+	RzAnalysisBlock *outer = add_test_bb(core->analysis, fcn1, 0x0ff0, 0x13);
 	mu_assert_notnull(outer, "outer block created");
-	rz_analysis_function_add_block(fcn1, outer);
 	rz_analysis_block_unref(outer);
 
-	// Nested 1-byte block at 0x1003 in fcn1
-	RzAnalysisBlock *inner_late = rz_analysis_create_block(core->analysis, 0x1003, 1);
-	mu_assert_notnull(inner_late, "inner_late created");
-	rz_analysis_function_add_block(fcn1, inner_late);
-	rz_analysis_block_unref(inner_late);
-
-	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x1000, 5), 3, "nested 1-byte block at +3");
-
-	// Earlier overlapping block at 0x1002 belonging to a different function fcn2
-	RzAnalysisBlock *inner_early = rz_analysis_create_block(core->analysis, 0x1002, 6);
+	// Overlapping block at 0x1002 in fcn2 extends past outer (to 0x1008):
+	// at +2 (0x1002), outer (fcn1) still covers 0x1002; at +3 (0x1003), outer has ended so fcn2's block at 0x1002 matches.
+	RzAnalysisBlock *inner_early = add_test_bb(core->analysis, fcn2, 0x1002, 6);
 	mu_assert_notnull(inner_early, "inner_early created");
-	rz_analysis_function_add_block(fcn2, inner_early);
 	rz_analysis_block_unref(inner_early);
 
-	// Must return the earliest starting block strictly inside (0x1000, 0x1005)
-	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x1000, 5), 2, "earliest overlapping block at +2");
-	// Starting from 0x1002, the next interior block is 0x1003 (+1)
-	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x1002, 5), 1, "subsequent nested block at +1");
-	// Starting from 0x1003, no block starts inside (0x1003, 0x1008)
-	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x1003, 5), 0, "no block after 0x1003");
+	// Instruction [0x1000, 0x1003) stays wholly inside outer (fcn1): must NOT split on overlapped 0x1002
+	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x1000, 3), 0, "overlapped outer block suppresses split inside [0x1000, 0x1003)");
+	// Instruction [0x1000, 0x1005) reaches 0x1003 outside outer, exposing inner_early at +2
+	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x1000, 5), 2, "overlapping block exposed past outer end at +2");
+
+	// Non-overlapped 1-byte block at 0x1009 in fcn1
+	RzAnalysisBlock *late = add_test_bb(core->analysis, fcn1, 0x1009, 1);
+	mu_assert_notnull(late, "late block created");
+	rz_analysis_block_unref(late);
+	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x1007, 5), 2, "subsequent block at +2");
+	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x1009, 5), 0, "no block after 0x1009");
 
 	rz_core_free(core);
 	mu_end;
@@ -95,21 +103,19 @@ static bool test_rz_core_bb_starts_in_middle_orphan_and_zero_size(void) {
 	mu_assert_notnull(fcn, "fcn created");
 
 	// Orphan block (not attached to any function) must be ignored
-	RzAnalysisBlock *orphan = rz_analysis_create_block(core->analysis, 0x2001, 4);
+	RzAnalysisBlock *orphan = add_test_bb(core->analysis, NULL, 0x2001, 4);
 	mu_assert_notnull(orphan, "orphan created");
 	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x2000, 5), 0, "orphan block ignored");
 
 	// Zero-sized block attached to a function must also be ignored
-	RzAnalysisBlock *zero = rz_analysis_create_block(core->analysis, 0x2002, 0);
+	RzAnalysisBlock *zero = add_test_bb(core->analysis, fcn, 0x2002, 0);
 	mu_assert_notnull(zero, "zero-sized block created");
-	rz_analysis_function_add_block(fcn, zero);
 	rz_analysis_block_unref(zero);
 	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x2000, 5), 0, "zero-sized block ignored");
 
 	// A valid function-owned block after both orphan (+1) and zero-sized (+2) must still be found
-	RzAnalysisBlock *valid = rz_analysis_create_block(core->analysis, 0x2004, 2);
+	RzAnalysisBlock *valid = add_test_bb(core->analysis, fcn, 0x2004, 2);
 	mu_assert_notnull(valid, "valid block created");
-	rz_analysis_function_add_block(fcn, valid);
 	rz_analysis_block_unref(valid);
 	mu_assert_eq(rz_core_bb_starts_in_middle(core, 0x2000, 5), 4, "skips orphan and zero-sized blocks");
 
@@ -126,12 +132,10 @@ static bool test_rz_core_bb_starts_in_middle_ut64_max(void) {
 	mu_assert_notnull(fcn, "fcn created");
 
 	// Blocks near 0x0 must never match via ut64 wraparound from UT64_MAX-adjacent addresses
-	RzAnalysisBlock *bb0 = rz_analysis_create_block(core->analysis, 0x0, 4);
-	RzAnalysisBlock *bb1 = rz_analysis_create_block(core->analysis, 0x1, 4);
+	RzAnalysisBlock *bb0 = add_test_bb(core->analysis, fcn, 0x0, 4);
+	RzAnalysisBlock *bb1 = add_test_bb(core->analysis, fcn, 0x1, 4);
 	mu_assert_notnull(bb0, "bb0 created");
 	mu_assert_notnull(bb1, "bb1 created");
-	rz_analysis_function_add_block(fcn, bb0);
-	rz_analysis_function_add_block(fcn, bb1);
 	rz_analysis_block_unref(bb0);
 	rz_analysis_block_unref(bb1);
 
@@ -139,9 +143,8 @@ static bool test_rz_core_bb_starts_in_middle_ut64_max(void) {
 	mu_assert_eq(rz_core_bb_starts_in_middle(core, UT64_MAX - 2, 5), 0, "at near UT64_MAX does not wrap");
 
 	// Valid block at UT64_MAX - 1 (size 1) is found when at == UT64_MAX - 2
-	RzAnalysisBlock *bb_near_max = rz_analysis_create_block(core->analysis, UT64_MAX - 1, 1);
+	RzAnalysisBlock *bb_near_max = add_test_bb(core->analysis, fcn, UT64_MAX - 1, 1);
 	mu_assert_notnull(bb_near_max, "bb_near_max created");
-	rz_analysis_function_add_block(fcn, bb_near_max);
 	rz_analysis_block_unref(bb_near_max);
 
 	mu_assert_eq(rz_core_bb_starts_in_middle(core, UT64_MAX - 2, 5), 1, "finds valid block at UT64_MAX - 1");
@@ -149,9 +152,8 @@ static bool test_rz_core_bb_starts_in_middle_ut64_max(void) {
 
 	// Sentinel block at UT64_MAX must be rejected
 	rz_analysis_function_remove_block(fcn, bb_near_max);
-	RzAnalysisBlock *bb_max = rz_analysis_create_block(core->analysis, UT64_MAX, 1);
+	RzAnalysisBlock *bb_max = add_test_bb(core->analysis, fcn, UT64_MAX, 1);
 	mu_assert_notnull(bb_max, "bb_max created");
-	rz_analysis_function_add_block(fcn, bb_max);
 	rz_analysis_block_unref(bb_max);
 
 	mu_assert_eq(rz_core_bb_starts_in_middle(core, UT64_MAX - 2, 5), 0, "block at UT64_MAX rejected");

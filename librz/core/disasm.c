@@ -1799,26 +1799,23 @@ static int handleMidBB(RzCore *core, RzDisasmState *ds) {
 	if (!node) {
 		return 0;
 	}
-	RzAnalysisBlock *bb = container_of(node, RzAnalysisBlock, _rb);
-	if (bb->addr == UT64_MAX || bb->addr - ds->at >= (ut64)ds->oplen) {
+	RzAnalysisBlock *first_bb = container_of(node, RzAnalysisBlock, _rb);
+	ut64 max_i = RZ_MIN((ut64)ds->oplen, UT64_MAX - ds->at);
+	if (first_bb->addr == UT64_MAX || first_bb->addr - ds->at >= max_i) {
 		return 0;
 	}
-	if (bb->size && !rz_list_empty(bb->fcns)) {
-		ds->hasMidbb = true;
-		return (int)(bb->addr - ds->at);
-	}
-	// Skip zero-sized or orphan blocks (not belonging to any function) within (ds->at, ds->at + ds->oplen)
-	search_start = bb->addr + 1;
-	RBIter it = rz_rbtree_lower_bound_forward(*bb_tree, &search_start, bb_addr_cmp, NULL);
-	rz_rbtree_iter_while(it, bb, RzAnalysisBlock, _rb) {
-		if (bb->addr == UT64_MAX || bb->addr - ds->at >= (ut64)ds->oplen) {
-			break;
+	// A candidate block starts inside (ds->at, ds->at + ds->oplen); preserve
+	// exact rz_analysis_get_fcn_in() / rz_analysis_fcn_bbget_in() semantics
+	// when an earlier-starting overlapping block covers the candidate address.
+	for (ut64 i = first_bb->addr - ds->at; i < max_i; i++) {
+		RzAnalysisFunction *fcn = rz_analysis_get_fcn_in(core->analysis, ds->at + i, 0);
+		if (fcn) {
+			RzAnalysisBlock *bb = rz_analysis_fcn_bbget_in(core->analysis, fcn, ds->at + i);
+			if (bb && bb->addr > ds->at) {
+				ds->hasMidbb = true;
+				return (int)(bb->addr - ds->at);
+			}
 		}
-		if (!bb->size || rz_list_empty(bb->fcns)) {
-			continue;
-		}
-		ds->hasMidbb = true;
-		return (int)(bb->addr - ds->at);
 	}
 	return 0;
 }
