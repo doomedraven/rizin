@@ -400,12 +400,212 @@ static bool test_rz_gadget_unaligned_disasm_fail(void) {
 	mu_end;
 }
 
+bool test_rz_gadget_high_addr_x86_64() {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "rz_core_new failed");
+	const ut64 addr1 = 0x100001000ULL;
+	const ut64 addr2 = 0x200001000ULL;
+	rz_io_open_at(core->io, "malloc://0x100", RZ_PERM_RX, 0644, addr1, NULL);
+	rz_io_open_at(core->io, "malloc://0x100", RZ_PERM_RX, 0644, addr2, NULL);
+	rz_core_arch_configure(core, "x86", 64, NULL, NULL, NULL);
+	rz_config_set_b(core->config, "cfg.bigendian", false);
+	rz_config_set_b(core->config, "asm.lines", false);
+	rz_config_set_i(core->config, "scr.color", 0);
+
+	// lea rax, [rip + 0x10]; ret -> target 0x100001017
+	ut8 buf1[ROP_GADGET_MAX_SIZE] = { 0 };
+	int len1 = rz_hex_str2bin("488d0510000000c3", buf1);
+	mu_assert_eq(len1, 8, "hex decode len1 failed");
+	rz_io_write_at(core->io, addr1, buf1, len1);
+
+	// lea rbx, [rip + 0x20]; ret -> target 0x200001027 (4 GiB above addr1)
+	ut8 buf2[ROP_GADGET_MAX_SIZE] = { 0 };
+	int len2 = rz_hex_str2bin("488d1d20000000c3", buf2);
+	mu_assert_eq(len2, 8, "hex decode len2 failed");
+	rz_io_write_at(core->io, addr2, buf2, len2);
+
+	RzCmdStateOutput state;
+	rz_cmd_state_output_init(&state, RZ_OUTPUT_MODE_QUIET, core);
+
+	// First search builds cache and filters by full 64-bit RIP-relative target address
+	RzGadgetSearchContext *context = rz_core_gadget_search_context_new(
+		core, RZ_GADGET_TYPE_ROP, "100001017", false, RZ_GADGET_PRINT, RZ_GADGET_DETAIL_SEARCH_NON,
+		&state);
+	mu_assert_notnull(context, "rz_core_gadget_search_context_new failed");
+	context->from = addr1;
+	context->to = addr2 + len2;
+	context->cache = true;
+	context->ret_val = true;
+
+	RzCmdStatus status = rz_core_gadget_search(core, context);
+	mu_assert_eq(status, RZ_CMD_STATUS_OK, "high-addr ROP gadget search failed");
+	char *out1 = rz_strbuf_drain(context->buf);
+	context->buf = NULL;
+	mu_assert_notnull(out1, "first search output is NULL");
+	mu_assert("expected gadget at 0x100001000", strstr(out1, "0x100001000:") != NULL);
+	mu_assert("expected lea rax in output", strstr(out1, "lea rax") != NULL);
+	mu_assert("unexpected gadget at 0x200001000", strstr(out1, "0x200001000:") == NULL);
+	free(out1);
+
+	// Verify both 4 GiB-separated high addresses coexist in cache RBTree
+	RzGadgetCache *gadget_cache = rz_analysis_get_gadget_cache(core->analysis, RZ_GADGET_TYPE_ROP);
+	mu_assert_notnull(gadget_cache, "ROP gadget cache should not be NULL");
+	bool seen_addr1 = false;
+	bool seen_addr2 = false;
+	RBIter iter;
+	RzGadgetCacheNode *node;
+	rz_rbtree_foreach (gadget_cache->tree, iter, node, RzGadgetCacheNode, rb) {
+		if (node->addr == addr1) {
+			seen_addr1 = true;
+		} else if (node->addr == addr2) {
+			seen_addr2 = true;
+		}
+	}
+	mu_assert("cache missing 0x100001000", seen_addr1);
+	mu_assert("cache missing 0x200001000 (4 GiB cmp collision)", seen_addr2);
+	rz_core_gadget_search_context_free(context);
+
+	// Second search served from cache for second high address
+	context = rz_core_gadget_search_context_new(
+		core, RZ_GADGET_TYPE_ROP, "200001027", false, RZ_GADGET_PRINT, RZ_GADGET_DETAIL_SEARCH_NON,
+		&state);
+	mu_assert_notnull(context, "rz_core_gadget_search_context_new failed");
+	context->from = addr1;
+	context->to = addr2 + len2;
+	context->cache = true;
+	context->ret_val = true;
+
+	status = rz_core_gadget_search(core, context);
+	mu_assert_eq(status, RZ_CMD_STATUS_OK, "cached high-addr ROP search failed");
+	char *out2 = rz_strbuf_drain(context->buf);
+	context->buf = NULL;
+	mu_assert_notnull(out2, "second search output is NULL");
+	mu_assert("expected gadget at 0x200001000", strstr(out2, "0x200001000:") != NULL);
+	mu_assert("expected lea rbx in output", strstr(out2, "lea rbx") != NULL);
+	mu_assert("unexpected gadget at 0x100001000", strstr(out2, "0x100001000:") == NULL);
+	free(out2);
+	rz_core_gadget_search_context_free(context);
+
+	// Third search served from cache with precompiled regex sequence
+	context = rz_core_gadget_search_context_new(
+		core, RZ_GADGET_TYPE_ROP, "lea r[ab]x.*100001017; ret", true, RZ_GADGET_PRINT, RZ_GADGET_DETAIL_SEARCH_NON,
+		&state);
+	mu_assert_notnull(context, "rz_core_gadget_search_context_new failed");
+	context->from = addr1;
+	context->to = addr2 + len2;
+	context->cache = true;
+	context->ret_val = true;
+
+	status = rz_core_gadget_search(core, context);
+	mu_assert_eq(status, RZ_CMD_STATUS_OK, "cached regex high-addr ROP search failed");
+	char *out3 = rz_strbuf_drain(context->buf);
+	context->buf = NULL;
+	mu_assert_notnull(out3, "third search output is NULL");
+	mu_assert("expected regex match at 0x100001000", strstr(out3, "0x100001000:") != NULL);
+	mu_assert("unexpected regex match at 0x200001000", strstr(out3, "0x200001000:") == NULL);
+	free(out3);
+	rz_core_gadget_search_context_free(context);
+
+	rz_cmd_state_output_fini(&state);
+	rz_core_free(core);
+	mu_end;
+}
+
+bool test_rz_gadget_regex_filter() {
+	RzCore *core = setup_rz_core("x86", 64, false);
+	mu_assert_notnull(core, "setup_rz_core failed");
+	rz_config_set_i(core->config, "scr.color", 0);
+
+	// pop rdi; pop rsi; ret (3 bytes) + mov rbx, rax; ret (4 bytes)
+	ut8 buf[ROP_GADGET_MAX_SIZE] = { 0 };
+	int len = rz_hex_str2bin("5f5ec34889c3c3", buf);
+	mu_assert_eq(len, 7, "hex decode failed");
+	rz_io_write_at(core->io, 0, buf, len);
+
+	RzCmdStateOutput state;
+	rz_cmd_state_output_init(&state, RZ_OUTPUT_MODE_QUIET, core);
+
+	// Matching multi-token regex
+	RzGadgetSearchContext *context = rz_core_gadget_search_context_new(
+		core, RZ_GADGET_TYPE_ROP, "pop r[ds]i; ret", true, RZ_GADGET_PRINT, RZ_GADGET_DETAIL_SEARCH_NON,
+		&state);
+	mu_assert_notnull(context, "context new failed");
+	context->from = 0;
+	context->to = len;
+	context->ret_val = true;
+	RzCmdStatus status = rz_core_gadget_search(core, context);
+	mu_assert_eq(status, RZ_CMD_STATUS_OK, "regex search failed");
+	char *out = rz_strbuf_drain(context->buf);
+	context->buf = NULL;
+	mu_assert_notnull(out, "regex search output is NULL");
+	mu_assert("expected pop rdi gadget", strstr(out, "pop rdi") != NULL);
+	mu_assert("unexpected mov rbx gadget", strstr(out, "mov rbx") == NULL);
+	free(out);
+	rz_core_gadget_search_context_free(context);
+
+	// Non-matching regex
+	context = rz_core_gadget_search_context_new(
+		core, RZ_GADGET_TYPE_ROP, "xor r15, r15", true, RZ_GADGET_PRINT, RZ_GADGET_DETAIL_SEARCH_NON,
+		&state);
+	mu_assert_notnull(context, "context new failed");
+	context->from = 0;
+	context->to = len;
+	context->ret_val = true;
+	status = rz_core_gadget_search(core, context);
+	mu_assert_eq(status, RZ_CMD_STATUS_OK, "non-matching regex search failed");
+	out = rz_strbuf_drain(context->buf);
+	context->buf = NULL;
+	mu_assert_streq(out ? out : "", "", "expected empty output for non-matching regex");
+	free(out);
+	rz_core_gadget_search_context_free(context);
+
+	// Invalid regex pattern should safely match nothing without crashing or leaking
+	context = rz_core_gadget_search_context_new(
+		core, RZ_GADGET_TYPE_ROP, "[unclosed", true, RZ_GADGET_PRINT, RZ_GADGET_DETAIL_SEARCH_NON,
+		&state);
+	mu_assert_notnull(context, "context new failed");
+	context->from = 0;
+	context->to = len;
+	context->ret_val = true;
+	status = rz_core_gadget_search(core, context);
+	mu_assert_eq(status, RZ_CMD_STATUS_OK, "invalid regex search failed");
+	out = rz_strbuf_drain(context->buf);
+	context->buf = NULL;
+	mu_assert_streq(out ? out : "", "", "expected empty output for invalid regex");
+	free(out);
+	rz_core_gadget_search_context_free(context);
+
+	// Empty regex matches all gadgets
+	context = rz_core_gadget_search_context_new(
+		core, RZ_GADGET_TYPE_ROP, "", true, RZ_GADGET_PRINT, RZ_GADGET_DETAIL_SEARCH_NON,
+		&state);
+	mu_assert_notnull(context, "context new failed");
+	context->from = 0;
+	context->to = len;
+	context->ret_val = true;
+	status = rz_core_gadget_search(core, context);
+	mu_assert_eq(status, RZ_CMD_STATUS_OK, "empty regex search failed");
+	out = rz_strbuf_drain(context->buf);
+	context->buf = NULL;
+	mu_assert_notnull(out, "empty regex output is NULL");
+	mu_assert("expected pop rdi in empty regex output", strstr(out, "pop rdi") != NULL);
+	mu_assert("expected mov rbx in empty regex output", strstr(out, "mov rbx") != NULL);
+	free(out);
+	rz_core_gadget_search_context_free(context);
+
+	rz_cmd_state_output_fini(&state);
+	rz_core_free(core);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_rz_direct_solver);
 	mu_run_test(test_rz_gadget_cache_x86_64);
 	mu_run_test(test_rz_gadget_cache_mips);
 	mu_run_test(test_rz_gadget_zero_size_and_null_mnemonic);
 	mu_run_test(test_rz_gadget_unaligned_disasm_fail);
+	mu_run_test(test_rz_gadget_high_addr_x86_64);
+	mu_run_test(test_rz_gadget_regex_filter);
 	return tests_passed != tests_run;
 }
 
