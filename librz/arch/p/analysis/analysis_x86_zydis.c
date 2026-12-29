@@ -2184,18 +2184,17 @@ static void op_fillval(RzAnalysis *a, RzAnalysisOp *op, int mode, X86ZYDISContex
 		break;
 	case RZ_ANALYSIS_OP_TYPE_MUL:
 	case RZ_ANALYSIS_OP_TYPE_DIV:
-		CREATE_SRC_DST(op);
 		if (zydx->zydecode->operand_count_visible >= 1 &&
 			!(INSOP(0).actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) {
 			// Single-operand mul/imul/div/idiv reads INSOP(0) and writes implicit accumulator registers.
-			set_src_dst(a->reg, op->src[0], zydx, 0, a->bits);
-			set_src_dst(a->reg, op->src[1], zydx, 1, a->bits);
-			set_src_dst(a->reg, op->src[2], zydx, 2, a->bits);
+			op->src[0] = create_src_dst(a->reg, zydx, 0, a->bits);
+			op->src[1] = create_src_dst(a->reg, zydx, 1, a->bits);
+			op->src[2] = create_src_dst(a->reg, zydx, 2, a->bits);
 		} else {
-			set_src_dst(a->reg, op->dst, zydx, 0, a->bits);
-			set_src_dst(a->reg, op->src[0], zydx, 1, a->bits);
-			set_src_dst(a->reg, op->src[1], zydx, 2, a->bits);
-			set_src_dst(a->reg, op->src[2], zydx, 3, a->bits);
+			op->dst = create_src_dst(a->reg, zydx, 0, a->bits);
+			op->src[0] = create_src_dst(a->reg, zydx, 1, a->bits);
+			op->src[1] = create_src_dst(a->reg, zydx, 2, a->bits);
+			op->src[2] = create_src_dst(a->reg, zydx, 3, a->bits);
 		}
 		break;
 	case RZ_ANALYSIS_OP_TYPE_UPUSH:
