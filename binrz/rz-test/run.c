@@ -1275,14 +1275,21 @@ static RzTestAsmWorker *asm_pool_acquire(RzTestAsmPool *pool) {
 	RzTestAsmWorker *w = rz_pvector_empty(&pool->free_workers)
 		? NULL
 		: rz_pvector_pop(&pool->free_workers);
-	if (!w) {
-		w = asm_worker_new();
-		if (w && !rz_pvector_push(&pool->all_workers, w)) {
-			asm_worker_free(w);
-			w = NULL;
-		}
-	}
 	rz_th_lock_leave(pool->lock);
+	if (w) {
+		return w;
+	}
+	w = asm_worker_new();
+	if (!w) {
+		return NULL;
+	}
+	rz_th_lock_enter(pool->lock);
+	bool pushed = rz_pvector_push(&pool->all_workers, w);
+	rz_th_lock_leave(pool->lock);
+	if (!pushed) {
+		asm_worker_free(w);
+		return NULL;
+	}
 	return w;
 }
 
