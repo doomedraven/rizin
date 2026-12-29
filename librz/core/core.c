@@ -1715,6 +1715,7 @@ RZ_API bool rz_core_init(RzCore *core) {
 	}
 	core->ev = rz_event_new(core);
 	core->max_cmd_depth = RZ_CONS_CMD_DEPTH + 1;
+	core->no_shell = false;
 	core->sdb = sdb_new(NULL, "rzkv.sdb", 0); // XXX: path must be in home?
 	rz_core_seek_reset(core);
 	core->lastsearch = NULL;
@@ -2282,6 +2283,10 @@ RZ_API int rz_core_search_cb(RzCore *core, ut64 from, ut64 to, RzCoreSearchCallb
 }
 
 RZ_API RZ_OWN char *rz_core_editor(const RzCore *core, RZ_NULLABLE const char *file, RZ_NULLABLE const char *str) {
+	if (core && core->no_shell) {
+		RZ_LOG_ERROR("core: external editor is disabled when cfg.shell=false\n");
+		return NULL;
+	}
 	const bool interactive = rz_cons_is_interactive(core->cons);
 	if (!interactive) {
 		return NULL;

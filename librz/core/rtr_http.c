@@ -352,9 +352,13 @@ static int rz_core_rtr_http_run(RzCore *core, bool open_browser) {
 	}
 
 	if (open_browser) {
-		const char *browser = rz_config_get(core->config, "http.browser");
-		rz_sys_cmdf("%s http://%s:%s/cmd/ &",
-			browser, bind, port);
+		if (core->no_shell) {
+			RZ_LOG_ERROR("core: launching external browser is disabled when cfg.shell=false\n");
+		} else {
+			const char *browser = rz_config_get(core->config, "http.browser");
+			rz_sys_cmdf("%s http://%s:%s/cmd/ &",
+				browser, bind, port);
+		}
 	}
 
 	so.httpauth = rz_config_get_i(core->config, "http.auth");

@@ -1034,6 +1034,14 @@ RZ_API int rz_main_rizin(int argc, const char **argv) {
 		}
 		free(tfn);
 	}
+	if (debug && (no_shell || r->no_shell)) {
+		RZ_LOG_ERROR("core: debugger mode is disabled when --no-shell / cfg.shell=false\n");
+		LISTS_FREE();
+		RZ_FREE(pfile);
+		RZ_FREE(debugbackend);
+		ret = 1;
+		goto beach;
+	}
 	if (debug == 1) {
 		if (opt.ind >= argc && !haveRarunProfile) {
 			RZ_LOG_ERROR("Missing argument for -d\n");
@@ -1230,6 +1238,14 @@ RZ_API int rz_main_rizin(int argc, const char **argv) {
 		}
 	} else if (has_file_arg(argc, argv, &opt)) {
 		if (debug) {
+			if (no_shell || r->no_shell) {
+				RZ_LOG_ERROR("core: debugger mode is disabled when --no-shell / cfg.shell=false\n");
+				LISTS_FREE();
+				RZ_FREE(pfile);
+				RZ_FREE(debugbackend);
+				ret = 1;
+				goto beach;
+			}
 			if (asmbits) {
 				rz_config_set(r->config, "asm.bits", asmbits);
 			}

@@ -540,7 +540,25 @@ RZ_API void rz_core_file_reopen_remote_debug(RzCore *core, const char *uri, ut64
 	rz_core_seek_to_register(core, "PC", false);
 }
 
+static bool core_uri_blocked_no_shell(const RzCore *core, const char *uri, bool many) {
+	if (!core || !core->no_shell || !core->io || !uri) {
+		return false;
+	}
+	RzIOPlugin *plugin = rz_io_plugin_resolve(core->io, uri, many);
+	if (plugin &&
+		(plugin->isdbg ||
+			(plugin->name && (RZ_STR_EQ(plugin->name, "self") || RZ_STR_EQ(plugin->name, "procpid"))))) {
+		RZ_LOG_ERROR("core: debug/process IO URI '%s' is disabled when cfg.shell=false\n", uri);
+		return true;
+	}
+	return false;
+}
+
 RZ_API void rz_core_file_reopen_debug(RzCore *core, const char *args) {
+	if (core->no_shell) {
+		RZ_LOG_ERROR("core: debugger mode is disabled when cfg.shell=false\n");
+		return;
+	}
 	RzCoreFile *ofile = core->file;
 	RzIODesc *desc;
 
@@ -1422,6 +1440,9 @@ RZ_API bool rz_core_bin_load(RZ_NONNULL RzCore *r, RZ_NULLABLE const char *filen
  * Calls rz_io_open_many and maps all the file descriptors to an RzCoreFile
  */
 RZ_API RZ_BORROW RzCoreFile *rz_core_file_open_many(RZ_NONNULL RzCore *r, RZ_NULLABLE const char *file, int perm, ut64 base_address) {
+	if (core_uri_blocked_no_shell(r, file, true)) {
+		return NULL;
+	}
 	RzList *list_fds = rz_io_open_many(r->io, file, perm, 0644);
 
 	if (rz_list_empty(list_fds)) {
@@ -1472,6 +1493,9 @@ RZ_API RZ_BORROW RzCoreFile *rz_core_file_open_many(RZ_NONNULL RzCore *r, RZ_NUL
  */
 RZ_API RZ_BORROW RzCoreFile *rz_core_file_open(RZ_NONNULL RzCore *r, RZ_NONNULL const char *file, int flags, ut64 loadaddr) {
 	rz_return_val_if_fail(r && file, NULL);
+	if (core_uri_blocked_no_shell(r, file, false)) {
+		return NULL;
+	}
 	ut64 prev = rz_time_now_mono();
 	const bool openmany = rz_config_get_i(r->config, "file.openmany");
 	RzCoreFile *fh = NULL;

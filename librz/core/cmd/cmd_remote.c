@@ -63,6 +63,10 @@ RZ_IPI RzCmdStatus rz_remote_gdb_debug_handler(RzCore *core, int argc, const cha
 
 // R!
 RZ_IPI RzCmdStatus rz_remote_io_system_run_cmd_handler(RzCore *core, int argc, const char **argv) {
+	if (core->no_shell) {
+		RZ_LOG_ERROR("core: io system commands (R!) are disabled when cfg.shell=false\n");
+		return RZ_CMD_STATUS_ERROR;
+	}
 	char *res = rz_io_system(core->io, argv[1]);
 	if (res) {
 		rz_cons_printf(core->cons, "%s\n", res);

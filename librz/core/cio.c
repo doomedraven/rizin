@@ -5,6 +5,10 @@
 #include "core_private.h"
 
 RZ_API int rz_core_setup_debugger(RzCore *r, const char *debugbackend, bool attach) {
+	if (r && r->no_shell) {
+		RZ_LOG_ERROR("core: debugger mode is disabled when cfg.shell=false\n");
+		return false;
+	}
 	int pid, *p = NULL;
 	RzIODesc *fd = r->file ? rz_io_desc_get(r->io, r->file->fd) : NULL;
 	char buf[20];
