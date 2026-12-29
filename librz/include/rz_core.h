@@ -414,6 +414,7 @@ struct rz_core_t {
 	int (*rz_main_rz_ax)(int argc, const char **argv);
 	char *offname_cache; ///< Scratch storage returned by the print offset-name callback
 	RzCoreApiHashDb *api_hash_db; ///< Cached API hash database for default aah* queries
+	struct rz_core_swift_devirt_index_t *swift_devirt_cache; ///< Cached Swift devirtualization index for avD
 };
 
 // maybe move into RzAnalysis
