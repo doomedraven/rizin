@@ -8,6 +8,7 @@
 #include <rz_flag.h>
 #include <rz_core.h>
 #include <rz_bin.h>
+#include <rz_util/ht_up.h>
 #include <rz_util/ht_uu.h>
 #include <rz_util/rz_graph_drawable.h>
 #include "core_private.h"
@@ -1077,24 +1078,35 @@ typedef struct {
 	ut64 end_addr;
 	RzAnalysisFunction *fcn;
 	RzAnalysisBlock *cur_bb;
-	RzList /*<RzAnalysisBlock *>*/ *bbl, *path;
+	HtUP /*<RzAnalysisBlock *>*/ *bbl;
+	RzList /*<RzAnalysisBlock *>*/ *path;
 	RzList /*<RzAnalysisCaseOp *>*/ *switch_path;
 } IterCtx;
 
-static int find_bb(ut64 *addr, RzAnalysisBlock *bb, void *user) {
-	return *addr != bb->addr;
-}
-
-static RzList /*<void *>*/ *pvector_to_list(RzPVector /*<void *>*/ *pvec) {
-	RzList *list = rz_list_new();
-	if (!list) {
+static HtUP *pvector_to_bb_ht(RzPVector /*<RzAnalysisBlock *>*/ *pvec) {
+	size_t len = rz_pvector_len(pvec);
+	ut32 initial_size = len > 0x40000000 ? 0x40000000 : (ut32)(len + (len >> 2));
+	HtUP *ht = ht_up_new_size(initial_size, NULL, NULL);
+	if (!ht) {
 		return NULL;
 	}
 	void **it;
 	rz_pvector_foreach (pvec, it) {
-		rz_list_append(list, *it);
+		RzAnalysisBlock *bb = *it;
+		if (bb) {
+			ht_up_insert(ht, bb->addr, bb);
+		}
 	}
-	return list;
+	return ht;
+}
+
+static void iter_ctx_fini(IterCtx *ctx) {
+	rz_list_free(ctx->path);
+	ctx->path = NULL;
+	rz_list_free(ctx->switch_path);
+	ctx->switch_path = NULL;
+	ht_up_free(ctx->bbl);
+	ctx->bbl = NULL;
 }
 
 static inline bool get_next_i(IterCtx *ctx, size_t *next_i) {
@@ -1106,64 +1118,73 @@ static inline bool get_next_i(IterCtx *ctx, size_t *next_i) {
 		if (!ctx->cur_bb) {
 			ctx->path = rz_list_new();
 			ctx->switch_path = rz_list_new();
-			ctx->bbl = pvector_to_list(ctx->fcn->bbs);
+			ctx->bbl = pvector_to_bb_ht(ctx->fcn->bbs);
 			ctx->cur_bb = rz_analysis_get_block_at(core->analysis, ctx->fcn->addr);
+			if (!ctx->path || !ctx->switch_path || !ctx->bbl || !ctx->cur_bb) {
+				iter_ctx_fini(ctx);
+				return false;
+			}
 			rz_list_push(ctx->path, ctx->cur_bb);
 		}
 		RzAnalysisBlock *bb = ctx->cur_bb;
 		if (cur_addr >= bb->addr + bb->size) {
 			rz_reg_arena_push(rreg);
-			RzListIter *bbit = NULL;
+			RzAnalysisBlock *next_bb = NULL;
 			if (bb->switch_op) {
 				RzAnalysisCaseOp *cop = rz_list_first_val(bb->switch_op->cases);
-				bbit = rz_list_find(ctx->bbl, &cop->jump, (RzListComparator)find_bb, NULL);
-				if (bbit) {
-					rz_list_push(ctx->switch_path, bb->switch_op->cases->head);
+				if (cop) {
+					next_bb = ht_up_find(ctx->bbl, cop->jump, NULL);
+					if (next_bb) {
+						rz_list_push(ctx->switch_path, bb->switch_op->cases->head);
+					}
 				}
 			} else {
-				bbit = rz_list_find(ctx->bbl, &bb->jump, (RzListComparator)find_bb, NULL);
-				if (!bbit && bb->fail != UT64_MAX) {
-					bbit = rz_list_find(ctx->bbl, &bb->fail, (RzListComparator)find_bb, NULL);
+				if (bb->jump != UT64_MAX) {
+					next_bb = ht_up_find(ctx->bbl, bb->jump, NULL);
+				}
+				if (!next_bb && bb->fail != UT64_MAX) {
+					next_bb = ht_up_find(ctx->bbl, bb->fail, NULL);
 				}
 			}
-			if (!bbit) {
+			if (!next_bb) {
 				RzListIter *cop_it = rz_list_last_val(ctx->switch_path);
 				RzAnalysisBlock *prev_bb = NULL;
 				do {
 					rz_reg_arena_pop(rreg);
 					prev_bb = rz_list_pop(ctx->path);
+					if (!prev_bb) {
+						break;
+					}
 					if (prev_bb->fail != UT64_MAX) {
-						bbit = rz_list_find(ctx->bbl, &prev_bb->fail, (RzListComparator)find_bb, NULL);
-						if (bbit) {
+						next_bb = ht_up_find(ctx->bbl, prev_bb->fail, NULL);
+						if (next_bb) {
 							rz_reg_arena_push(rreg);
 							rz_list_push(ctx->path, prev_bb);
 						}
 					}
-					if (!bbit && cop_it) {
+					if (!next_bb && cop_it) {
 						RzAnalysisCaseOp *cop = rz_list_val(cop_it);
 						if (cop->jump == prev_bb->addr && rz_list_has_next(cop_it)) {
 							cop = rz_list_iter_get_next_data(cop_it);
 							rz_list_pop(ctx->switch_path);
 							rz_list_push(ctx->switch_path, rz_list_next(cop_it));
 							cop_it = rz_list_next(cop_it);
-							bbit = rz_list_find(ctx->bbl, &cop->jump, (RzListComparator)find_bb, NULL);
+							next_bb = ht_up_find(ctx->bbl, cop->jump, NULL);
 						}
 					}
 					if (cop_it && !rz_list_has_next(cop_it)) {
 						rz_list_pop(ctx->switch_path);
 						cop_it = rz_list_last_val(ctx->switch_path);
 					}
-				} while (!bbit && !rz_list_empty(ctx->path));
+				} while (!next_bb && !rz_list_empty(ctx->path));
 			}
-			if (!bbit) {
-				rz_list_free(ctx->path);
-				rz_list_free(ctx->switch_path);
-				rz_list_free(ctx->bbl);
+			if (!next_bb) {
+				iter_ctx_fini(ctx);
 				return false;
 			}
-			ctx->cur_bb = rz_list_val(bbit);
+			ctx->cur_bb = next_bb;
 			rz_list_push(ctx->path, ctx->cur_bb);
-			rz_list_delete(ctx->bbl, bbit);
+			ht_up_delete(ctx->bbl, ctx->cur_bb->addr);
 			*next_i = ctx->cur_bb->addr - ctx->start_addr;
 		}
 	} else if (cur_addr >= ctx->end_addr) {
@@ -1270,7 +1291,7 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
 
 	RZ_NULLABLE const char *sn = rz_reg_get_name(rreg, RZ_REG_NAME_SN);
 
-	IterCtx ictx = { core, start, end, fcn, NULL };
+	IterCtx ictx = { .core = core, .start_addr = start, .end_addr = end, .fcn = fcn };
 	size_t i = 0;
 	do {
 		if (estate->analysis_stop || rz_interrupt_is_breaked(core->intr)) {
@@ -1535,6 +1556,7 @@ RZ_API void rz_core_analysis_esil(RzCore *core, ut64 addr, ut64 size, RZ_NULLABL
 			break;
 		}
 	} while (get_next_i(&ictx, &i));
+	iter_ctx_fini(&ictx);
 #undef CHECKREF
 	free(buf);
 	esil->cb.hook_mem_read = NULL;
