@@ -1,0 +1,1986 @@
+### msvbvm60.dll ###
+
+BASIC_CLASS_AddRef=func
+func.BASIC_CLASS_AddRef.args=1
+func.BASIC_CLASS_AddRef.arg.0=LPVOID,self
+func.BASIC_CLASS_AddRef.ret=ULONG
+func.BASIC_CLASS_AddRef.cc=stdcall
+
+BASIC_CLASS_GetIDsOfNames=func
+func.BASIC_CLASS_GetIDsOfNames.args=6
+func.BASIC_CLASS_GetIDsOfNames.arg.0=LPVOID,self
+func.BASIC_CLASS_GetIDsOfNames.arg.1=REFIID,riid
+func.BASIC_CLASS_GetIDsOfNames.arg.2=LPOLESTR *,names
+func.BASIC_CLASS_GetIDsOfNames.arg.3=UINT,count
+func.BASIC_CLASS_GetIDsOfNames.arg.4=LCID,lcid
+func.BASIC_CLASS_GetIDsOfNames.arg.5=LONG *,dispids
+func.BASIC_CLASS_GetIDsOfNames.ret=HRESULT
+func.BASIC_CLASS_GetIDsOfNames.cc=stdcall
+
+BASIC_CLASS_Invoke=func
+func.BASIC_CLASS_Invoke.args=9
+func.BASIC_CLASS_Invoke.arg.0=LPVOID,self
+func.BASIC_CLASS_Invoke.arg.1=LONG,dispid
+func.BASIC_CLASS_Invoke.arg.2=REFIID,riid
+func.BASIC_CLASS_Invoke.arg.3=LCID,lcid
+func.BASIC_CLASS_Invoke.arg.4=WORD,flags
+func.BASIC_CLASS_Invoke.arg.5=LPVOID,params
+func.BASIC_CLASS_Invoke.arg.6=VARIANT *,result
+func.BASIC_CLASS_Invoke.arg.7=LPVOID,excep_info
+func.BASIC_CLASS_Invoke.arg.8=UINT *,arg_err
+func.BASIC_CLASS_Invoke.ret=HRESULT
+func.BASIC_CLASS_Invoke.cc=stdcall
+
+BASIC_CLASS_QueryInterface=func
+func.BASIC_CLASS_QueryInterface.args=3
+func.BASIC_CLASS_QueryInterface.arg.0=LPVOID,self
+func.BASIC_CLASS_QueryInterface.arg.1=REFIID,riid
+func.BASIC_CLASS_QueryInterface.arg.2=LPVOID *,ppv
+func.BASIC_CLASS_QueryInterface.ret=HRESULT
+func.BASIC_CLASS_QueryInterface.cc=stdcall
+
+BASIC_CLASS_Release=func
+func.BASIC_CLASS_Release.args=1
+func.BASIC_CLASS_Release.arg.0=LPVOID,self
+func.BASIC_CLASS_Release.ret=ULONG
+func.BASIC_CLASS_Release.cc=stdcall
+
+DllFunctionCall=func
+func.DllFunctionCall.args=1
+func.DllFunctionCall.arg.0=LPVOID,dll_template
+func.DllFunctionCall.ret=FARPROC
+func.DllFunctionCall.cc=stdcall
+
+EVENT_SINK2_AddRef=func
+func.EVENT_SINK2_AddRef.args=1
+func.EVENT_SINK2_AddRef.arg.0=LPVOID,self
+func.EVENT_SINK2_AddRef.ret=ULONG
+func.EVENT_SINK2_AddRef.cc=stdcall
+
+EVENT_SINK2_Release=func
+func.EVENT_SINK2_Release.args=1
+func.EVENT_SINK2_Release.arg.0=LPVOID,self
+func.EVENT_SINK2_Release.ret=ULONG
+func.EVENT_SINK2_Release.cc=stdcall
+
+EVENT_SINK_AddRef=func
+func.EVENT_SINK_AddRef.args=1
+func.EVENT_SINK_AddRef.arg.0=LPVOID,self
+func.EVENT_SINK_AddRef.ret=ULONG
+func.EVENT_SINK_AddRef.cc=stdcall
+
+EVENT_SINK_GetIDsOfNames=func
+func.EVENT_SINK_GetIDsOfNames.args=6
+func.EVENT_SINK_GetIDsOfNames.arg.0=LPVOID,self
+func.EVENT_SINK_GetIDsOfNames.arg.1=REFIID,riid
+func.EVENT_SINK_GetIDsOfNames.arg.2=LPOLESTR *,names
+func.EVENT_SINK_GetIDsOfNames.arg.3=UINT,count
+func.EVENT_SINK_GetIDsOfNames.arg.4=LCID,lcid
+func.EVENT_SINK_GetIDsOfNames.arg.5=LONG *,dispids
+func.EVENT_SINK_GetIDsOfNames.ret=HRESULT
+func.EVENT_SINK_GetIDsOfNames.cc=stdcall
+
+EVENT_SINK_Invoke=func
+func.EVENT_SINK_Invoke.args=9
+func.EVENT_SINK_Invoke.arg.0=LPVOID,self
+func.EVENT_SINK_Invoke.arg.1=LONG,dispid
+func.EVENT_SINK_Invoke.arg.2=REFIID,riid
+func.EVENT_SINK_Invoke.arg.3=LCID,lcid
+func.EVENT_SINK_Invoke.arg.4=WORD,flags
+func.EVENT_SINK_Invoke.arg.5=LPVOID,params
+func.EVENT_SINK_Invoke.arg.6=VARIANT *,result
+func.EVENT_SINK_Invoke.arg.7=LPVOID,excep_info
+func.EVENT_SINK_Invoke.arg.8=UINT *,arg_err
+func.EVENT_SINK_Invoke.ret=HRESULT
+func.EVENT_SINK_Invoke.cc=stdcall
+
+EVENT_SINK_QueryInterface=func
+func.EVENT_SINK_QueryInterface.args=3
+func.EVENT_SINK_QueryInterface.arg.0=LPVOID,self
+func.EVENT_SINK_QueryInterface.arg.1=REFIID,riid
+func.EVENT_SINK_QueryInterface.arg.2=LPVOID *,ppv
+func.EVENT_SINK_QueryInterface.ret=HRESULT
+func.EVENT_SINK_QueryInterface.cc=stdcall
+
+EVENT_SINK_Release=func
+func.EVENT_SINK_Release.args=1
+func.EVENT_SINK_Release.arg.0=LPVOID,self
+func.EVENT_SINK_Release.ret=ULONG
+func.EVENT_SINK_Release.cc=stdcall
+
+ThunRTMain=func
+func.ThunRTMain.args=1
+func.ThunRTMain.arg.0=LPVOID,vb_header
+func.ThunRTMain.ret=INT
+func.ThunRTMain.cc=stdcall
+
+UserDllMain=func
+func.UserDllMain.args=4
+func.UserDllMain.arg.0=LPVOID,hinst
+func.UserDllMain.arg.1=DWORD,reason
+func.UserDllMain.arg.2=LPVOID,reserved
+func.UserDllMain.arg.3=LPVOID,vb_header
+func.UserDllMain.ret=BOOL
+func.UserDllMain.cc=stdcall
+
+VBDllCanUnloadNow=func
+func.VBDllCanUnloadNow.args=1
+func.VBDllCanUnloadNow.arg.0=LPVOID,vb_header
+func.VBDllCanUnloadNow.ret=HRESULT
+func.VBDllCanUnloadNow.cc=stdcall
+
+VBDllGetClassObject=func
+func.VBDllGetClassObject.args=6
+func.VBDllGetClassObject.arg.0=LPVOID,hinst
+func.VBDllGetClassObject.arg.1=LPVOID,reserved
+func.VBDllGetClassObject.arg.2=LPVOID,vb_header
+func.VBDllGetClassObject.arg.3=REFIID,clsid
+func.VBDllGetClassObject.arg.4=REFIID,riid
+func.VBDllGetClassObject.arg.5=LPVOID *,ppv
+func.VBDllGetClassObject.ret=HRESULT
+func.VBDllGetClassObject.cc=stdcall
+
+VBDllRegisterServer=func
+func.VBDllRegisterServer.args=2
+func.VBDllRegisterServer.arg.0=LPVOID,hinst
+func.VBDllRegisterServer.arg.1=LPVOID,vb_header
+func.VBDllRegisterServer.ret=HRESULT
+func.VBDllRegisterServer.cc=stdcall
+
+VBDllUnRegisterServer=func
+func.VBDllUnRegisterServer.args=2
+func.VBDllUnRegisterServer.arg.0=LPVOID,hinst
+func.VBDllUnRegisterServer.arg.1=LPVOID,vb_header
+func.VBDllUnRegisterServer.ret=HRESULT
+func.VBDllUnRegisterServer.cc=stdcall
+
+VarPtr=func
+func.VarPtr.args=1
+func.VarPtr.arg.0=LPVOID,ptr
+func.VarPtr.ret=LONG
+func.VarPtr.cc=stdcall
+
+Zombie_AddRef=func
+func.Zombie_AddRef.args=1
+func.Zombie_AddRef.arg.0=LPVOID,self
+func.Zombie_AddRef.ret=ULONG
+func.Zombie_AddRef.cc=stdcall
+
+Zombie_GetTypeInfo=func
+func.Zombie_GetTypeInfo.args=4
+func.Zombie_GetTypeInfo.arg.0=LPVOID,self
+func.Zombie_GetTypeInfo.arg.1=UINT,itinfo
+func.Zombie_GetTypeInfo.arg.2=LCID,lcid
+func.Zombie_GetTypeInfo.arg.3=LPVOID *,pptinfo
+func.Zombie_GetTypeInfo.ret=HRESULT
+func.Zombie_GetTypeInfo.cc=stdcall
+
+Zombie_GetTypeInfoCount=func
+func.Zombie_GetTypeInfoCount.args=2
+func.Zombie_GetTypeInfoCount.arg.0=LPVOID,self
+func.Zombie_GetTypeInfoCount.arg.1=UINT *,pctinfo
+func.Zombie_GetTypeInfoCount.ret=HRESULT
+func.Zombie_GetTypeInfoCount.cc=stdcall
+
+Zombie_QueryInterface=func
+func.Zombie_QueryInterface.args=3
+func.Zombie_QueryInterface.arg.0=LPVOID,self
+func.Zombie_QueryInterface.arg.1=REFIID,riid
+func.Zombie_QueryInterface.arg.2=LPVOID *,ppv
+func.Zombie_QueryInterface.ret=HRESULT
+func.Zombie_QueryInterface.cc=stdcall
+
+Zombie_Release=func
+func.Zombie_Release.args=1
+func.Zombie_Release.arg.0=LPVOID,self
+func.Zombie_Release.ret=ULONG
+func.Zombie_Release.cc=stdcall
+
+__vbaAryConstruct2=func
+func.__vbaAryConstruct2.args=3
+func.__vbaAryConstruct2.arg.0=SAFEARRAY *,dst
+func.__vbaAryConstruct2.arg.1=SAFEARRAY *,src
+func.__vbaAryConstruct2.arg.2=LPVOID,desc
+func.__vbaAryConstruct2.ret=void
+func.__vbaAryConstruct2.cc=stdcall
+
+__vbaAryCopy=func
+func.__vbaAryCopy.args=2
+func.__vbaAryCopy.arg.0=SAFEARRAY **,dst
+func.__vbaAryCopy.arg.1=SAFEARRAY *,src
+func.__vbaAryCopy.ret=void
+func.__vbaAryCopy.cc=stdcall
+
+__vbaAryDestruct=func
+func.__vbaAryDestruct.args=2
+func.__vbaAryDestruct.arg.0=INT *,dims
+func.__vbaAryDestruct.arg.1=SAFEARRAY **,psa
+func.__vbaAryDestruct.ret=void
+func.__vbaAryDestruct.cc=stdcall
+
+__vbaAryLock=func
+func.__vbaAryLock.args=2
+func.__vbaAryLock.arg.0=SAFEARRAY **,dst
+func.__vbaAryLock.arg.1=SAFEARRAY *,src
+func.__vbaAryLock.ret=void
+func.__vbaAryLock.cc=stdcall
+
+__vbaAryMove=func
+func.__vbaAryMove.args=2
+func.__vbaAryMove.arg.0=SAFEARRAY **,dst
+func.__vbaAryMove.arg.1=SAFEARRAY *,src
+func.__vbaAryMove.ret=void
+func.__vbaAryMove.cc=stdcall
+
+__vbaAryUnlock=func
+func.__vbaAryUnlock.args=1
+func.__vbaAryUnlock.arg.0=SAFEARRAY **,psa
+func.__vbaAryUnlock.ret=void
+func.__vbaAryUnlock.cc=stdcall
+
+__vbaBoolErrVar=func
+func.__vbaBoolErrVar.args=1
+func.__vbaBoolErrVar.arg.0=VARIANT *,var
+func.__vbaBoolErrVar.ret=SHORT
+func.__vbaBoolErrVar.cc=stdcall
+
+__vbaBoolStr=func
+func.__vbaBoolStr.args=1
+func.__vbaBoolStr.arg.0=BSTR,str
+func.__vbaBoolStr.ret=SHORT
+func.__vbaBoolStr.cc=stdcall
+
+__vbaBoolVar=func
+func.__vbaBoolVar.args=1
+func.__vbaBoolVar.arg.0=VARIANT *,var
+func.__vbaBoolVar.ret=SHORT
+func.__vbaBoolVar.cc=stdcall
+
+__vbaBoolVarNull=func
+func.__vbaBoolVarNull.args=1
+func.__vbaBoolVarNull.arg.0=VARIANT *,var
+func.__vbaBoolVarNull.ret=SHORT
+func.__vbaBoolVarNull.cc=stdcall
+
+__vbaCastObj=func
+func.__vbaCastObj.args=2
+func.__vbaCastObj.arg.0=IUnknown *,obj
+func.__vbaCastObj.arg.1=REFIID,riid
+func.__vbaCastObj.ret=IUnknown *
+func.__vbaCastObj.cc=stdcall
+
+__vbaCastObjVar=func
+func.__vbaCastObjVar.args=2
+func.__vbaCastObjVar.arg.0=VARIANT *,var
+func.__vbaCastObjVar.arg.1=REFIID,riid
+func.__vbaCastObjVar.ret=IUnknown *
+func.__vbaCastObjVar.cc=stdcall
+
+__vbaCopyBytes=func
+func.__vbaCopyBytes.args=3
+func.__vbaCopyBytes.arg.0=ULONG,len
+func.__vbaCopyBytes.arg.1=LPVOID,dst
+func.__vbaCopyBytes.arg.2=LPCVOID,src
+func.__vbaCopyBytes.ret=void
+func.__vbaCopyBytes.cc=stdcall
+
+__vbaCopyBytesZero=func
+func.__vbaCopyBytesZero.args=3
+func.__vbaCopyBytesZero.arg.0=ULONG,len
+func.__vbaCopyBytesZero.arg.1=LPVOID,dst
+func.__vbaCopyBytesZero.arg.2=LPCVOID,src
+func.__vbaCopyBytesZero.ret=void
+func.__vbaCopyBytesZero.cc=stdcall
+
+__vbaEnd=func
+func.__vbaEnd.args=0
+func.__vbaEnd.ret=void
+func.__vbaEnd.cc=stdcall
+func.__vbaEnd.noreturn=true
+
+__vbaErase=func
+func.__vbaErase.args=2
+func.__vbaErase.arg.0=INT *,dims
+func.__vbaErase.arg.1=SAFEARRAY **,psa
+func.__vbaErase.ret=void
+func.__vbaErase.cc=stdcall
+
+__vbaError=func
+func.__vbaError.args=1
+func.__vbaError.arg.0=INT,err_num
+func.__vbaError.ret=void
+func.__vbaError.cc=stdcall
+func.__vbaError.noreturn=true
+
+__vbaErrorOverflow=func
+func.__vbaErrorOverflow.args=0
+func.__vbaErrorOverflow.ret=void
+func.__vbaErrorOverflow.cc=stdcall
+func.__vbaErrorOverflow.noreturn=true
+
+__vbaExceptHandler=func
+func.__vbaExceptHandler.args=4
+func.__vbaExceptHandler.arg.0=LPVOID,exception_record
+func.__vbaExceptHandler.arg.1=LPVOID,establisher_frame
+func.__vbaExceptHandler.arg.2=LPVOID,context_record
+func.__vbaExceptHandler.arg.3=LPVOID,dispatcher_context
+func.__vbaExceptHandler.ret=INT
+func.__vbaExceptHandler.cc=cdecl
+
+__vbaExitProc=func
+func.__vbaExitProc.args=0
+func.__vbaExitProc.ret=INT
+func.__vbaExitProc.cc=stdcall
+
+__vbaFPException=func
+func.__vbaFPException.args=0
+func.__vbaFPException.ret=void
+func.__vbaFPException.cc=stdcall
+func.__vbaFPException.noreturn=true
+
+__vbaFileClose=func
+func.__vbaFileClose.args=1
+func.__vbaFileClose.arg.0=UINT,file_number
+func.__vbaFileClose.ret=void
+func.__vbaFileClose.cc=stdcall
+
+__vbaFileCloseAll=func
+func.__vbaFileCloseAll.args=0
+func.__vbaFileCloseAll.ret=void
+func.__vbaFileCloseAll.cc=stdcall
+
+__vbaFileOpen=func
+func.__vbaFileOpen.args=4
+func.__vbaFileOpen.arg.0=UINT,mode
+func.__vbaFileOpen.arg.1=INT,record_len
+func.__vbaFileOpen.arg.2=UINT,file_number
+func.__vbaFileOpen.arg.3=BSTR,filename
+func.__vbaFileOpen.ret=UINT
+func.__vbaFileOpen.cc=stdcall
+
+__vbaFileSeek=func
+func.__vbaFileSeek.args=2
+func.__vbaFileSeek.arg.0=ULONG,pos
+func.__vbaFileSeek.arg.1=UINT,file_number
+func.__vbaFileSeek.ret=ULONG
+func.__vbaFileSeek.cc=stdcall
+
+__vbaFreeObj=func
+func.__vbaFreeObj.args=1
+func.__vbaFreeObj.arg.0=IUnknown **,obj
+func.__vbaFreeObj.ret=void
+func.__vbaFreeObj.cc=fastcall
+
+__vbaFreeObjList=func
+func.__vbaFreeObjList.args=1
+func.__vbaFreeObjList.arg.0=UINT,count
+func.__vbaFreeObjList.ret=void
+func.__vbaFreeObjList.cc=cdecl
+
+__vbaFreeStr=func
+func.__vbaFreeStr.args=1
+func.__vbaFreeStr.arg.0=BSTR *,str
+func.__vbaFreeStr.ret=void
+func.__vbaFreeStr.cc=fastcall
+
+__vbaFreeStrList=func
+func.__vbaFreeStrList.args=1
+func.__vbaFreeStrList.arg.0=UINT,count
+func.__vbaFreeStrList.ret=void
+func.__vbaFreeStrList.cc=cdecl
+
+__vbaFreeVar=func
+func.__vbaFreeVar.args=1
+func.__vbaFreeVar.arg.0=VARIANT *,var
+func.__vbaFreeVar.ret=void
+func.__vbaFreeVar.cc=fastcall
+
+__vbaFreeVarList=func
+func.__vbaFreeVarList.args=1
+func.__vbaFreeVarList.arg.0=UINT,count
+func.__vbaFreeVarList.ret=void
+func.__vbaFreeVarList.cc=cdecl
+
+__vbaGenerateBoundsError=func
+func.__vbaGenerateBoundsError.args=0
+func.__vbaGenerateBoundsError.ret=void
+func.__vbaGenerateBoundsError.cc=stdcall
+
+__vbaGet3=func
+func.__vbaGet3.args=3
+func.__vbaGet3.arg.0=UINT,size
+func.__vbaGet3.arg.1=LPVOID,data
+func.__vbaGet3.arg.2=UINT,file_number
+func.__vbaGet3.ret=void
+func.__vbaGet3.cc=stdcall
+
+__vbaGet4=func
+func.__vbaGet4.args=4
+func.__vbaGet4.arg.0=UINT,size
+func.__vbaGet4.arg.1=LPVOID,data
+func.__vbaGet4.arg.2=LONG,record_num
+func.__vbaGet4.arg.3=UINT,file_number
+func.__vbaGet4.ret=void
+func.__vbaGet4.cc=stdcall
+
+__vbaGetOwner3=func
+func.__vbaGetOwner3.args=3
+func.__vbaGetOwner3.arg.0=LPVOID,type_desc
+func.__vbaGetOwner3.arg.1=LPVOID,data
+func.__vbaGetOwner3.arg.2=UINT,file_number
+func.__vbaGetOwner3.ret=void
+func.__vbaGetOwner3.cc=stdcall
+
+__vbaHresultCheckObj=func
+func.__vbaHresultCheckObj.args=4
+func.__vbaHresultCheckObj.arg.0=HRESULT,hr
+func.__vbaHresultCheckObj.arg.1=IUnknown *,obj
+func.__vbaHresultCheckObj.arg.2=GUID *,iid
+func.__vbaHresultCheckObj.arg.3=SHORT,vtable_offset
+func.__vbaHresultCheckObj.ret=HRESULT
+func.__vbaHresultCheckObj.cc=stdcall
+
+__vbaI2ErrVar=func
+func.__vbaI2ErrVar.args=1
+func.__vbaI2ErrVar.arg.0=VARIANT *,var
+func.__vbaI2ErrVar.ret=SHORT
+func.__vbaI2ErrVar.cc=stdcall
+
+__vbaI2Str=func
+func.__vbaI2Str.args=1
+func.__vbaI2Str.arg.0=BSTR,str
+func.__vbaI2Str.ret=SHORT
+func.__vbaI2Str.cc=stdcall
+
+__vbaI2Var=func
+func.__vbaI2Var.args=1
+func.__vbaI2Var.arg.0=VARIANT *,var
+func.__vbaI2Var.ret=SHORT
+func.__vbaI2Var.cc=stdcall
+
+__vbaI4ErrVar=func
+func.__vbaI4ErrVar.args=1
+func.__vbaI4ErrVar.arg.0=VARIANT *,var
+func.__vbaI4ErrVar.ret=LONG
+func.__vbaI4ErrVar.cc=stdcall
+
+__vbaI4Str=func
+func.__vbaI4Str.args=1
+func.__vbaI4Str.arg.0=BSTR,str
+func.__vbaI4Str.ret=LONG
+func.__vbaI4Str.cc=stdcall
+
+__vbaI4Var=func
+func.__vbaI4Var.args=1
+func.__vbaI4Var.arg.0=VARIANT *,var
+func.__vbaI4Var.ret=LONG
+func.__vbaI4Var.cc=stdcall
+
+__vbaInStr=func
+func.__vbaInStr.args=4
+func.__vbaInStr.arg.0=LONG,start
+func.__vbaInStr.arg.1=BSTR,str1
+func.__vbaInStr.arg.2=BSTR,str2
+func.__vbaInStr.arg.3=INT,compare_method
+func.__vbaInStr.ret=LONG
+func.__vbaInStr.cc=stdcall
+
+__vbaInStrB=func
+func.__vbaInStrB.args=4
+func.__vbaInStrB.arg.0=LONG,start
+func.__vbaInStrB.arg.1=BSTR,str1
+func.__vbaInStrB.arg.2=BSTR,str2
+func.__vbaInStrB.arg.3=INT,compare_method
+func.__vbaInStrB.ret=LONG
+func.__vbaInStrB.cc=stdcall
+
+__vbaInStrVar=func
+func.__vbaInStrVar.args=5
+func.__vbaInStrVar.arg.0=VARIANT *,result
+func.__vbaInStrVar.arg.1=LONG,start
+func.__vbaInStrVar.arg.2=VARIANT *,str1
+func.__vbaInStrVar.arg.3=VARIANT *,str2
+func.__vbaInStrVar.arg.4=INT,compare_method
+func.__vbaInStrVar.ret=VARIANT *
+func.__vbaInStrVar.cc=stdcall
+
+__vbaInStrVarB=func
+func.__vbaInStrVarB.args=5
+func.__vbaInStrVarB.arg.0=VARIANT *,result
+func.__vbaInStrVarB.arg.1=LONG,start
+func.__vbaInStrVarB.arg.2=VARIANT *,str1
+func.__vbaInStrVarB.arg.3=VARIANT *,str2
+func.__vbaInStrVarB.arg.4=INT,compare_method
+func.__vbaInStrVarB.ret=VARIANT *
+func.__vbaInStrVarB.cc=stdcall
+
+__vbaLateMemCall=func
+func.__vbaLateMemCall.args=3
+func.__vbaLateMemCall.arg.0=IUnknown *,obj
+func.__vbaLateMemCall.arg.1=BSTR,method_name
+func.__vbaLateMemCall.arg.2=INT,arg_count
+func.__vbaLateMemCall.ret=void
+func.__vbaLateMemCall.cc=cdecl
+
+__vbaLbound=func
+func.__vbaLbound.args=2
+func.__vbaLbound.arg.0=INT,dimension
+func.__vbaLbound.arg.1=SAFEARRAY *,psa
+func.__vbaLbound.ret=LONG
+func.__vbaLbound.cc=stdcall
+
+__vbaLenBstr=func
+func.__vbaLenBstr.args=1
+func.__vbaLenBstr.arg.0=BSTR,str
+func.__vbaLenBstr.ret=LONG
+func.__vbaLenBstr.cc=stdcall
+
+__vbaLenBstrB=func
+func.__vbaLenBstrB.args=1
+func.__vbaLenBstrB.arg.0=BSTR,str
+func.__vbaLenBstrB.ret=LONG
+func.__vbaLenBstrB.cc=stdcall
+
+__vbaLenVar=func
+func.__vbaLenVar.args=2
+func.__vbaLenVar.arg.0=VARIANT *,result
+func.__vbaLenVar.arg.1=VARIANT *,var
+func.__vbaLenVar.ret=VARIANT *
+func.__vbaLenVar.cc=stdcall
+
+__vbaLenVarB=func
+func.__vbaLenVarB.args=2
+func.__vbaLenVarB.arg.0=VARIANT *,result
+func.__vbaLenVarB.arg.1=VARIANT *,var
+func.__vbaLenVarB.ret=VARIANT *
+func.__vbaLenVarB.cc=stdcall
+
+__vbaLineInputStr=func
+func.__vbaLineInputStr.args=1
+func.__vbaLineInputStr.arg.0=UINT,file_number
+func.__vbaLineInputStr.ret=BSTR
+func.__vbaLineInputStr.cc=stdcall
+
+__vbaLineInputVar=func
+func.__vbaLineInputVar.args=2
+func.__vbaLineInputVar.arg.0=VARIANT *,result
+func.__vbaLineInputVar.arg.1=UINT,file_number
+func.__vbaLineInputVar.ret=VARIANT *
+func.__vbaLineInputVar.cc=stdcall
+
+__vbaLsetFixstr=func
+func.__vbaLsetFixstr.args=3
+func.__vbaLsetFixstr.arg.0=UINT,fixed_len
+func.__vbaLsetFixstr.arg.1=LPWSTR,dst
+func.__vbaLsetFixstr.arg.2=BSTR,src
+func.__vbaLsetFixstr.ret=void
+func.__vbaLsetFixstr.cc=stdcall
+
+__vbaNameFile=func
+func.__vbaNameFile.args=2
+func.__vbaNameFile.arg.0=BSTR,old_path
+func.__vbaNameFile.arg.1=BSTR,new_path
+func.__vbaNameFile.ret=void
+func.__vbaNameFile.cc=stdcall
+
+__vbaNew=func
+func.__vbaNew.args=1
+func.__vbaNew.arg.0=LPVOID,object_info
+func.__vbaNew.ret=IUnknown *
+func.__vbaNew.cc=stdcall
+
+__vbaNew2=func
+func.__vbaNew2.args=2
+func.__vbaNew2.arg.0=LPVOID,object_info
+func.__vbaNew2.arg.1=IUnknown **,ppv
+func.__vbaNew2.ret=HRESULT
+func.__vbaNew2.cc=stdcall
+
+__vbaObjAddref=func
+func.__vbaObjAddref.args=1
+func.__vbaObjAddref.arg.0=IUnknown *,obj
+func.__vbaObjAddref.ret=ULONG
+func.__vbaObjAddref.cc=stdcall
+
+__vbaObjIs=func
+func.__vbaObjIs.args=2
+func.__vbaObjIs.arg.0=IUnknown *,obj1
+func.__vbaObjIs.arg.1=IUnknown *,obj2
+func.__vbaObjIs.ret=SHORT
+func.__vbaObjIs.cc=stdcall
+
+__vbaObjSet=func
+func.__vbaObjSet.args=2
+func.__vbaObjSet.arg.0=IUnknown **,dst
+func.__vbaObjSet.arg.1=IUnknown *,src
+func.__vbaObjSet.ret=IUnknown *
+func.__vbaObjSet.cc=stdcall
+
+__vbaObjSetAddref=func
+func.__vbaObjSetAddref.args=2
+func.__vbaObjSetAddref.arg.0=IUnknown **,dst
+func.__vbaObjSetAddref.arg.1=IUnknown *,src
+func.__vbaObjSetAddref.ret=IUnknown *
+func.__vbaObjSetAddref.cc=stdcall
+
+__vbaObjVar=func
+func.__vbaObjVar.args=1
+func.__vbaObjVar.arg.0=VARIANT *,var
+func.__vbaObjVar.ret=IUnknown *
+func.__vbaObjVar.cc=stdcall
+
+__vbaOnError=func
+func.__vbaOnError.args=1
+func.__vbaOnError.arg.0=INT,line_num
+func.__vbaOnError.ret=INT
+func.__vbaOnError.cc=stdcall
+
+__vbaPut3=func
+func.__vbaPut3.args=3
+func.__vbaPut3.arg.0=UINT,size
+func.__vbaPut3.arg.1=LPCVOID,data
+func.__vbaPut3.arg.2=UINT,file_number
+func.__vbaPut3.ret=void
+func.__vbaPut3.cc=stdcall
+
+__vbaPut4=func
+func.__vbaPut4.args=4
+func.__vbaPut4.arg.0=UINT,size
+func.__vbaPut4.arg.1=LPCVOID,data
+func.__vbaPut4.arg.2=LONG,record_num
+func.__vbaPut4.arg.3=UINT,file_number
+func.__vbaPut4.ret=void
+func.__vbaPut4.cc=stdcall
+
+__vbaPutOwner3=func
+func.__vbaPutOwner3.args=3
+func.__vbaPutOwner3.arg.0=LPVOID,type_desc
+func.__vbaPutOwner3.arg.1=LPCVOID,data
+func.__vbaPutOwner3.arg.2=UINT,file_number
+func.__vbaPutOwner3.ret=void
+func.__vbaPutOwner3.cc=stdcall
+
+__vbaR4ErrVar=func
+func.__vbaR4ErrVar.args=1
+func.__vbaR4ErrVar.arg.0=VARIANT *,var
+func.__vbaR4ErrVar.ret=FLOAT
+func.__vbaR4ErrVar.cc=stdcall
+
+__vbaR4Str=func
+func.__vbaR4Str.args=1
+func.__vbaR4Str.arg.0=BSTR,str
+func.__vbaR4Str.ret=FLOAT
+func.__vbaR4Str.cc=stdcall
+
+__vbaR4Var=func
+func.__vbaR4Var.args=1
+func.__vbaR4Var.arg.0=VARIANT *,var
+func.__vbaR4Var.ret=FLOAT
+func.__vbaR4Var.cc=stdcall
+
+__vbaR8ErrVar=func
+func.__vbaR8ErrVar.args=1
+func.__vbaR8ErrVar.arg.0=VARIANT *,var
+func.__vbaR8ErrVar.ret=DOUBLE
+func.__vbaR8ErrVar.cc=stdcall
+
+__vbaR8Str=func
+func.__vbaR8Str.args=1
+func.__vbaR8Str.arg.0=BSTR,str
+func.__vbaR8Str.ret=DOUBLE
+func.__vbaR8Str.cc=stdcall
+
+__vbaR8Var=func
+func.__vbaR8Var.args=1
+func.__vbaR8Var.arg.0=VARIANT *,var
+func.__vbaR8Var.ret=DOUBLE
+func.__vbaR8Var.cc=stdcall
+
+__vbaRecAnsiToUni=func
+func.__vbaRecAnsiToUni.args=3
+func.__vbaRecAnsiToUni.arg.0=LPVOID,type_desc
+func.__vbaRecAnsiToUni.arg.1=LPVOID,dst_uni
+func.__vbaRecAnsiToUni.arg.2=LPVOID,src_ansi
+func.__vbaRecAnsiToUni.ret=HRESULT
+func.__vbaRecAnsiToUni.cc=stdcall
+
+__vbaRecUniToAnsi=func
+func.__vbaRecUniToAnsi.args=3
+func.__vbaRecUniToAnsi.arg.0=LPVOID,type_desc
+func.__vbaRecUniToAnsi.arg.1=LPVOID,dst_ansi
+func.__vbaRecUniToAnsi.arg.2=LPVOID,src_uni
+func.__vbaRecUniToAnsi.ret=HRESULT
+func.__vbaRecUniToAnsi.cc=stdcall
+
+__vbaRedim=func
+func.__vbaRedim.args=5
+func.__vbaRedim.arg.0=USHORT,flags
+func.__vbaRedim.arg.1=ULONG,elem_size
+func.__vbaRedim.arg.2=SAFEARRAY **,psa
+func.__vbaRedim.arg.3=LPVOID,arg
+func.__vbaRedim.arg.4=USHORT,dims
+func.__vbaRedim.ret=void
+func.__vbaRedim.cc=cdecl
+
+__vbaRedimPreserve=func
+func.__vbaRedimPreserve.args=5
+func.__vbaRedimPreserve.arg.0=USHORT,flags
+func.__vbaRedimPreserve.arg.1=ULONG,elem_size
+func.__vbaRedimPreserve.arg.2=SAFEARRAY **,psa
+func.__vbaRedimPreserve.arg.3=LPVOID,arg
+func.__vbaRedimPreserve.arg.4=USHORT,dims
+func.__vbaRedimPreserve.ret=void
+func.__vbaRedimPreserve.cc=cdecl
+
+__vbaRefVarAry=func
+func.__vbaRefVarAry.args=1
+func.__vbaRefVarAry.arg.0=VARIANT *,var
+func.__vbaRefVarAry.ret=SAFEARRAY **
+func.__vbaRefVarAry.cc=stdcall
+
+__vbaSetSystemError=func
+func.__vbaSetSystemError.args=0
+func.__vbaSetSystemError.ret=void
+func.__vbaSetSystemError.cc=stdcall
+
+__vbaStopExe=func
+func.__vbaStopExe.args=0
+func.__vbaStopExe.ret=void
+func.__vbaStopExe.cc=stdcall
+func.__vbaStopExe.noreturn=true
+
+__vbaStrBool=func
+func.__vbaStrBool.args=1
+func.__vbaStrBool.arg.0=SHORT,val
+func.__vbaStrBool.ret=BSTR
+func.__vbaStrBool.cc=stdcall
+
+__vbaStrCat=func
+func.__vbaStrCat.args=2
+func.__vbaStrCat.arg.0=BSTR,left
+func.__vbaStrCat.arg.1=BSTR,right
+func.__vbaStrCat.ret=BSTR
+func.__vbaStrCat.cc=stdcall
+
+__vbaStrCmp=func
+func.__vbaStrCmp.args=2
+func.__vbaStrCmp.arg.0=BSTR,str1
+func.__vbaStrCmp.arg.1=BSTR,str2
+func.__vbaStrCmp.ret=INT
+func.__vbaStrCmp.cc=stdcall
+
+__vbaStrComp=func
+func.__vbaStrComp.args=3
+func.__vbaStrComp.arg.0=INT,compare_method
+func.__vbaStrComp.arg.1=BSTR,str1
+func.__vbaStrComp.arg.2=BSTR,str2
+func.__vbaStrComp.ret=INT
+func.__vbaStrComp.cc=stdcall
+
+__vbaStrCopy=func
+func.__vbaStrCopy.args=2
+func.__vbaStrCopy.arg.0=BSTR *,dst
+func.__vbaStrCopy.arg.1=BSTR,src
+func.__vbaStrCopy.ret=BSTR
+func.__vbaStrCopy.cc=fastcall
+
+__vbaStrErrVarCopy=func
+func.__vbaStrErrVarCopy.args=1
+func.__vbaStrErrVarCopy.arg.0=VARIANT *,src
+func.__vbaStrErrVarCopy.ret=BSTR
+func.__vbaStrErrVarCopy.cc=stdcall
+
+__vbaStrFixstr=func
+func.__vbaStrFixstr.args=2
+func.__vbaStrFixstr.arg.0=UINT,fixed_len
+func.__vbaStrFixstr.arg.1=LPWSTR,src
+func.__vbaStrFixstr.ret=BSTR
+func.__vbaStrFixstr.cc=stdcall
+
+__vbaStrI2=func
+func.__vbaStrI2.args=1
+func.__vbaStrI2.arg.0=SHORT,val
+func.__vbaStrI2.ret=BSTR
+func.__vbaStrI2.cc=stdcall
+
+__vbaStrI4=func
+func.__vbaStrI4.args=1
+func.__vbaStrI4.arg.0=LONG,val
+func.__vbaStrI4.ret=BSTR
+func.__vbaStrI4.cc=stdcall
+
+__vbaStrLike=func
+func.__vbaStrLike.args=3
+func.__vbaStrLike.arg.0=BSTR,str
+func.__vbaStrLike.arg.1=BSTR,pattern
+func.__vbaStrLike.arg.2=INT,compare_method
+func.__vbaStrLike.ret=SHORT
+func.__vbaStrLike.cc=stdcall
+
+__vbaStrMove=func
+func.__vbaStrMove.args=2
+func.__vbaStrMove.arg.0=BSTR *,dst
+func.__vbaStrMove.arg.1=BSTR,src
+func.__vbaStrMove.ret=BSTR
+func.__vbaStrMove.cc=fastcall
+
+__vbaStrR4=func
+func.__vbaStrR4.args=1
+func.__vbaStrR4.arg.0=FLOAT,val
+func.__vbaStrR4.ret=BSTR
+func.__vbaStrR4.cc=stdcall
+
+__vbaStrR8=func
+func.__vbaStrR8.args=1
+func.__vbaStrR8.arg.0=DOUBLE,val
+func.__vbaStrR8.ret=BSTR
+func.__vbaStrR8.cc=stdcall
+
+__vbaStrTextCmp=func
+func.__vbaStrTextCmp.args=2
+func.__vbaStrTextCmp.arg.0=BSTR,str1
+func.__vbaStrTextCmp.arg.1=BSTR,str2
+func.__vbaStrTextCmp.ret=INT
+func.__vbaStrTextCmp.cc=stdcall
+
+__vbaStrTextLike=func
+func.__vbaStrTextLike.args=2
+func.__vbaStrTextLike.arg.0=BSTR,str
+func.__vbaStrTextLike.arg.1=BSTR,pattern
+func.__vbaStrTextLike.ret=SHORT
+func.__vbaStrTextLike.cc=stdcall
+
+__vbaStrToAnsi=func
+func.__vbaStrToAnsi.args=2
+func.__vbaStrToAnsi.arg.0=BSTR *,out_ansi
+func.__vbaStrToAnsi.arg.1=BSTR,src_unicode
+func.__vbaStrToAnsi.ret=LPSTR
+func.__vbaStrToAnsi.cc=stdcall
+
+__vbaStrToUnicode=func
+func.__vbaStrToUnicode.args=2
+func.__vbaStrToUnicode.arg.0=BSTR *,out_unicode
+func.__vbaStrToUnicode.arg.1=LPCSTR,src_ansi
+func.__vbaStrToUnicode.ret=BSTR
+func.__vbaStrToUnicode.cc=stdcall
+
+__vbaStrUI1=func
+func.__vbaStrUI1.args=1
+func.__vbaStrUI1.arg.0=BYTE,val
+func.__vbaStrUI1.ret=BSTR
+func.__vbaStrUI1.cc=stdcall
+
+__vbaStrVarCopy=func
+func.__vbaStrVarCopy.args=1
+func.__vbaStrVarCopy.arg.0=VARIANT *,src
+func.__vbaStrVarCopy.ret=BSTR
+func.__vbaStrVarCopy.cc=stdcall
+
+__vbaStrVarMove=func
+func.__vbaStrVarMove.args=1
+func.__vbaStrVarMove.arg.0=VARIANT *,src
+func.__vbaStrVarMove.ret=BSTR
+func.__vbaStrVarMove.cc=stdcall
+
+__vbaStrVarVal=func
+func.__vbaStrVarVal.args=2
+func.__vbaStrVarVal.arg.0=BSTR *,out_owned
+func.__vbaStrVarVal.arg.1=VARIANT *,src
+func.__vbaStrVarVal.ret=BSTR
+func.__vbaStrVarVal.cc=stdcall
+
+__vbaUI1ErrVar=func
+func.__vbaUI1ErrVar.args=1
+func.__vbaUI1ErrVar.arg.0=VARIANT *,var
+func.__vbaUI1ErrVar.ret=BYTE
+func.__vbaUI1ErrVar.cc=stdcall
+
+__vbaUI1I2=func
+func.__vbaUI1I2.args=1
+func.__vbaUI1I2.arg.0=SHORT,val
+func.__vbaUI1I2.ret=BYTE
+func.__vbaUI1I2.cc=fastcall
+
+__vbaUI1I4=func
+func.__vbaUI1I4.args=1
+func.__vbaUI1I4.arg.0=LONG,val
+func.__vbaUI1I4.ret=BYTE
+func.__vbaUI1I4.cc=fastcall
+
+__vbaUI1Str=func
+func.__vbaUI1Str.args=1
+func.__vbaUI1Str.arg.0=BSTR,str
+func.__vbaUI1Str.ret=BYTE
+func.__vbaUI1Str.cc=stdcall
+
+__vbaUI1Var=func
+func.__vbaUI1Var.args=1
+func.__vbaUI1Var.arg.0=VARIANT *,var
+func.__vbaUI1Var.ret=BYTE
+func.__vbaUI1Var.cc=stdcall
+
+__vbaUbound=func
+func.__vbaUbound.args=2
+func.__vbaUbound.arg.0=INT,dimension
+func.__vbaUbound.arg.1=SAFEARRAY *,psa
+func.__vbaUbound.ret=LONG
+func.__vbaUbound.cc=stdcall
+
+__vbaVarAbs=func
+func.__vbaVarAbs.args=2
+func.__vbaVarAbs.arg.0=VARIANT *,result
+func.__vbaVarAbs.arg.1=VARIANT *,src
+func.__vbaVarAbs.ret=VARIANT *
+func.__vbaVarAbs.cc=stdcall
+
+__vbaVarAdd=func
+func.__vbaVarAdd.args=3
+func.__vbaVarAdd.arg.0=VARIANT *,result
+func.__vbaVarAdd.arg.1=VARIANT *,lhs
+func.__vbaVarAdd.arg.2=VARIANT *,rhs
+func.__vbaVarAdd.ret=VARIANT *
+func.__vbaVarAdd.cc=stdcall
+
+__vbaVarAnd=func
+func.__vbaVarAnd.args=3
+func.__vbaVarAnd.arg.0=VARIANT *,result
+func.__vbaVarAnd.arg.1=VARIANT *,lhs
+func.__vbaVarAnd.arg.2=VARIANT *,rhs
+func.__vbaVarAnd.ret=VARIANT *
+func.__vbaVarAnd.cc=stdcall
+
+__vbaVarCat=func
+func.__vbaVarCat.args=3
+func.__vbaVarCat.arg.0=VARIANT *,result
+func.__vbaVarCat.arg.1=VARIANT *,lhs
+func.__vbaVarCat.arg.2=VARIANT *,rhs
+func.__vbaVarCat.ret=VARIANT *
+func.__vbaVarCat.cc=stdcall
+
+__vbaVarCmpEq=func
+func.__vbaVarCmpEq.args=3
+func.__vbaVarCmpEq.arg.0=VARIANT *,result
+func.__vbaVarCmpEq.arg.1=VARIANT *,lhs
+func.__vbaVarCmpEq.arg.2=VARIANT *,rhs
+func.__vbaVarCmpEq.ret=VARIANT *
+func.__vbaVarCmpEq.cc=stdcall
+
+__vbaVarCmpGe=func
+func.__vbaVarCmpGe.args=3
+func.__vbaVarCmpGe.arg.0=VARIANT *,result
+func.__vbaVarCmpGe.arg.1=VARIANT *,lhs
+func.__vbaVarCmpGe.arg.2=VARIANT *,rhs
+func.__vbaVarCmpGe.ret=VARIANT *
+func.__vbaVarCmpGe.cc=stdcall
+
+__vbaVarCmpGt=func
+func.__vbaVarCmpGt.args=3
+func.__vbaVarCmpGt.arg.0=VARIANT *,result
+func.__vbaVarCmpGt.arg.1=VARIANT *,lhs
+func.__vbaVarCmpGt.arg.2=VARIANT *,rhs
+func.__vbaVarCmpGt.ret=VARIANT *
+func.__vbaVarCmpGt.cc=stdcall
+
+__vbaVarCmpLe=func
+func.__vbaVarCmpLe.args=3
+func.__vbaVarCmpLe.arg.0=VARIANT *,result
+func.__vbaVarCmpLe.arg.1=VARIANT *,lhs
+func.__vbaVarCmpLe.arg.2=VARIANT *,rhs
+func.__vbaVarCmpLe.ret=VARIANT *
+func.__vbaVarCmpLe.cc=stdcall
+
+__vbaVarCmpLt=func
+func.__vbaVarCmpLt.args=3
+func.__vbaVarCmpLt.arg.0=VARIANT *,result
+func.__vbaVarCmpLt.arg.1=VARIANT *,lhs
+func.__vbaVarCmpLt.arg.2=VARIANT *,rhs
+func.__vbaVarCmpLt.ret=VARIANT *
+func.__vbaVarCmpLt.cc=stdcall
+
+__vbaVarCmpNe=func
+func.__vbaVarCmpNe.args=3
+func.__vbaVarCmpNe.arg.0=VARIANT *,result
+func.__vbaVarCmpNe.arg.1=VARIANT *,lhs
+func.__vbaVarCmpNe.arg.2=VARIANT *,rhs
+func.__vbaVarCmpNe.ret=VARIANT *
+func.__vbaVarCmpNe.cc=stdcall
+
+__vbaVarCopy=func
+func.__vbaVarCopy.args=2
+func.__vbaVarCopy.arg.0=VARIANT *,dst
+func.__vbaVarCopy.arg.1=VARIANT *,src
+func.__vbaVarCopy.ret=HRESULT
+func.__vbaVarCopy.cc=fastcall
+
+__vbaVarDiv=func
+func.__vbaVarDiv.args=3
+func.__vbaVarDiv.arg.0=VARIANT *,result
+func.__vbaVarDiv.arg.1=VARIANT *,lhs
+func.__vbaVarDiv.arg.2=VARIANT *,rhs
+func.__vbaVarDiv.ret=VARIANT *
+func.__vbaVarDiv.cc=stdcall
+
+__vbaVarDup=func
+func.__vbaVarDup.args=2
+func.__vbaVarDup.arg.0=VARIANT *,dst
+func.__vbaVarDup.arg.1=VARIANT *,src
+func.__vbaVarDup.ret=HRESULT
+func.__vbaVarDup.cc=fastcall
+
+__vbaVarEqv=func
+func.__vbaVarEqv.args=3
+func.__vbaVarEqv.arg.0=VARIANT *,result
+func.__vbaVarEqv.arg.1=VARIANT *,lhs
+func.__vbaVarEqv.arg.2=VARIANT *,rhs
+func.__vbaVarEqv.ret=VARIANT *
+func.__vbaVarEqv.cc=stdcall
+
+__vbaVarFix=func
+func.__vbaVarFix.args=2
+func.__vbaVarFix.arg.0=VARIANT *,result
+func.__vbaVarFix.arg.1=VARIANT *,src
+func.__vbaVarFix.ret=VARIANT *
+func.__vbaVarFix.cc=stdcall
+
+__vbaVarIdiv=func
+func.__vbaVarIdiv.args=3
+func.__vbaVarIdiv.arg.0=VARIANT *,result
+func.__vbaVarIdiv.arg.1=VARIANT *,lhs
+func.__vbaVarIdiv.arg.2=VARIANT *,rhs
+func.__vbaVarIdiv.ret=VARIANT *
+func.__vbaVarIdiv.cc=stdcall
+
+__vbaVarImp=func
+func.__vbaVarImp.args=3
+func.__vbaVarImp.arg.0=VARIANT *,result
+func.__vbaVarImp.arg.1=VARIANT *,lhs
+func.__vbaVarImp.arg.2=VARIANT *,rhs
+func.__vbaVarImp.ret=VARIANT *
+func.__vbaVarImp.cc=stdcall
+
+__vbaVarIndexLoad=func
+func.__vbaVarIndexLoad.args=2
+func.__vbaVarIndexLoad.arg.0=VARIANT *,result
+func.__vbaVarIndexLoad.arg.1=VARIANT *,array_var
+func.__vbaVarIndexLoad.ret=VARIANT *
+func.__vbaVarIndexLoad.cc=cdecl
+
+__vbaVarInt=func
+func.__vbaVarInt.args=2
+func.__vbaVarInt.arg.0=VARIANT *,result
+func.__vbaVarInt.arg.1=VARIANT *,src
+func.__vbaVarInt.ret=VARIANT *
+func.__vbaVarInt.cc=stdcall
+
+__vbaVarLateMemCallLd=func
+func.__vbaVarLateMemCallLd.args=4
+func.__vbaVarLateMemCallLd.arg.0=VARIANT *,result
+func.__vbaVarLateMemCallLd.arg.1=VARIANT *,obj
+func.__vbaVarLateMemCallLd.arg.2=BSTR,method_name
+func.__vbaVarLateMemCallLd.arg.3=INT,arg_count
+func.__vbaVarLateMemCallLd.ret=VARIANT *
+func.__vbaVarLateMemCallLd.cc=cdecl
+
+__vbaVarLateMemCallLdRf=func
+func.__vbaVarLateMemCallLdRf.args=4
+func.__vbaVarLateMemCallLdRf.arg.0=VARIANT *,result
+func.__vbaVarLateMemCallLdRf.arg.1=VARIANT *,obj
+func.__vbaVarLateMemCallLdRf.arg.2=BSTR,method_name
+func.__vbaVarLateMemCallLdRf.arg.3=INT,arg_count
+func.__vbaVarLateMemCallLdRf.ret=VARIANT *
+func.__vbaVarLateMemCallLdRf.cc=cdecl
+
+__vbaVarMod=func
+func.__vbaVarMod.args=3
+func.__vbaVarMod.arg.0=VARIANT *,result
+func.__vbaVarMod.arg.1=VARIANT *,lhs
+func.__vbaVarMod.arg.2=VARIANT *,rhs
+func.__vbaVarMod.ret=VARIANT *
+func.__vbaVarMod.cc=stdcall
+
+__vbaVarMove=func
+func.__vbaVarMove.args=2
+func.__vbaVarMove.arg.0=VARIANT *,dst
+func.__vbaVarMove.arg.1=VARIANT *,src
+func.__vbaVarMove.ret=VARIANT *
+func.__vbaVarMove.cc=fastcall
+
+__vbaVarMul=func
+func.__vbaVarMul.args=3
+func.__vbaVarMul.arg.0=VARIANT *,result
+func.__vbaVarMul.arg.1=VARIANT *,lhs
+func.__vbaVarMul.arg.2=VARIANT *,rhs
+func.__vbaVarMul.ret=VARIANT *
+func.__vbaVarMul.cc=stdcall
+
+__vbaVarNeg=func
+func.__vbaVarNeg.args=2
+func.__vbaVarNeg.arg.0=VARIANT *,result
+func.__vbaVarNeg.arg.1=VARIANT *,src
+func.__vbaVarNeg.ret=VARIANT *
+func.__vbaVarNeg.cc=stdcall
+
+__vbaVarNot=func
+func.__vbaVarNot.args=2
+func.__vbaVarNot.arg.0=VARIANT *,result
+func.__vbaVarNot.arg.1=VARIANT *,src
+func.__vbaVarNot.ret=VARIANT *
+func.__vbaVarNot.cc=stdcall
+
+__vbaVarOr=func
+func.__vbaVarOr.args=3
+func.__vbaVarOr.arg.0=VARIANT *,result
+func.__vbaVarOr.arg.1=VARIANT *,lhs
+func.__vbaVarOr.arg.2=VARIANT *,rhs
+func.__vbaVarOr.ret=VARIANT *
+func.__vbaVarOr.cc=stdcall
+
+__vbaVarPow=func
+func.__vbaVarPow.args=3
+func.__vbaVarPow.arg.0=VARIANT *,result
+func.__vbaVarPow.arg.1=VARIANT *,lhs
+func.__vbaVarPow.arg.2=VARIANT *,rhs
+func.__vbaVarPow.ret=VARIANT *
+func.__vbaVarPow.cc=stdcall
+
+__vbaVarSetObj=func
+func.__vbaVarSetObj.args=2
+func.__vbaVarSetObj.arg.0=VARIANT *,dst
+func.__vbaVarSetObj.arg.1=IUnknown *,src
+func.__vbaVarSetObj.ret=void
+func.__vbaVarSetObj.cc=stdcall
+
+__vbaVarSetObjAddref=func
+func.__vbaVarSetObjAddref.args=2
+func.__vbaVarSetObjAddref.arg.0=VARIANT *,dst
+func.__vbaVarSetObjAddref.arg.1=IUnknown *,src
+func.__vbaVarSetObjAddref.ret=void
+func.__vbaVarSetObjAddref.cc=stdcall
+
+__vbaVarSetVar=func
+func.__vbaVarSetVar.args=2
+func.__vbaVarSetVar.arg.0=VARIANT *,dst
+func.__vbaVarSetVar.arg.1=VARIANT *,src
+func.__vbaVarSetVar.ret=void
+func.__vbaVarSetVar.cc=stdcall
+
+__vbaVarSub=func
+func.__vbaVarSub.args=3
+func.__vbaVarSub.arg.0=VARIANT *,result
+func.__vbaVarSub.arg.1=VARIANT *,lhs
+func.__vbaVarSub.arg.2=VARIANT *,rhs
+func.__vbaVarSub.ret=VARIANT *
+func.__vbaVarSub.cc=stdcall
+
+__vbaVarTextCmpEq=func
+func.__vbaVarTextCmpEq.args=3
+func.__vbaVarTextCmpEq.arg.0=VARIANT *,result
+func.__vbaVarTextCmpEq.arg.1=VARIANT *,lhs
+func.__vbaVarTextCmpEq.arg.2=VARIANT *,rhs
+func.__vbaVarTextCmpEq.ret=VARIANT *
+func.__vbaVarTextCmpEq.cc=stdcall
+
+__vbaVarTextCmpGe=func
+func.__vbaVarTextCmpGe.args=3
+func.__vbaVarTextCmpGe.arg.0=VARIANT *,result
+func.__vbaVarTextCmpGe.arg.1=VARIANT *,lhs
+func.__vbaVarTextCmpGe.arg.2=VARIANT *,rhs
+func.__vbaVarTextCmpGe.ret=VARIANT *
+func.__vbaVarTextCmpGe.cc=stdcall
+
+__vbaVarTextCmpGt=func
+func.__vbaVarTextCmpGt.args=3
+func.__vbaVarTextCmpGt.arg.0=VARIANT *,result
+func.__vbaVarTextCmpGt.arg.1=VARIANT *,lhs
+func.__vbaVarTextCmpGt.arg.2=VARIANT *,rhs
+func.__vbaVarTextCmpGt.ret=VARIANT *
+func.__vbaVarTextCmpGt.cc=stdcall
+
+__vbaVarTextCmpLe=func
+func.__vbaVarTextCmpLe.args=3
+func.__vbaVarTextCmpLe.arg.0=VARIANT *,result
+func.__vbaVarTextCmpLe.arg.1=VARIANT *,lhs
+func.__vbaVarTextCmpLe.arg.2=VARIANT *,rhs
+func.__vbaVarTextCmpLe.ret=VARIANT *
+func.__vbaVarTextCmpLe.cc=stdcall
+
+__vbaVarTextCmpLt=func
+func.__vbaVarTextCmpLt.args=3
+func.__vbaVarTextCmpLt.arg.0=VARIANT *,result
+func.__vbaVarTextCmpLt.arg.1=VARIANT *,lhs
+func.__vbaVarTextCmpLt.arg.2=VARIANT *,rhs
+func.__vbaVarTextCmpLt.ret=VARIANT *
+func.__vbaVarTextCmpLt.cc=stdcall
+
+__vbaVarTextCmpNe=func
+func.__vbaVarTextCmpNe.args=3
+func.__vbaVarTextCmpNe.arg.0=VARIANT *,result
+func.__vbaVarTextCmpNe.arg.1=VARIANT *,lhs
+func.__vbaVarTextCmpNe.arg.2=VARIANT *,rhs
+func.__vbaVarTextCmpNe.ret=VARIANT *
+func.__vbaVarTextCmpNe.cc=stdcall
+
+__vbaVarTextTstEq=func
+func.__vbaVarTextTstEq.args=2
+func.__vbaVarTextTstEq.arg.0=VARIANT *,lhs
+func.__vbaVarTextTstEq.arg.1=VARIANT *,rhs
+func.__vbaVarTextTstEq.ret=SHORT
+func.__vbaVarTextTstEq.cc=stdcall
+
+__vbaVarTextTstGe=func
+func.__vbaVarTextTstGe.args=2
+func.__vbaVarTextTstGe.arg.0=VARIANT *,lhs
+func.__vbaVarTextTstGe.arg.1=VARIANT *,rhs
+func.__vbaVarTextTstGe.ret=SHORT
+func.__vbaVarTextTstGe.cc=stdcall
+
+__vbaVarTextTstGt=func
+func.__vbaVarTextTstGt.args=2
+func.__vbaVarTextTstGt.arg.0=VARIANT *,lhs
+func.__vbaVarTextTstGt.arg.1=VARIANT *,rhs
+func.__vbaVarTextTstGt.ret=SHORT
+func.__vbaVarTextTstGt.cc=stdcall
+
+__vbaVarTextTstLe=func
+func.__vbaVarTextTstLe.args=2
+func.__vbaVarTextTstLe.arg.0=VARIANT *,lhs
+func.__vbaVarTextTstLe.arg.1=VARIANT *,rhs
+func.__vbaVarTextTstLe.ret=SHORT
+func.__vbaVarTextTstLe.cc=stdcall
+
+__vbaVarTextTstLt=func
+func.__vbaVarTextTstLt.args=2
+func.__vbaVarTextTstLt.arg.0=VARIANT *,lhs
+func.__vbaVarTextTstLt.arg.1=VARIANT *,rhs
+func.__vbaVarTextTstLt.ret=SHORT
+func.__vbaVarTextTstLt.cc=stdcall
+
+__vbaVarTextTstNe=func
+func.__vbaVarTextTstNe.args=2
+func.__vbaVarTextTstNe.arg.0=VARIANT *,lhs
+func.__vbaVarTextTstNe.arg.1=VARIANT *,rhs
+func.__vbaVarTextTstNe.ret=SHORT
+func.__vbaVarTextTstNe.cc=stdcall
+
+__vbaVarTstEq=func
+func.__vbaVarTstEq.args=2
+func.__vbaVarTstEq.arg.0=VARIANT *,lhs
+func.__vbaVarTstEq.arg.1=VARIANT *,rhs
+func.__vbaVarTstEq.ret=SHORT
+func.__vbaVarTstEq.cc=stdcall
+
+__vbaVarTstGe=func
+func.__vbaVarTstGe.args=2
+func.__vbaVarTstGe.arg.0=VARIANT *,lhs
+func.__vbaVarTstGe.arg.1=VARIANT *,rhs
+func.__vbaVarTstGe.ret=SHORT
+func.__vbaVarTstGe.cc=stdcall
+
+__vbaVarTstGt=func
+func.__vbaVarTstGt.args=2
+func.__vbaVarTstGt.arg.0=VARIANT *,lhs
+func.__vbaVarTstGt.arg.1=VARIANT *,rhs
+func.__vbaVarTstGt.ret=SHORT
+func.__vbaVarTstGt.cc=stdcall
+
+__vbaVarTstLe=func
+func.__vbaVarTstLe.args=2
+func.__vbaVarTstLe.arg.0=VARIANT *,lhs
+func.__vbaVarTstLe.arg.1=VARIANT *,rhs
+func.__vbaVarTstLe.ret=SHORT
+func.__vbaVarTstLe.cc=stdcall
+
+__vbaVarTstLt=func
+func.__vbaVarTstLt.args=2
+func.__vbaVarTstLt.arg.0=VARIANT *,lhs
+func.__vbaVarTstLt.arg.1=VARIANT *,rhs
+func.__vbaVarTstLt.ret=SHORT
+func.__vbaVarTstLt.cc=stdcall
+
+__vbaVarTstNe=func
+func.__vbaVarTstNe.args=2
+func.__vbaVarTstNe.arg.0=VARIANT *,lhs
+func.__vbaVarTstNe.arg.1=VARIANT *,rhs
+func.__vbaVarTstNe.ret=SHORT
+func.__vbaVarTstNe.cc=stdcall
+
+__vbaVarXor=func
+func.__vbaVarXor.args=3
+func.__vbaVarXor.arg.0=VARIANT *,result
+func.__vbaVarXor.arg.1=VARIANT *,lhs
+func.__vbaVarXor.arg.2=VARIANT *,rhs
+func.__vbaVarXor.ret=VARIANT *
+func.__vbaVarXor.cc=stdcall
+
+__vbaVargVarMove=func
+func.__vbaVargVarMove.args=2
+func.__vbaVargVarMove.arg.0=VARIANT *,dst
+func.__vbaVargVarMove.arg.1=VARIANT *,src
+func.__vbaVargVarMove.ret=VARIANT *
+func.__vbaVargVarMove.cc=fastcall
+
+rtcAnsiValueBstr=func
+func.rtcAnsiValueBstr.args=1
+func.rtcAnsiValueBstr.arg.0=BSTR,str
+func.rtcAnsiValueBstr.ret=SHORT
+func.rtcAnsiValueBstr.cc=stdcall
+
+rtcAppActivate=func
+func.rtcAppActivate.args=2
+func.rtcAppActivate.arg.0=VARIANT *,title
+func.rtcAppActivate.arg.1=VARIANT *,wait
+func.rtcAppActivate.ret=void
+func.rtcAppActivate.cc=stdcall
+
+rtcAtn=func
+func.rtcAtn.args=1
+func.rtcAtn.arg.0=DOUBLE,val
+func.rtcAtn.ret=DOUBLE
+func.rtcAtn.cc=stdcall
+
+rtcBeep=func
+func.rtcBeep.args=0
+func.rtcBeep.ret=void
+func.rtcBeep.cc=stdcall
+
+rtcBstrFromAnsi=func
+func.rtcBstrFromAnsi.args=1
+func.rtcBstrFromAnsi.arg.0=INT,char_code
+func.rtcBstrFromAnsi.ret=BSTR
+func.rtcBstrFromAnsi.cc=stdcall
+
+rtcBstrFromChar=func
+func.rtcBstrFromChar.args=1
+func.rtcBstrFromChar.arg.0=INT,char_code
+func.rtcBstrFromChar.ret=BSTR
+func.rtcBstrFromChar.cc=stdcall
+
+rtcChangeDir=func
+func.rtcChangeDir.args=1
+func.rtcChangeDir.arg.0=VARIANT *,path
+func.rtcChangeDir.ret=void
+func.rtcChangeDir.cc=stdcall
+
+rtcChangeDrive=func
+func.rtcChangeDrive.args=1
+func.rtcChangeDrive.arg.0=VARIANT *,drive
+func.rtcChangeDrive.ret=void
+func.rtcChangeDrive.cc=stdcall
+
+rtcCommandBstr=func
+func.rtcCommandBstr.args=0
+func.rtcCommandBstr.ret=BSTR
+func.rtcCommandBstr.cc=stdcall
+
+rtcCommandVar=func
+func.rtcCommandVar.args=1
+func.rtcCommandVar.arg.0=VARIANT *,result
+func.rtcCommandVar.ret=VARIANT *
+func.rtcCommandVar.cc=stdcall
+
+rtcCos=func
+func.rtcCos.args=1
+func.rtcCos.arg.0=DOUBLE,val
+func.rtcCos.ret=DOUBLE
+func.rtcCos.cc=stdcall
+
+rtcCreateObject2=func
+func.rtcCreateObject2.args=3
+func.rtcCreateObject2.arg.0=VARIANT *,result
+func.rtcCreateObject2.arg.1=BSTR,prog_id
+func.rtcCreateObject2.arg.2=BSTR,server_name
+func.rtcCreateObject2.ret=HRESULT
+func.rtcCreateObject2.cc=stdcall
+
+rtcCurrentDir=func
+func.rtcCurrentDir.args=2
+func.rtcCurrentDir.arg.0=VARIANT *,result
+func.rtcCurrentDir.arg.1=VARIANT *,drive
+func.rtcCurrentDir.ret=VARIANT *
+func.rtcCurrentDir.cc=stdcall
+
+rtcCurrentDirBstr=func
+func.rtcCurrentDirBstr.args=1
+func.rtcCurrentDirBstr.arg.0=VARIANT *,drive
+func.rtcCurrentDirBstr.ret=BSTR
+func.rtcCurrentDirBstr.cc=stdcall
+
+rtcDir=func
+func.rtcDir.args=2
+func.rtcDir.arg.0=VARIANT *,pathname
+func.rtcDir.arg.1=INT,attributes
+func.rtcDir.ret=BSTR
+func.rtcDir.cc=stdcall
+
+rtcDoEvents=func
+func.rtcDoEvents.args=0
+func.rtcDoEvents.ret=SHORT
+func.rtcDoEvents.cc=stdcall
+
+rtcEndOfFile=func
+func.rtcEndOfFile.args=1
+func.rtcEndOfFile.arg.0=UINT,file_number
+func.rtcEndOfFile.ret=SHORT
+func.rtcEndOfFile.cc=stdcall
+
+rtcEnvironBstr=func
+func.rtcEnvironBstr.args=1
+func.rtcEnvironBstr.arg.0=VARIANT *,env_var
+func.rtcEnvironBstr.ret=BSTR
+func.rtcEnvironBstr.cc=stdcall
+
+rtcEnvironVar=func
+func.rtcEnvironVar.args=2
+func.rtcEnvironVar.arg.0=VARIANT *,result
+func.rtcEnvironVar.arg.1=VARIANT *,env_var
+func.rtcEnvironVar.ret=VARIANT *
+func.rtcEnvironVar.cc=stdcall
+
+rtcExp=func
+func.rtcExp.args=1
+func.rtcExp.arg.0=DOUBLE,val
+func.rtcExp.ret=DOUBLE
+func.rtcExp.cc=stdcall
+
+rtcFileCopy=func
+func.rtcFileCopy.args=2
+func.rtcFileCopy.arg.0=BSTR,source
+func.rtcFileCopy.arg.1=BSTR,destination
+func.rtcFileCopy.ret=void
+func.rtcFileCopy.cc=stdcall
+
+rtcFileDateTime=func
+func.rtcFileDateTime.args=2
+func.rtcFileDateTime.arg.0=VARIANT *,result
+func.rtcFileDateTime.arg.1=BSTR,pathname
+func.rtcFileDateTime.ret=VARIANT *
+func.rtcFileDateTime.cc=stdcall
+
+rtcFileLen=func
+func.rtcFileLen.args=1
+func.rtcFileLen.arg.0=BSTR,pathname
+func.rtcFileLen.ret=LONG
+func.rtcFileLen.cc=stdcall
+
+rtcFileLength=func
+func.rtcFileLength.args=1
+func.rtcFileLength.arg.0=UINT,file_number
+func.rtcFileLength.ret=LONG
+func.rtcFileLength.cc=stdcall
+
+rtcFileReset=func
+func.rtcFileReset.args=0
+func.rtcFileReset.ret=void
+func.rtcFileReset.cc=stdcall
+
+rtcFreeFile=func
+func.rtcFreeFile.args=1
+func.rtcFreeFile.arg.0=VARIANT *,range_number
+func.rtcFreeFile.ret=SHORT
+func.rtcFreeFile.cc=stdcall
+
+rtcGetFileAttr=func
+func.rtcGetFileAttr.args=1
+func.rtcGetFileAttr.arg.0=BSTR,pathname
+func.rtcGetFileAttr.ret=INT
+func.rtcGetFileAttr.cc=stdcall
+
+rtcGetObject=func
+func.rtcGetObject.args=3
+func.rtcGetObject.arg.0=VARIANT *,result
+func.rtcGetObject.arg.1=VARIANT *,pathname
+func.rtcGetObject.arg.2=VARIANT *,class_name
+func.rtcGetObject.ret=HRESULT
+func.rtcGetObject.cc=stdcall
+
+rtcGetPresentDate=func
+func.rtcGetPresentDate.args=1
+func.rtcGetPresentDate.arg.0=VARIANT *,result
+func.rtcGetPresentDate.ret=void
+func.rtcGetPresentDate.cc=stdcall
+
+rtcGetTimer=func
+func.rtcGetTimer.args=0
+func.rtcGetTimer.ret=FLOAT
+func.rtcGetTimer.cc=stdcall
+
+rtcHexBstrFromVar=func
+func.rtcHexBstrFromVar.args=1
+func.rtcHexBstrFromVar.arg.0=VARIANT *,var
+func.rtcHexBstrFromVar.ret=BSTR
+func.rtcHexBstrFromVar.cc=stdcall
+
+rtcHexVarFromVar=func
+func.rtcHexVarFromVar.args=2
+func.rtcHexVarFromVar.arg.0=VARIANT *,result
+func.rtcHexVarFromVar.arg.1=VARIANT *,var
+func.rtcHexVarFromVar.ret=VARIANT *
+func.rtcHexVarFromVar.cc=stdcall
+
+rtcImmediateIf=func
+func.rtcImmediateIf.args=4
+func.rtcImmediateIf.arg.0=VARIANT *,result
+func.rtcImmediateIf.arg.1=VARIANT *,cond
+func.rtcImmediateIf.arg.2=VARIANT *,true_part
+func.rtcImmediateIf.arg.3=VARIANT *,false_part
+func.rtcImmediateIf.ret=VARIANT *
+func.rtcImmediateIf.cc=stdcall
+
+rtcInStrRev=func
+func.rtcInStrRev.args=4
+func.rtcInStrRev.arg.0=BSTR,str_check
+func.rtcInStrRev.arg.1=BSTR,str_match
+func.rtcInStrRev.arg.2=LONG,start
+func.rtcInStrRev.arg.3=INT,compare_method
+func.rtcInStrRev.ret=LONG
+func.rtcInStrRev.cc=stdcall
+
+rtcInputBox=func
+func.rtcInputBox.args=7
+func.rtcInputBox.arg.0=VARIANT *,prompt
+func.rtcInputBox.arg.1=VARIANT *,title
+func.rtcInputBox.arg.2=VARIANT *,default_val
+func.rtcInputBox.arg.3=VARIANT *,x_pos
+func.rtcInputBox.arg.4=VARIANT *,y_pos
+func.rtcInputBox.arg.5=VARIANT *,help_file
+func.rtcInputBox.arg.6=VARIANT *,help_context
+func.rtcInputBox.ret=BSTR
+func.rtcInputBox.cc=stdcall
+
+rtcIsArray=func
+func.rtcIsArray.args=1
+func.rtcIsArray.arg.0=VARIANT *,var
+func.rtcIsArray.ret=SHORT
+func.rtcIsArray.cc=stdcall
+
+rtcIsDate=func
+func.rtcIsDate.args=1
+func.rtcIsDate.arg.0=VARIANT *,var
+func.rtcIsDate.ret=SHORT
+func.rtcIsDate.cc=stdcall
+
+rtcIsEmpty=func
+func.rtcIsEmpty.args=1
+func.rtcIsEmpty.arg.0=VARIANT *,var
+func.rtcIsEmpty.ret=SHORT
+func.rtcIsEmpty.cc=stdcall
+
+rtcIsError=func
+func.rtcIsError.args=1
+func.rtcIsError.arg.0=VARIANT *,var
+func.rtcIsError.ret=SHORT
+func.rtcIsError.cc=stdcall
+
+rtcIsMissing=func
+func.rtcIsMissing.args=1
+func.rtcIsMissing.arg.0=VARIANT *,var
+func.rtcIsMissing.ret=SHORT
+func.rtcIsMissing.cc=stdcall
+
+rtcIsNull=func
+func.rtcIsNull.args=1
+func.rtcIsNull.arg.0=VARIANT *,var
+func.rtcIsNull.ret=SHORT
+func.rtcIsNull.cc=stdcall
+
+rtcIsNumeric=func
+func.rtcIsNumeric.args=1
+func.rtcIsNumeric.arg.0=VARIANT *,var
+func.rtcIsNumeric.ret=SHORT
+func.rtcIsNumeric.cc=stdcall
+
+rtcIsObject=func
+func.rtcIsObject.args=1
+func.rtcIsObject.arg.0=VARIANT *,var
+func.rtcIsObject.ret=SHORT
+func.rtcIsObject.cc=stdcall
+
+rtcJoin=func
+func.rtcJoin.args=2
+func.rtcJoin.arg.0=VARIANT *,src_array
+func.rtcJoin.arg.1=VARIANT *,delim
+func.rtcJoin.ret=BSTR
+func.rtcJoin.cc=stdcall
+
+rtcKillFiles=func
+func.rtcKillFiles.args=1
+func.rtcKillFiles.arg.0=VARIANT *,pathname
+func.rtcKillFiles.ret=void
+func.rtcKillFiles.cc=stdcall
+
+rtcLeftBstr=func
+func.rtcLeftBstr.args=2
+func.rtcLeftBstr.arg.0=BSTR,str
+func.rtcLeftBstr.arg.1=LONG,length
+func.rtcLeftBstr.ret=BSTR
+func.rtcLeftBstr.cc=stdcall
+
+rtcLeftCharBstr=func
+func.rtcLeftCharBstr.args=2
+func.rtcLeftCharBstr.arg.0=BSTR,str
+func.rtcLeftCharBstr.arg.1=LONG,length
+func.rtcLeftCharBstr.ret=BSTR
+func.rtcLeftCharBstr.cc=stdcall
+
+rtcLeftCharVar=func
+func.rtcLeftCharVar.args=3
+func.rtcLeftCharVar.arg.0=VARIANT *,result
+func.rtcLeftCharVar.arg.1=VARIANT *,str
+func.rtcLeftCharVar.arg.2=LONG,length
+func.rtcLeftCharVar.ret=VARIANT *
+func.rtcLeftCharVar.cc=stdcall
+
+rtcLeftTrimBstr=func
+func.rtcLeftTrimBstr.args=1
+func.rtcLeftTrimBstr.arg.0=BSTR,str
+func.rtcLeftTrimBstr.ret=BSTR
+func.rtcLeftTrimBstr.cc=stdcall
+
+rtcLeftTrimVar=func
+func.rtcLeftTrimVar.args=2
+func.rtcLeftTrimVar.arg.0=VARIANT *,result
+func.rtcLeftTrimVar.arg.1=VARIANT *,str
+func.rtcLeftTrimVar.ret=VARIANT *
+func.rtcLeftTrimVar.cc=stdcall
+
+rtcLeftVar=func
+func.rtcLeftVar.args=3
+func.rtcLeftVar.arg.0=VARIANT *,result
+func.rtcLeftVar.arg.1=VARIANT *,str
+func.rtcLeftVar.arg.2=LONG,length
+func.rtcLeftVar.ret=VARIANT *
+func.rtcLeftVar.cc=stdcall
+
+rtcLog=func
+func.rtcLog.args=1
+func.rtcLog.arg.0=DOUBLE,val
+func.rtcLog.ret=DOUBLE
+func.rtcLog.cc=stdcall
+
+rtcLowerCaseBstr=func
+func.rtcLowerCaseBstr.args=1
+func.rtcLowerCaseBstr.arg.0=BSTR,str
+func.rtcLowerCaseBstr.ret=BSTR
+func.rtcLowerCaseBstr.cc=stdcall
+
+rtcLowerCaseVar=func
+func.rtcLowerCaseVar.args=2
+func.rtcLowerCaseVar.arg.0=VARIANT *,result
+func.rtcLowerCaseVar.arg.1=VARIANT *,str
+func.rtcLowerCaseVar.ret=VARIANT *
+func.rtcLowerCaseVar.cc=stdcall
+
+rtcMakeDir=func
+func.rtcMakeDir.args=1
+func.rtcMakeDir.arg.0=VARIANT *,path
+func.rtcMakeDir.ret=void
+func.rtcMakeDir.cc=stdcall
+
+rtcMidBstr=func
+func.rtcMidBstr.args=3
+func.rtcMidBstr.arg.0=BSTR,str
+func.rtcMidBstr.arg.1=LONG,start
+func.rtcMidBstr.arg.2=VARIANT *,length
+func.rtcMidBstr.ret=BSTR
+func.rtcMidBstr.cc=stdcall
+
+rtcMidCharBstr=func
+func.rtcMidCharBstr.args=3
+func.rtcMidCharBstr.arg.0=BSTR,str
+func.rtcMidCharBstr.arg.1=LONG,start
+func.rtcMidCharBstr.arg.2=VARIANT *,length
+func.rtcMidCharBstr.ret=BSTR
+func.rtcMidCharBstr.cc=stdcall
+
+rtcMidCharVar=func
+func.rtcMidCharVar.args=4
+func.rtcMidCharVar.arg.0=VARIANT *,result
+func.rtcMidCharVar.arg.1=VARIANT *,str
+func.rtcMidCharVar.arg.2=LONG,start
+func.rtcMidCharVar.arg.3=VARIANT *,length
+func.rtcMidCharVar.ret=VARIANT *
+func.rtcMidCharVar.cc=stdcall
+
+rtcMidVar=func
+func.rtcMidVar.args=4
+func.rtcMidVar.arg.0=VARIANT *,result
+func.rtcMidVar.arg.1=VARIANT *,str
+func.rtcMidVar.arg.2=LONG,start
+func.rtcMidVar.arg.3=VARIANT *,length
+func.rtcMidVar.ret=VARIANT *
+func.rtcMidVar.cc=stdcall
+
+rtcMsgBox=func
+func.rtcMsgBox.args=5
+func.rtcMsgBox.arg.0=VARIANT *,prompt
+func.rtcMsgBox.arg.1=UINT,buttons
+func.rtcMsgBox.arg.2=VARIANT *,title
+func.rtcMsgBox.arg.3=VARIANT *,help_file
+func.rtcMsgBox.arg.4=VARIANT *,help_context
+func.rtcMsgBox.ret=INT
+func.rtcMsgBox.cc=stdcall
+
+rtcOctBstrFromVar=func
+func.rtcOctBstrFromVar.args=1
+func.rtcOctBstrFromVar.arg.0=VARIANT *,var
+func.rtcOctBstrFromVar.ret=BSTR
+func.rtcOctBstrFromVar.cc=stdcall
+
+rtcOctVarFromVar=func
+func.rtcOctVarFromVar.args=2
+func.rtcOctVarFromVar.arg.0=VARIANT *,result
+func.rtcOctVarFromVar.arg.1=VARIANT *,var
+func.rtcOctVarFromVar.ret=VARIANT *
+func.rtcOctVarFromVar.cc=stdcall
+
+rtcR8ValFromBstr=func
+func.rtcR8ValFromBstr.args=1
+func.rtcR8ValFromBstr.arg.0=BSTR,str
+func.rtcR8ValFromBstr.ret=DOUBLE
+func.rtcR8ValFromBstr.cc=stdcall
+
+rtcRandomNext=func
+func.rtcRandomNext.args=1
+func.rtcRandomNext.arg.0=VARIANT *,number
+func.rtcRandomNext.ret=FLOAT
+func.rtcRandomNext.cc=stdcall
+
+rtcRandomize=func
+func.rtcRandomize.args=1
+func.rtcRandomize.arg.0=VARIANT *,seed
+func.rtcRandomize.ret=void
+func.rtcRandomize.cc=stdcall
+
+rtcRemoveDir=func
+func.rtcRemoveDir.args=1
+func.rtcRemoveDir.arg.0=VARIANT *,path
+func.rtcRemoveDir.ret=void
+func.rtcRemoveDir.cc=stdcall
+
+rtcReplace=func
+func.rtcReplace.args=6
+func.rtcReplace.arg.0=BSTR,expr
+func.rtcReplace.arg.1=BSTR,find
+func.rtcReplace.arg.2=BSTR,replace
+func.rtcReplace.arg.3=LONG,start
+func.rtcReplace.arg.4=LONG,count
+func.rtcReplace.arg.5=INT,compare_method
+func.rtcReplace.ret=BSTR
+func.rtcReplace.cc=stdcall
+
+rtcRgb=func
+func.rtcRgb.args=3
+func.rtcRgb.arg.0=INT,red
+func.rtcRgb.arg.1=INT,green
+func.rtcRgb.arg.2=INT,blue
+func.rtcRgb.ret=LONG
+func.rtcRgb.cc=stdcall
+
+rtcRightBstr=func
+func.rtcRightBstr.args=2
+func.rtcRightBstr.arg.0=BSTR,str
+func.rtcRightBstr.arg.1=LONG,length
+func.rtcRightBstr.ret=BSTR
+func.rtcRightBstr.cc=stdcall
+
+rtcRightCharBstr=func
+func.rtcRightCharBstr.args=2
+func.rtcRightCharBstr.arg.0=BSTR,str
+func.rtcRightCharBstr.arg.1=LONG,length
+func.rtcRightCharBstr.ret=BSTR
+func.rtcRightCharBstr.cc=stdcall
+
+rtcRightCharVar=func
+func.rtcRightCharVar.args=3
+func.rtcRightCharVar.arg.0=VARIANT *,result
+func.rtcRightCharVar.arg.1=VARIANT *,str
+func.rtcRightCharVar.arg.2=LONG,length
+func.rtcRightCharVar.ret=VARIANT *
+func.rtcRightCharVar.cc=stdcall
+
+rtcRightTrimBstr=func
+func.rtcRightTrimBstr.args=1
+func.rtcRightTrimBstr.arg.0=BSTR,str
+func.rtcRightTrimBstr.ret=BSTR
+func.rtcRightTrimBstr.cc=stdcall
+
+rtcRightTrimVar=func
+func.rtcRightTrimVar.args=2
+func.rtcRightTrimVar.arg.0=VARIANT *,result
+func.rtcRightTrimVar.arg.1=VARIANT *,str
+func.rtcRightTrimVar.ret=VARIANT *
+func.rtcRightTrimVar.cc=stdcall
+
+rtcRightVar=func
+func.rtcRightVar.args=3
+func.rtcRightVar.arg.0=VARIANT *,result
+func.rtcRightVar.arg.1=VARIANT *,str
+func.rtcRightVar.arg.2=LONG,length
+func.rtcRightVar.ret=VARIANT *
+func.rtcRightVar.cc=stdcall
+
+rtcSaveSetting=func
+func.rtcSaveSetting.args=4
+func.rtcSaveSetting.arg.0=BSTR,app_name
+func.rtcSaveSetting.arg.1=BSTR,section
+func.rtcSaveSetting.arg.2=BSTR,key
+func.rtcSaveSetting.arg.3=BSTR,setting
+func.rtcSaveSetting.ret=void
+func.rtcSaveSetting.cc=stdcall
+
+rtcSendKeys=func
+func.rtcSendKeys.args=2
+func.rtcSendKeys.arg.0=BSTR,keys
+func.rtcSendKeys.arg.1=VARIANT *,wait
+func.rtcSendKeys.ret=void
+func.rtcSendKeys.cc=stdcall
+
+rtcSetFileAttr=func
+func.rtcSetFileAttr.args=2
+func.rtcSetFileAttr.arg.0=BSTR,pathname
+func.rtcSetFileAttr.arg.1=INT,attributes
+func.rtcSetFileAttr.ret=void
+func.rtcSetFileAttr.cc=stdcall
+
+rtcShell=func
+func.rtcShell.args=2
+func.rtcShell.arg.0=VARIANT *,pathname
+func.rtcShell.arg.1=UINT,window_style
+func.rtcShell.ret=DOUBLE
+func.rtcShell.cc=stdcall
+
+rtcSin=func
+func.rtcSin.args=1
+func.rtcSin.arg.0=DOUBLE,val
+func.rtcSin.ret=DOUBLE
+func.rtcSin.cc=stdcall
+
+rtcSpaceBstr=func
+func.rtcSpaceBstr.args=1
+func.rtcSpaceBstr.arg.0=LONG,count
+func.rtcSpaceBstr.ret=BSTR
+func.rtcSpaceBstr.cc=stdcall
+
+rtcSpaceVar=func
+func.rtcSpaceVar.args=2
+func.rtcSpaceVar.arg.0=VARIANT *,result
+func.rtcSpaceVar.arg.1=LONG,count
+func.rtcSpaceVar.ret=VARIANT *
+func.rtcSpaceVar.cc=stdcall
+
+rtcSplit=func
+func.rtcSplit.args=5
+func.rtcSplit.arg.0=VARIANT *,result
+func.rtcSplit.arg.1=BSTR,expr
+func.rtcSplit.arg.2=VARIANT *,delim
+func.rtcSplit.arg.3=LONG,limit
+func.rtcSplit.arg.4=INT,compare_method
+func.rtcSplit.ret=VARIANT *
+func.rtcSplit.cc=stdcall
+
+rtcSqr=func
+func.rtcSqr.args=1
+func.rtcSqr.arg.0=DOUBLE,val
+func.rtcSqr.ret=DOUBLE
+func.rtcSqr.cc=stdcall
+
+rtcStrConvVar2=func
+func.rtcStrConvVar2.args=4
+func.rtcStrConvVar2.arg.0=VARIANT *,result
+func.rtcStrConvVar2.arg.1=VARIANT *,str
+func.rtcStrConvVar2.arg.2=LONG,conversion
+func.rtcStrConvVar2.arg.3=LONG,lcid
+func.rtcStrConvVar2.ret=VARIANT *
+func.rtcStrConvVar2.cc=stdcall
+
+rtcStrFromVar=func
+func.rtcStrFromVar.args=1
+func.rtcStrFromVar.arg.0=VARIANT *,var
+func.rtcStrFromVar.ret=BSTR
+func.rtcStrFromVar.cc=stdcall
+
+rtcStrReverse=func
+func.rtcStrReverse.args=1
+func.rtcStrReverse.arg.0=BSTR,str
+func.rtcStrReverse.ret=BSTR
+func.rtcStrReverse.cc=stdcall
+
+rtcStringBstr=func
+func.rtcStringBstr.args=2
+func.rtcStringBstr.arg.0=LONG,count
+func.rtcStringBstr.arg.1=VARIANT *,ch
+func.rtcStringBstr.ret=BSTR
+func.rtcStringBstr.cc=stdcall
+
+rtcStringVar=func
+func.rtcStringVar.args=3
+func.rtcStringVar.arg.0=VARIANT *,result
+func.rtcStringVar.arg.1=LONG,count
+func.rtcStringVar.arg.2=VARIANT *,ch
+func.rtcStringVar.ret=VARIANT *
+func.rtcStringVar.cc=stdcall
+
+rtcTan=func
+func.rtcTan.args=1
+func.rtcTan.arg.0=DOUBLE,val
+func.rtcTan.ret=DOUBLE
+func.rtcTan.cc=stdcall
+
+rtcTrimBstr=func
+func.rtcTrimBstr.args=1
+func.rtcTrimBstr.arg.0=BSTR,str
+func.rtcTrimBstr.ret=BSTR
+func.rtcTrimBstr.cc=stdcall
+
+rtcTrimVar=func
+func.rtcTrimVar.args=2
+func.rtcTrimVar.arg.0=VARIANT *,result
+func.rtcTrimVar.arg.1=VARIANT *,str
+func.rtcTrimVar.ret=VARIANT *
+func.rtcTrimVar.cc=stdcall
+
+rtcTypeName=func
+func.rtcTypeName.args=1
+func.rtcTypeName.arg.0=VARIANT *,var
+func.rtcTypeName.ret=BSTR
+func.rtcTypeName.cc=stdcall
+
+rtcUpperCaseBstr=func
+func.rtcUpperCaseBstr.args=1
+func.rtcUpperCaseBstr.arg.0=BSTR,str
+func.rtcUpperCaseBstr.ret=BSTR
+func.rtcUpperCaseBstr.cc=stdcall
+
+rtcUpperCaseVar=func
+func.rtcUpperCaseVar.args=2
+func.rtcUpperCaseVar.arg.0=VARIANT *,result
+func.rtcUpperCaseVar.arg.1=VARIANT *,str
+func.rtcUpperCaseVar.ret=VARIANT *
+func.rtcUpperCaseVar.cc=stdcall
+
+rtcVarBstrFromAnsi=func
+func.rtcVarBstrFromAnsi.args=2
+func.rtcVarBstrFromAnsi.arg.0=VARIANT *,result
+func.rtcVarBstrFromAnsi.arg.1=INT,char_code
+func.rtcVarBstrFromAnsi.ret=VARIANT *
+func.rtcVarBstrFromAnsi.cc=stdcall
+
+rtcVarBstrFromChar=func
+func.rtcVarBstrFromChar.args=2
+func.rtcVarBstrFromChar.arg.0=VARIANT *,result
+func.rtcVarBstrFromChar.arg.1=INT,char_code
+func.rtcVarBstrFromChar.ret=VARIANT *
+func.rtcVarBstrFromChar.cc=stdcall
+
+rtcVarStrFromVar=func
+func.rtcVarStrFromVar.args=2
+func.rtcVarStrFromVar.arg.0=VARIANT *,result
+func.rtcVarStrFromVar.arg.1=VARIANT *,var
+func.rtcVarStrFromVar.ret=VARIANT *
+func.rtcVarStrFromVar.cc=stdcall
+
+rtcVarType=func
+func.rtcVarType.args=1
+func.rtcVarType.arg.0=VARIANT *,var
+func.rtcVarType.ret=SHORT
+func.rtcVarType.cc=stdcall

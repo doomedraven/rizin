@@ -2507,6 +2507,41 @@ bool test_callable_cc_sdb_roundtrip(void) {
 	mu_end;
 }
 
+bool test_windows_msvbvm60_callables(void) {
+	RzTypeDB *typedb = rz_type_db_new();
+	mu_assert_notnull(typedb, "typedb");
+	rz_type_db_init(typedb, TEST_BUILD_TYPES_DIR, "x86", 32, "windows");
+
+	// Fastcall core helpers
+	mu_assert_true(rz_type_func_exist(typedb, "__vbaStrMove"), "__vbaStrMove loaded");
+	mu_assert_streq(rz_type_func_cc(typedb, "__vbaStrMove"), "fastcall", "__vbaStrMove cc");
+	mu_assert_eq(rz_type_func_args_count(typedb, "__vbaStrMove"), 2, "__vbaStrMove args");
+	mu_assert_true(rz_type_func_exist(typedb, "__vbaFreeStr"), "__vbaFreeStr loaded");
+	mu_assert_streq(rz_type_func_cc(typedb, "__vbaFreeStr"), "fastcall", "__vbaFreeStr cc");
+	mu_assert_eq(rz_type_func_args_count(typedb, "__vbaFreeStr"), 1, "__vbaFreeStr args");
+
+	// Stdcall runtime core functions
+	mu_assert_true(rz_type_func_exist(typedb, "rtcShell"), "rtcShell loaded");
+	mu_assert_streq(rz_type_func_cc(typedb, "rtcShell"), "stdcall", "rtcShell cc");
+	mu_assert_eq(rz_type_func_args_count(typedb, "rtcShell"), 2, "rtcShell args");
+	mu_assert_true(rz_type_func_exist(typedb, "rtcCreateObject2"), "rtcCreateObject2 loaded");
+	mu_assert_eq(rz_type_func_args_count(typedb, "rtcCreateObject2"), 3, "rtcCreateObject2 args");
+	mu_assert_true(rz_type_func_exist(typedb, "ThunRTMain"), "ThunRTMain loaded");
+	mu_assert_true(rz_type_func_exist(typedb, "DllFunctionCall"), "DllFunctionCall loaded");
+
+	// Cdecl varargs helpers
+	mu_assert_true(rz_type_func_exist(typedb, "__vbaFreeStrList"), "__vbaFreeStrList loaded");
+	mu_assert_streq(rz_type_func_cc(typedb, "__vbaFreeStrList"), "cdecl", "__vbaFreeStrList cc");
+
+	// Noreturn helpers
+	mu_assert_true(rz_type_func_is_noreturn(typedb, "__vbaEnd"), "__vbaEnd noreturn");
+	mu_assert_true(rz_type_func_is_noreturn(typedb, "__vbaErrorOverflow"), "__vbaErrorOverflow noreturn");
+	mu_assert_false(rz_type_func_is_noreturn(typedb, "__vbaGenerateBoundsError"), "__vbaGenerateBoundsError resumable");
+
+	rz_type_db_free(typedb);
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_c_highlight);
 	mu_run_test(test_atomic_is_void_typedef);
@@ -2555,6 +2590,7 @@ int all_tests() {
 	mu_run_test(test_callable_unspecified_parameters);
 	mu_run_test(test_callable_as_string_with_suffix);
 	mu_run_test(test_callable_cc_sdb_roundtrip);
+	mu_run_test(test_windows_msvbvm60_callables);
 	return tests_passed != tests_run;
 }
 

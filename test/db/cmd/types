@@ -2306,16 +2306,26 @@ EOF
 EXPECT=<<EOF
 ExitThread
 FreeLibraryAndExitThread
+__vbaStopExe
+__vbaFPException
+__vbaErrorOverflow
 RaiseException
 RtlRaiseException
 ExitProcess
+__vbaError
+__vbaEnd
 FatalExit
 ---
 ExitThread
 FreeLibraryAndExitThread
+__vbaStopExe
+__vbaFPException
+__vbaErrorOverflow
 RaiseException
 RtlRaiseException
 ExitProcess
+__vbaError
+__vbaEnd
 ---
 EOF
 RUN
@@ -2620,6 +2630,11 @@ HRESULT AssocQueryStringByKeyW(unknown_t flags, unknown_t str, HKEY hkAssoc, LPC
 HRESULT AssocQueryStringW(unknown_t flags, unknown_t str, LPCWSTR pszAssoc, LPCWSTR pszExtra, LPWSTR pszOut, DWORD *pcchOut);
 BOOL AttachConsole(DWORD dwProcessId);
 BOOL AttachThreadInput(DWORD idAttach, DWORD idAttachTo, BOOL fAttach);
+ULONG BASIC_CLASS_AddRef(LPVOID self);
+HRESULT BASIC_CLASS_GetIDsOfNames(LPVOID self, REFIID riid, LPOLESTR *names, UINT count, LCID lcid, LONG *dispids);
+HRESULT BASIC_CLASS_Invoke(LPVOID self, LONG dispid, REFIID riid, LCID lcid, WORD flags, LPVOID params, VARIANT *result, LPVOID excep_info, UINT *arg_err);
+HRESULT BASIC_CLASS_QueryInterface(LPVOID self, REFIID riid, LPVOID *ppv);
+ULONG BASIC_CLASS_Release(LPVOID self);
 NTSTATUS BCryptAddContextFunction(ULONG dwTable, LPCWSTR pszContext, ULONG dwInterface, LPCWSTR pszFunction, ULONG dwPosition);
 NTSTATUS BCryptCloseAlgorithmProvider(BCRYPT_ALG_HANDLE hAlgorithm, ULONG dwFlags);
 NTSTATUS BCryptConfigureContext(ULONG dwTable, LPCWSTR pszContext, PCRYPT_CONTEXT_CONFIG pConfig);
@@ -3810,6 +3825,7 @@ BOOL DlgDirSelectComboBoxExW(HWND hwndDlg, LPWSTR lpString, int cchOut, int idCo
 BOOL DlgDirSelectExA(HWND hwndDlg, LPSTR lpString, int chCount, int idListBox);
 BOOL DlgDirSelectExW(HWND hwndDlg, LPWSTR lpString, int chCount, int idListBox);
 HRESULT DllCanUnloadNow();
+FARPROC DllFunctionCall(LPVOID dll_template);
 HRESULT DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID *ppv);
 HRESULT DllInstall(BOOL bInstall, PCWSTR pszCmdLine);
 HRESULT DllRegisterServer();
@@ -3853,6 +3869,13 @@ BOOL DuplicateHandle(HANDLE hSourceProcessHandle, HANDLE hSourceHandle, HANDLE h
 HICON DuplicateIcon(HINSTANCE hInst, HICON hIcon);
 BOOL DuplicateToken(HANDLE ExistingTokenHandle, SECURITY_IMPERSONATION_LEVEL ImpersonationLevel, PHANDLE DuplicateTokenHandle);
 BOOL DuplicateTokenEx(HANDLE hExistingToken, DWORD dwDesiredAccess, LPSECURITY_ATTRIBUTES lpTokenAttributes, SECURITY_IMPERSONATION_LEVEL ImpersonationLevel, TOKEN_TYPE TokenType, PHANDLE phNewToken);
+ULONG EVENT_SINK2_AddRef(LPVOID self);
+ULONG EVENT_SINK2_Release(LPVOID self);
+ULONG EVENT_SINK_AddRef(LPVOID self);
+HRESULT EVENT_SINK_GetIDsOfNames(LPVOID self, REFIID riid, LPOLESTR *names, UINT count, LCID lcid, LONG *dispids);
+HRESULT EVENT_SINK_Invoke(LPVOID self, LONG dispid, REFIID riid, LCID lcid, WORD flags, LPVOID params, VARIANT *result, LPVOID excep_info, UINT *arg_err);
+HRESULT EVENT_SINK_QueryInterface(LPVOID self, REFIID riid, LPVOID *ppv);
+ULONG EVENT_SINK_Release(LPVOID self);
 BOOL Ellipse(HDC hdc, int nLeftRect, int nTopRect, int nRightRect, int nBottomRect);
 BOOL EmptyClipboard();
 BOOL EmptyWorkingSet(HANDLE hProcess);
@@ -6857,6 +6880,7 @@ VOID TerminateProcessOnMemoryExhaustion(SIZE_T FailedAllocationSize);
 BOOL TerminateThread(HANDLE hThread, DWORD dwExitCode);
 BOOL TextOutA(HDC hdc, int nXStart, int nYStart, LPCSTR lpString, int cbString);
 BOOL TextOutW(HDC hdc, int nXStart, int nYStart, LPCWSTR lpString, int cbString);
+INT ThunRTMain(LPVOID vb_header);
 WORD TileWindows(HWND hwndParent, UINT wHow, const RECT *lpRect, UINT cKids, const HWND *lpKids);
 DWORD TlsAlloc();
 BOOL TlsFree(DWORD dwTlsIndex);
@@ -6971,7 +6995,12 @@ BOOL UrlIsOpaqueW(PCWSTR pszURL);
 BOOL UrlIsW(PCWSTR pszUrl, unknown_t UrlIs);
 HRESULT UrlUnescapeA(PSTR pszUrl, PSTR pszUnescaped, DWORD *pcchUnescaped, DWORD dwFlags);
 HRESULT UrlUnescapeW(PWSTR pszUrl, PWSTR pszUnescaped, DWORD *pcchUnescaped, DWORD dwFlags);
+BOOL UserDllMain(LPVOID hinst, DWORD reason, LPVOID reserved, LPVOID vb_header);
 BOOL UserHandleGrantAccess(HANDLE hUserHandle, HANDLE hJob, BOOL bGrant);
+HRESULT VBDllCanUnloadNow(LPVOID vb_header);
+HRESULT VBDllGetClassObject(LPVOID hinst, LPVOID reserved, LPVOID vb_header, REFIID clsid, REFIID riid, LPVOID *ppv);
+HRESULT VBDllRegisterServer(LPVOID hinst, LPVOID vb_header);
+HRESULT VBDllUnRegisterServer(LPVOID hinst, LPVOID vb_header);
 BOOL ValidateRect(HWND hWnd, const RECT *lpRect);
 BOOL ValidateRgn(HWND hWnd, HRGN hRgn);
 HRESULT VarAbs(LPVARIANT pvarIn, LPVARIANT pvarResult);
@@ -7161,6 +7190,7 @@ HRESULT VarNumFromParseNum(unknown_t *pnumprs, BYTE *rgbDig, ULONG dwVtBits, VAR
 HRESULT VarOr(LPVARIANT pvarLeft, LPVARIANT pvarRight, LPVARIANT pvarResult);
 HRESULT VarParseNumFromStr(LPCOLESTR strIn, LCID lcid, ULONG dwFlags, unknown_t *pnumprs, BYTE *rgbDig);
 HRESULT VarPow(LPVARIANT pvarLeft, LPVARIANT pvarRight, LPVARIANT pvarResult);
+LONG VarPtr(LPVOID ptr);
 HRESULT VarR4CmpR8(float fltLeft, double dblRight);
 HRESULT VarR4FromBool(unknown_t boolIn, FLOAT *pfltOut);
 HRESULT VarR4FromCy(unknown_t cyIn, FLOAT *pfltOut);
@@ -7542,6 +7572,11 @@ BOOL WriteProfileSectionW(LPCWSTR lpAppName, LPCWSTR lpString);
 BOOL WriteProfileStringA(LPCSTR lpAppName, LPCSTR lpKeyName, LPCSTR lpString);
 BOOL WriteProfileStringW(LPCWSTR lpAppName, LPCWSTR lpKeyName, LPCWSTR lpString);
 DWORD WriteTapemark(HANDLE hDevice, DWORD dwTapemarkType, DWORD dwTapemarkCount, BOOL bImmediate);
+ULONG Zombie_AddRef(LPVOID self);
+HRESULT Zombie_GetTypeInfo(LPVOID self, UINT itinfo, LCID lcid, LPVOID *pptinfo);
+HRESULT Zombie_GetTypeInfoCount(LPVOID self, UINT *pctinfo);
+HRESULT Zombie_QueryInterface(LPVOID self, REFIID riid, LPVOID *ppv);
+ULONG Zombie_Release(LPVOID self);
 BOOL ZombifyActCtx(HANDLE hActCtx);
 BOOL _TrackMouseEvent(LPTRACKMOUSEEVENT lpEventTrack);
 int __WSAFDIsSet(SOCKET fd, fd_set *ARG_1);
@@ -7550,6 +7585,165 @@ void __error(int status, int errname, char *format);
 int __maskrune(long c, long f);
 int __tolower(int c);
 int __toupper(int c);
+void __vbaAryConstruct2(SAFEARRAY *dst, SAFEARRAY *src, LPVOID desc);
+void __vbaAryCopy(SAFEARRAY **dst, SAFEARRAY *src);
+void __vbaAryDestruct(INT *dims, SAFEARRAY **psa);
+void __vbaAryLock(SAFEARRAY **dst, SAFEARRAY *src);
+void __vbaAryMove(SAFEARRAY **dst, SAFEARRAY *src);
+void __vbaAryUnlock(SAFEARRAY **psa);
+SHORT __vbaBoolErrVar(VARIANT *var);
+SHORT __vbaBoolStr(BSTR str);
+SHORT __vbaBoolVar(VARIANT *var);
+SHORT __vbaBoolVarNull(VARIANT *var);
+IUnknown * __vbaCastObj(IUnknown *obj, REFIID riid);
+IUnknown * __vbaCastObjVar(VARIANT *var, REFIID riid);
+void __vbaCopyBytes(ULONG len, LPVOID dst, LPCVOID src);
+void __vbaCopyBytesZero(ULONG len, LPVOID dst, LPCVOID src);
+__attribute__((noreturn)) void __vbaEnd();
+void __vbaErase(INT *dims, SAFEARRAY **psa);
+__attribute__((noreturn)) void __vbaError(INT err_num);
+__attribute__((noreturn)) void __vbaErrorOverflow();
+INT __vbaExceptHandler(LPVOID exception_record, LPVOID establisher_frame, LPVOID context_record, LPVOID dispatcher_context);
+INT __vbaExitProc();
+__attribute__((noreturn)) void __vbaFPException();
+void __vbaFileClose(UINT file_number);
+void __vbaFileCloseAll();
+UINT __vbaFileOpen(UINT mode, INT record_len, UINT file_number, BSTR filename);
+ULONG __vbaFileSeek(ULONG pos, UINT file_number);
+void __vbaFreeObj(IUnknown **obj);
+void __vbaFreeObjList(UINT count);
+void __vbaFreeStr(BSTR *str);
+void __vbaFreeStrList(UINT count);
+void __vbaFreeVar(VARIANT *var);
+void __vbaFreeVarList(UINT count);
+void __vbaGenerateBoundsError();
+void __vbaGet3(UINT size, LPVOID data, UINT file_number);
+void __vbaGet4(UINT size, LPVOID data, LONG record_num, UINT file_number);
+void __vbaGetOwner3(LPVOID type_desc, LPVOID data, UINT file_number);
+HRESULT __vbaHresultCheckObj(HRESULT hr, IUnknown *obj, GUID *iid, SHORT vtable_offset);
+SHORT __vbaI2ErrVar(VARIANT *var);
+SHORT __vbaI2Str(BSTR str);
+SHORT __vbaI2Var(VARIANT *var);
+LONG __vbaI4ErrVar(VARIANT *var);
+LONG __vbaI4Str(BSTR str);
+LONG __vbaI4Var(VARIANT *var);
+LONG __vbaInStr(LONG start, BSTR str1, BSTR str2, INT compare_method);
+LONG __vbaInStrB(LONG start, BSTR str1, BSTR str2, INT compare_method);
+VARIANT * __vbaInStrVar(VARIANT *result, LONG start, VARIANT *str1, VARIANT *str2, INT compare_method);
+VARIANT * __vbaInStrVarB(VARIANT *result, LONG start, VARIANT *str1, VARIANT *str2, INT compare_method);
+void __vbaLateMemCall(IUnknown *obj, BSTR method_name, INT arg_count);
+LONG __vbaLbound(INT dimension, SAFEARRAY *psa);
+LONG __vbaLenBstr(BSTR str);
+LONG __vbaLenBstrB(BSTR str);
+VARIANT * __vbaLenVar(VARIANT *result, VARIANT *var);
+VARIANT * __vbaLenVarB(VARIANT *result, VARIANT *var);
+BSTR __vbaLineInputStr(UINT file_number);
+VARIANT * __vbaLineInputVar(VARIANT *result, UINT file_number);
+void __vbaLsetFixstr(UINT fixed_len, LPWSTR dst, BSTR src);
+void __vbaNameFile(BSTR old_path, BSTR new_path);
+IUnknown * __vbaNew(LPVOID object_info);
+HRESULT __vbaNew2(LPVOID object_info, IUnknown **ppv);
+ULONG __vbaObjAddref(IUnknown *obj);
+SHORT __vbaObjIs(IUnknown *obj1, IUnknown *obj2);
+IUnknown * __vbaObjSet(IUnknown **dst, IUnknown *src);
+IUnknown * __vbaObjSetAddref(IUnknown **dst, IUnknown *src);
+IUnknown * __vbaObjVar(VARIANT *var);
+INT __vbaOnError(INT line_num);
+void __vbaPut3(UINT size, LPCVOID data, UINT file_number);
+void __vbaPut4(UINT size, LPCVOID data, LONG record_num, UINT file_number);
+void __vbaPutOwner3(LPVOID type_desc, LPCVOID data, UINT file_number);
+FLOAT __vbaR4ErrVar(VARIANT *var);
+FLOAT __vbaR4Str(BSTR str);
+FLOAT __vbaR4Var(VARIANT *var);
+DOUBLE __vbaR8ErrVar(VARIANT *var);
+DOUBLE __vbaR8Str(BSTR str);
+DOUBLE __vbaR8Var(VARIANT *var);
+HRESULT __vbaRecAnsiToUni(LPVOID type_desc, LPVOID dst_uni, LPVOID src_ansi);
+HRESULT __vbaRecUniToAnsi(LPVOID type_desc, LPVOID dst_ansi, LPVOID src_uni);
+void __vbaRedim(USHORT flags, ULONG elem_size, SAFEARRAY **psa, LPVOID arg, USHORT dims);
+void __vbaRedimPreserve(USHORT flags, ULONG elem_size, SAFEARRAY **psa, LPVOID arg, USHORT dims);
+SAFEARRAY ** __vbaRefVarAry(VARIANT *var);
+void __vbaSetSystemError();
+__attribute__((noreturn)) void __vbaStopExe();
+BSTR __vbaStrBool(SHORT val);
+BSTR __vbaStrCat(BSTR left, BSTR right);
+INT __vbaStrCmp(BSTR str1, BSTR str2);
+INT __vbaStrComp(INT compare_method, BSTR str1, BSTR str2);
+BSTR __vbaStrCopy(BSTR *dst, BSTR src);
+BSTR __vbaStrErrVarCopy(VARIANT *src);
+BSTR __vbaStrFixstr(UINT fixed_len, LPWSTR src);
+BSTR __vbaStrI2(SHORT val);
+BSTR __vbaStrI4(LONG val);
+SHORT __vbaStrLike(BSTR str, BSTR pattern, INT compare_method);
+BSTR __vbaStrMove(BSTR *dst, BSTR src);
+BSTR __vbaStrR4(FLOAT val);
+BSTR __vbaStrR8(DOUBLE val);
+INT __vbaStrTextCmp(BSTR str1, BSTR str2);
+SHORT __vbaStrTextLike(BSTR str, BSTR pattern);
+LPSTR __vbaStrToAnsi(BSTR *out_ansi, BSTR src_unicode);
+BSTR __vbaStrToUnicode(BSTR *out_unicode, LPCSTR src_ansi);
+BSTR __vbaStrUI1(BYTE val);
+BSTR __vbaStrVarCopy(VARIANT *src);
+BSTR __vbaStrVarMove(VARIANT *src);
+BSTR __vbaStrVarVal(BSTR *out_owned, VARIANT *src);
+BYTE __vbaUI1ErrVar(VARIANT *var);
+BYTE __vbaUI1I2(SHORT val);
+BYTE __vbaUI1I4(LONG val);
+BYTE __vbaUI1Str(BSTR str);
+BYTE __vbaUI1Var(VARIANT *var);
+LONG __vbaUbound(INT dimension, SAFEARRAY *psa);
+VARIANT * __vbaVarAbs(VARIANT *result, VARIANT *src);
+VARIANT * __vbaVarAdd(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarAnd(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarCat(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarCmpEq(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarCmpGe(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarCmpGt(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarCmpLe(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarCmpLt(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarCmpNe(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+HRESULT __vbaVarCopy(VARIANT *dst, VARIANT *src);
+VARIANT * __vbaVarDiv(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+HRESULT __vbaVarDup(VARIANT *dst, VARIANT *src);
+VARIANT * __vbaVarEqv(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarFix(VARIANT *result, VARIANT *src);
+VARIANT * __vbaVarIdiv(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarImp(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarIndexLoad(VARIANT *result, VARIANT *array_var);
+VARIANT * __vbaVarInt(VARIANT *result, VARIANT *src);
+VARIANT * __vbaVarLateMemCallLd(VARIANT *result, VARIANT *obj, BSTR method_name, INT arg_count);
+VARIANT * __vbaVarLateMemCallLdRf(VARIANT *result, VARIANT *obj, BSTR method_name, INT arg_count);
+VARIANT * __vbaVarMod(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarMove(VARIANT *dst, VARIANT *src);
+VARIANT * __vbaVarMul(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarNeg(VARIANT *result, VARIANT *src);
+VARIANT * __vbaVarNot(VARIANT *result, VARIANT *src);
+VARIANT * __vbaVarOr(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarPow(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+void __vbaVarSetObj(VARIANT *dst, IUnknown *src);
+void __vbaVarSetObjAddref(VARIANT *dst, IUnknown *src);
+void __vbaVarSetVar(VARIANT *dst, VARIANT *src);
+VARIANT * __vbaVarSub(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarTextCmpEq(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarTextCmpGe(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarTextCmpGt(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarTextCmpLe(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarTextCmpLt(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarTextCmpNe(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+SHORT __vbaVarTextTstEq(VARIANT *lhs, VARIANT *rhs);
+SHORT __vbaVarTextTstGe(VARIANT *lhs, VARIANT *rhs);
+SHORT __vbaVarTextTstGt(VARIANT *lhs, VARIANT *rhs);
+SHORT __vbaVarTextTstLe(VARIANT *lhs, VARIANT *rhs);
+SHORT __vbaVarTextTstLt(VARIANT *lhs, VARIANT *rhs);
+SHORT __vbaVarTextTstNe(VARIANT *lhs, VARIANT *rhs);
+SHORT __vbaVarTstEq(VARIANT *lhs, VARIANT *rhs);
+SHORT __vbaVarTstGe(VARIANT *lhs, VARIANT *rhs);
+SHORT __vbaVarTstGt(VARIANT *lhs, VARIANT *rhs);
+SHORT __vbaVarTstLe(VARIANT *lhs, VARIANT *rhs);
+SHORT __vbaVarTstLt(VARIANT *lhs, VARIANT *rhs);
+SHORT __vbaVarTstNe(VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVarXor(VARIANT *result, VARIANT *lhs, VARIANT *rhs);
+VARIANT * __vbaVargVarMove(VARIANT *dst, VARIANT *src);
 long _hread(HFILE hFile, LPVOID lpBuffer, long lBytes);
 long _hwrite(HFILE hFile, LPCCH lpBuffer, long lBytes);
 HFILE _lclose(HFILE hFile);
@@ -8178,6 +8372,104 @@ long double rintl(long double x);
 double round(double x);
 float roundf(float x);
 long double roundl(long double x);
+SHORT rtcAnsiValueBstr(BSTR str);
+void rtcAppActivate(VARIANT *title, VARIANT *wait);
+DOUBLE rtcAtn(DOUBLE val);
+void rtcBeep();
+BSTR rtcBstrFromAnsi(INT char_code);
+BSTR rtcBstrFromChar(INT char_code);
+void rtcChangeDir(VARIANT *path);
+void rtcChangeDrive(VARIANT *drive);
+BSTR rtcCommandBstr();
+VARIANT * rtcCommandVar(VARIANT *result);
+DOUBLE rtcCos(DOUBLE val);
+HRESULT rtcCreateObject2(VARIANT *result, BSTR prog_id, BSTR server_name);
+VARIANT * rtcCurrentDir(VARIANT *result, VARIANT *drive);
+BSTR rtcCurrentDirBstr(VARIANT *drive);
+BSTR rtcDir(VARIANT *pathname, INT attributes);
+SHORT rtcDoEvents();
+SHORT rtcEndOfFile(UINT file_number);
+BSTR rtcEnvironBstr(VARIANT *env_var);
+VARIANT * rtcEnvironVar(VARIANT *result, VARIANT *env_var);
+DOUBLE rtcExp(DOUBLE val);
+void rtcFileCopy(BSTR source, BSTR destination);
+VARIANT * rtcFileDateTime(VARIANT *result, BSTR pathname);
+LONG rtcFileLen(BSTR pathname);
+LONG rtcFileLength(UINT file_number);
+void rtcFileReset();
+SHORT rtcFreeFile(VARIANT *range_number);
+INT rtcGetFileAttr(BSTR pathname);
+HRESULT rtcGetObject(VARIANT *result, VARIANT *pathname, VARIANT *class_name);
+void rtcGetPresentDate(VARIANT *result);
+FLOAT rtcGetTimer();
+BSTR rtcHexBstrFromVar(VARIANT *var);
+VARIANT * rtcHexVarFromVar(VARIANT *result, VARIANT *var);
+VARIANT * rtcImmediateIf(VARIANT *result, VARIANT *cond, VARIANT *true_part, VARIANT *false_part);
+LONG rtcInStrRev(BSTR str_check, BSTR str_match, LONG start, INT compare_method);
+BSTR rtcInputBox(VARIANT *prompt, VARIANT *title, VARIANT *default_val, VARIANT *x_pos, VARIANT *y_pos, VARIANT *help_file, VARIANT *help_context);
+SHORT rtcIsArray(VARIANT *var);
+SHORT rtcIsDate(VARIANT *var);
+SHORT rtcIsEmpty(VARIANT *var);
+SHORT rtcIsError(VARIANT *var);
+SHORT rtcIsMissing(VARIANT *var);
+SHORT rtcIsNull(VARIANT *var);
+SHORT rtcIsNumeric(VARIANT *var);
+SHORT rtcIsObject(VARIANT *var);
+BSTR rtcJoin(VARIANT *src_array, VARIANT *delim);
+void rtcKillFiles(VARIANT *pathname);
+BSTR rtcLeftBstr(BSTR str, LONG length);
+BSTR rtcLeftCharBstr(BSTR str, LONG length);
+VARIANT * rtcLeftCharVar(VARIANT *result, VARIANT *str, LONG length);
+BSTR rtcLeftTrimBstr(BSTR str);
+VARIANT * rtcLeftTrimVar(VARIANT *result, VARIANT *str);
+VARIANT * rtcLeftVar(VARIANT *result, VARIANT *str, LONG length);
+DOUBLE rtcLog(DOUBLE val);
+BSTR rtcLowerCaseBstr(BSTR str);
+VARIANT * rtcLowerCaseVar(VARIANT *result, VARIANT *str);
+void rtcMakeDir(VARIANT *path);
+BSTR rtcMidBstr(BSTR str, LONG start, VARIANT *length);
+BSTR rtcMidCharBstr(BSTR str, LONG start, VARIANT *length);
+VARIANT * rtcMidCharVar(VARIANT *result, VARIANT *str, LONG start, VARIANT *length);
+VARIANT * rtcMidVar(VARIANT *result, VARIANT *str, LONG start, VARIANT *length);
+INT rtcMsgBox(VARIANT *prompt, UINT buttons, VARIANT *title, VARIANT *help_file, VARIANT *help_context);
+BSTR rtcOctBstrFromVar(VARIANT *var);
+VARIANT * rtcOctVarFromVar(VARIANT *result, VARIANT *var);
+DOUBLE rtcR8ValFromBstr(BSTR str);
+FLOAT rtcRandomNext(VARIANT *number);
+void rtcRandomize(VARIANT *seed);
+void rtcRemoveDir(VARIANT *path);
+BSTR rtcReplace(BSTR expr, BSTR find, BSTR replace, LONG start, LONG count, INT compare_method);
+LONG rtcRgb(INT red, INT green, INT blue);
+BSTR rtcRightBstr(BSTR str, LONG length);
+BSTR rtcRightCharBstr(BSTR str, LONG length);
+VARIANT * rtcRightCharVar(VARIANT *result, VARIANT *str, LONG length);
+BSTR rtcRightTrimBstr(BSTR str);
+VARIANT * rtcRightTrimVar(VARIANT *result, VARIANT *str);
+VARIANT * rtcRightVar(VARIANT *result, VARIANT *str, LONG length);
+void rtcSaveSetting(BSTR app_name, BSTR section, BSTR key, BSTR setting);
+void rtcSendKeys(BSTR keys, VARIANT *wait);
+void rtcSetFileAttr(BSTR pathname, INT attributes);
+DOUBLE rtcShell(VARIANT *pathname, UINT window_style);
+DOUBLE rtcSin(DOUBLE val);
+BSTR rtcSpaceBstr(LONG count);
+VARIANT * rtcSpaceVar(VARIANT *result, LONG count);
+VARIANT * rtcSplit(VARIANT *result, BSTR expr, VARIANT *delim, LONG limit, INT compare_method);
+DOUBLE rtcSqr(DOUBLE val);
+VARIANT * rtcStrConvVar2(VARIANT *result, VARIANT *str, LONG conversion, LONG lcid);
+BSTR rtcStrFromVar(VARIANT *var);
+BSTR rtcStrReverse(BSTR str);
+BSTR rtcStringBstr(LONG count, VARIANT *ch);
+VARIANT * rtcStringVar(VARIANT *result, LONG count, VARIANT *ch);
+DOUBLE rtcTan(DOUBLE val);
+BSTR rtcTrimBstr(BSTR str);
+VARIANT * rtcTrimVar(VARIANT *result, VARIANT *str);
+BSTR rtcTypeName(VARIANT *var);
+BSTR rtcUpperCaseBstr(BSTR str);
+VARIANT * rtcUpperCaseVar(VARIANT *result, VARIANT *str);
+VARIANT * rtcVarBstrFromAnsi(VARIANT *result, INT char_code);
+VARIANT * rtcVarBstrFromChar(VARIANT *result, INT char_code);
+VARIANT * rtcVarStrFromVar(VARIANT *result, VARIANT *var);
+SHORT rtcVarType(VARIANT *var);
 double scalbln(double x, long ex);
 float scalblnf(float x, long ex);
 long double scalblnl(long double x, long ex);
@@ -8709,5 +9001,26 @@ EXPECT=<<EOF
 {"name":"int","format":"d4"}
 {"name":"mine","format":"dd a b"}
 dd a b
+EOF
+RUN
+
+NAME=windows msvbvm60 calling conventions
+FILE=--
+ARGS=-a x86 -b 32 -k windows
+CMDS=<<EOF
+tfc __vbaStrMove
+tfc __vbaFreeStr
+tfc rtcShell
+tfc __vbaFreeStrList
+tf __vbaStrMove
+tf rtcShell
+EOF
+EXPECT=<<EOF
+fastcall
+fastcall
+stdcall
+cdecl
+BSTR __vbaStrMove(BSTR *dst, BSTR src);
+DOUBLE rtcShell(VARIANT *pathname, UINT window_style);
 EOF
 RUN
