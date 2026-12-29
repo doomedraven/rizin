@@ -2558,6 +2558,15 @@ bool test_rz_bin_file_find_by_arch_bits(void) {
 	mu_assert_ptreq(rz_bin_file_find_by_arch_bits(bin, "x86", 32, NULL, NULL), bf_elf, "match first binfile (x86/32)");
 	mu_assert_ptreq(rz_bin_file_find_by_arch_bits(bin, "x86", 64, NULL, NULL), bf_pe, "match second binfile (x86/64)");
 
+	// When multiple binfiles share the same arch/bits (e.g. ar:// members), prefer bin->cur.
+	rz_bin_options_init(&opt, -1, 0, 0, false);
+	RzBinFile *bf_pe2 = rz_bin_open(bin, "bins/pe/cpp_sample.exe", &opt);
+	mu_assert_notnull(bf_pe2, "open cpp_sample.exe");
+	mu_assert_true(rz_bin_set_cur_binfile(bin, bf_pe2), "set cur to second x86/64 binfile");
+	mu_assert_ptreq(rz_bin_file_find_by_arch_bits(bin, "x86", 64, NULL, NULL), bf_pe2, "prefer cur when arch/bits matches");
+	mu_assert_true(rz_bin_set_cur_binfile(bin, bf_pe), "set cur back to first x86/64 binfile");
+	mu_assert_ptreq(rz_bin_file_find_by_arch_bits(bin, "x86", 64, NULL, NULL), bf_pe, "prefer cur after switching back");
+
 	rz_bin_free(bin);
 	rz_io_free(io);
 
