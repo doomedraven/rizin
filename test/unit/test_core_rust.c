@@ -304,6 +304,91 @@ static bool test_rust_x64_push_imm8_pop_not_clobbered(void) {
 	mu_end;
 }
 
+static bool test_rust_x64_rex_mov32_clobber_and_fast_push_pop(void) {
+	ut8 *mem = calloc(1, RUST_TEST_MEM_SIZE);
+	mu_assert_notnull(mem, "alloc mem");
+
+	const char *s1 = "clobbered_r8_str";
+	const char *s2 = "fast_push_pop_r8";
+	const char *s3 = "fast_push_pop_rdx";
+	const ut64 s1_va = RUST_TEST_RODATA_VA;
+	const ut64 s2_va = RUST_TEST_RODATA_VA + RUST_TEST_STR2_OFF;
+	const ut64 s3_va = RUST_TEST_RODATA_VA + RUST_TEST_STR2_OFF * 2;
+	memcpy(mem + s1_va, s1, strlen(s1));
+	memcpy(mem + s2_va, s2, strlen(s2));
+	memcpy(mem + s3_va, s3, strlen(s3));
+
+	ut64 pc = RUST_TEST_TEXT_VA;
+	ut8 *p = mem + RUST_TEST_TEXT_VA;
+
+	/* Analyzed block: push len(s1); pop r8; mov r8d, eax; lea rdx, [rip+s1]; ret */
+	*p++ = 0x6a;
+	*p++ = (ut8)strlen(s1);
+	*p++ = 0x41;
+	*p++ = 0x58; /* pop r8 */
+	*p++ = 0x41;
+	*p++ = 0x89;
+	*p++ = 0xc0; /* mov r8d, eax (clobbers r8) */
+	pc += 7;
+	p[0] = 0x48;
+	p[1] = 0x8d;
+	p[2] = 0x15; /* lea rdx, [rip+disp32] */
+	rz_write_le32(p + 3, (ut32)(st32)(s1_va - (pc + RUST_TEST_X64_LEA_LEN)));
+	p += RUST_TEST_X64_LEA_LEN;
+	pc += RUST_TEST_X64_LEA_LEN;
+	*p++ = 0xc3; /* ret */
+	pc += 1;
+	ut64 bb_size = (ut64)(p - (mem + RUST_TEST_TEXT_VA));
+
+	/* Uncovered fast scan: push len(s2); pop r8; lea rdx, [rip+s2]; ret */
+	*p++ = 0x6a;
+	*p++ = (ut8)strlen(s2);
+	*p++ = 0x41;
+	*p++ = 0x58; /* pop r8 */
+	pc += 4;
+	p[0] = 0x48;
+	p[1] = 0x8d;
+	p[2] = 0x15; /* lea rdx, [rip+disp32] */
+	rz_write_le32(p + 3, (ut32)(st32)(s2_va - (pc + RUST_TEST_X64_LEA_LEN)));
+	p += RUST_TEST_X64_LEA_LEN;
+	pc += RUST_TEST_X64_LEA_LEN;
+	*p++ = 0xc3; /* ret */
+	pc += 1;
+
+	/* Uncovered fast scan: push len(s3); pop rdx; lea rax, [rip+s3]; ret */
+	*p++ = 0x6a;
+	*p++ = (ut8)strlen(s3);
+	*p++ = 0x5a; /* pop rdx */
+	pc += 3;
+	size_t n = emit_x64_lea_rax_rip(p, pc, s3_va);
+	p += n;
+	*p++ = 0xc3; /* ret */
+
+	RzCore *core = rust_test_core_new("x86", mem, RUST_TEST_MEM_SIZE);
+	free(mem);
+	mu_assert_notnull(core, "rust_test_core_new x86 rex mov32");
+
+	RzAnalysisFunction *fcn = rz_analysis_create_function(core->analysis, "sym.test_rex_mov32",
+		RUST_TEST_TEXT_VA, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb = rz_analysis_create_block(core->analysis, RUST_TEST_TEXT_VA, bb_size);
+	mu_assert_notnull(fcn, "create rex mov32 fcn");
+	mu_assert_notnull(bb, "create rex mov32 bb");
+	rz_analysis_block_analyze_ops(bb);
+	rz_analysis_function_add_block(fcn, bb);
+	rz_analysis_block_unref(bb);
+
+	RzCoreRustInfo *info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover x64 rex mov32 metadata");
+	mu_assert_eq(info->code_strings_recovered, 2, "clobbered r8 skipped and both fast push/pop pairs recovered");
+	mu_assert_null(rz_flag_get_i(core->flags, s1_va), "clobbered r8 string not flagged");
+	mu_assert_notnull(rz_flag_get_i(core->flags, s2_va), "fast push/pop r8 string flagged");
+	mu_assert_notnull(rz_flag_get_i(core->flags, s3_va), "fast push/pop rdx string flagged");
+
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+	mu_end;
+}
+
 static bool test_rust_x64_main_jmp_rel8_and_clobber(void) {
 	ut8 *mem = calloc(1, RUST_TEST_MEM_SIZE);
 	mu_assert_notnull(mem, "alloc mem");
@@ -1178,6 +1263,7 @@ bool all_tests() {
 	mu_run_test(test_rust_metadata_api_edge_cases);
 	mu_run_test(test_rust_x64_indirect_jmp_resets_stack_slots);
 	mu_run_test(test_rust_x64_push_imm8_pop_not_clobbered);
+	mu_run_test(test_rust_x64_rex_mov32_clobber_and_fast_push_pop);
 	mu_run_test(test_rust_arm64_unaligned_gap_recovery);
 	mu_run_test(test_rust_x64_main_jmp_rel8_and_clobber);
 	mu_run_test(test_rust_x64_main_stack_fat_ptr_and_clobber);

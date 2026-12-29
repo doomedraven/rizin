@@ -3,6 +3,8 @@
 
 #include <rz_core.h>
 #include <rz_endian.h>
+#include <rz_util/rz_bits.h>
+#include <rz_util/rz_str_util.h>
 #include <rz_util/rz_unicode.h>
 #include <rz_util/rz_utf8.h>
 
@@ -34,7 +36,6 @@
 #define RUST_BITS_PER_BYTE           8
 #define RUST_ARCH_BITS_32            32
 #define RUST_ARCH_BITS_64            64
-#define RUST_ASCII_PRINT_MIN         0x20
 #define PE_RELOC_TYPE_ABSOLUTE       0
 #define RUST_X86_NUM_REGS            8
 #define RUST_X86_REG_EAX             0
@@ -50,9 +51,13 @@
 #define RUST_X86_OP_PUSH_IMM32       0x68
 #define RUST_X86_OP_ADD_EAX_IMM32    0x05
 #define RUST_X86_CALL_NEXT_LEN       5
+#define RUST_X86_ADD_EAX_IMM32_LEN   5
+#define RUST_X86_PUSH_IMM32_LEN      5
 #define RUST_X86_ADD_IMM32_LEN       6
 #define RUST_X86_ADD_ESP_IMM8_LEN    3
+#define RUST_X86_MODRM_MIN_LEN       3
 #define RUST_X86_LEA_DISP32_LEN      6
+#define RUST_X86_MOV_STACK_IMM32_LEN 7
 #define RUST_X86_SCAN_OVERLAP        32
 #define RUST_ARM32_NUM_REGS          16
 #define RUST_ARM32_REG_R0            0
@@ -71,6 +76,14 @@
 #define RUST_ARM32_RD_SHIFT          12
 #define RUST_ARM32_RN_SHIFT          16
 #define RUST_ARM32_REG_MASK          0xfU
+#define RUST_ARM32_MOV16_HI_SHIFT    16
+#define RUST_ARM32_MOV16_HI_MASK     0xfU
+#define RUST_ARM32_MOV16_LO_BITS     12
+#define RUST_ARM32_ROT_SHIFT         8
+#define RUST_ARM32_ROT_MASK          0xfU
+#define RUST_ARM32_ROT_STEP          2U
+#define RUST_ARM32_IMM8_MASK         0xffU
+#define RUST_ARM32_BITS              32U
 #define RUST_ARM32_LDR_PC_MASK       0x0f7f0000U
 #define RUST_ARM32_LDR_PC_OP         0x051f0000U
 #define RUST_ARM32_LDR_U_BIT         (1U << 23)
@@ -94,111 +107,115 @@
 #define RUST_ARM32_BRANCH_OP         0x0a000000U
 #define RUST_ARM32_BL_BIT            0x01000000U
 #define RUST_ARM32_IMM24_MASK        0x00ffffffU
-#define RUST_ARM32_IMM24_SIGN_BIT    23
 #define RUST_ARM32_IMM24_BITS        24
 #define RUST_ARM32_BX_LR_MASK        0x0fffffffU
 #define RUST_ARM32_BX_LR_OP          0x012fff1eU
 #define RUST_ARM32_POP_PC_MASK       0x0fff8000U
 #define RUST_ARM32_POP_PC_OP         0x08bd8000U
 #define RUST_PANIC_CALL_WINDOW       8
+#define RUST_PANIC_CALL_WINDOW_BYTES 64
 #define RUST_PANIC_CALLEE_SCAN_INSNS 48
+#define RUST_PANIC_CALLEE_PROBE_SZ   256
 #define RUST_PANIC_MIN_CALLS         2
 
-#define RUST_X64_REG_RAX            0
-#define RUST_X64_REG_RCX            1
-#define RUST_X64_REG_RDX            2
-#define RUST_X64_REG_RBX            3
-#define RUST_X64_REG_RSP            4
-#define RUST_X64_REG_RBP            5
-#define RUST_X64_REG_RSI            6
-#define RUST_X64_REG_RDI            7
-#define RUST_X64_REG_R8             8
-#define RUST_X64_REG_R9             9
-#define RUST_X64_REG_R10            10
-#define RUST_X64_REG_R11            11
-#define RUST_X64_REG_R12            12
-#define RUST_X64_REG_R13            13
-#define RUST_X64_REG_R14            14
-#define RUST_X64_REG_R15            15
-#define RUST_X64_NUM_REGS           16
-#define RUST_X64_MAX_INSN           16
-#define RUST_X64_MODRM_MOD_SHIFT    6
-#define RUST_X64_MODRM_REG_SHIFT    3
-#define RUST_X64_MODRM_MOD_MASK     0x03
-#define RUST_X64_MODRM_REG_MASK     0x07
-#define RUST_X64_MODRM_MOD_DISP0    0
-#define RUST_X64_MODRM_MOD_DISP8    1
-#define RUST_X64_MODRM_MOD_DISP32   2
-#define RUST_X64_MODRM_MOD_REG      3
-#define RUST_X64_MODRM_REG_MODE     0xc0
-#define RUST_X64_MODRM_RIP_MASK     0xc7
-#define RUST_X64_MODRM_RIP_VAL      0x05
-#define RUST_X64_MODRM_IMM_REG_MASK 0xf8
-#define RUST_X64_DISP32_SIZE        4
-#define RUST_X64_REX_PREFIX_MASK    0xf0
-#define RUST_X64_REX_PREFIX_VAL     0x40
-#define RUST_X64_REX_B              0x01
-#define RUST_X64_REX_R              0x04
-#define RUST_X64_REX_EXT_B          0x41
-#define RUST_X64_REX_W              0x48
-#define RUST_X64_REX_WB             0x49
-#define RUST_X64_REX_WR             0x4c
-#define RUST_X64_REX_WRB            0x4d
-#define RUST_X64_OP_XOR_RM_R        0x31
-#define RUST_X64_OP_XOR_R_RM        0x33
-#define RUST_X64_OP_POP_MIN         0x58
-#define RUST_X64_OP_POP_MAX         0x5f
-#define RUST_X64_OP_PUSH_IMM8       0x6a
-#define RUST_X64_OP_ADD_SUB_IMM32   0x81
-#define RUST_X64_OP_ADD_SUB_IMM8    0x83
-#define RUST_X64_MODRM_ADD_RSP      0xc4
-#define RUST_X64_MODRM_SUB_RSP      0xec
-#define RUST_X64_OP_MOV_RM_R        0x89
-#define RUST_X64_OP_MOV_R_RM        0x8b
-#define RUST_X64_OP_LEA             0x8d
-#define RUST_X64_OP_MOV_IMM32_MIN   0xb8
-#define RUST_X64_OP_MOV_IMM32_MAX   0xbf
-#define RUST_X64_OP_RET_IMM16       0xc2
-#define RUST_X64_OP_RET             0xc3
-#define RUST_X64_OP_MOV_RM_IMM32    0xc7
-#define RUST_X64_OP_CALL_REL32      0xe8
-#define RUST_X64_OP_JMP_REL32       0xe9
-#define RUST_X64_OP_JMP_REL8        0xeb
-#define RUST_X64_OP_GRP5            0xff
-#define RUST_X64_GRP5_CALL_INDIR    2
-#define RUST_X64_GRP5_JMP_INDIR     4
-#define RUST_X64_LEA_RIP_LEN        7
-#define RUST_X64_LEA_DISP_OFF       3
-#define RUST_X64_MOV_IMM32_LEN      5
-#define RUST_X64_MOV_REX_IMM32_LEN  6
-#define RUST_X64_MOV_REX_IMM32_OFF  2
-#define RUST_X64_MOV_R64_IMM32_LEN  7
-#define RUST_X64_MOV_R64_IMM32_OFF  3
-#define RUST_X64_MOV_STACK_MIN_LEN  8
-#define RUST_X64_PUSH_POP_MIN_LEN   3
-#define RUST_X64_PUSH_POP_REX_LEN   4
-#define RUST_X64_MOV_REG_MIN_LEN    3
-#define RUST_X64_MOV_MEM_MIN_LEN    4
-#define RUST_X64_XOR_MIN_LEN        2
-#define RUST_X64_XOR_REX_MIN_LEN    3
-#define RUST_X64_ADD_SUB_IMM8_LEN   4
-#define RUST_X64_ADD_SUB_IMM32_LEN  7
-#define RUST_X64_GRP5_MIN_LEN       2
-#define RUST_X64_GRP5_REX_MIN_LEN   3
-#define RUST_X64_MODRM_OFF_REX      2
-#define RUST_X64_SCAN_PREFIX_BYTES  8
-#define RUST_X64_SCAN_TAIL_BYTES    64
-#define RUST_X64_FOLLOW_WIN_BYTES   32
-#define RUST_X64_FOLLOW_MAX_STEPS   4
-#define RUST_WRAPPER_MIN_BYTES      8
-#define RUST_WRAPPER_READ_BYTES     128
-#define RUST_WRAPPER_MAX_CALLS      2
-#define RUST_X64_CALL_REL32_LEN     5
-#define RUST_X64_JMP_REL8_LEN       2
-#define RUST_X64_CALL_RIP_LEN       6
-#define RUST_X64_CALL_RIP_DISP_OFF  2
-#define RUST_X64_MODRM_CALL_RIP     0x15
-#define RUST_X64_MODRM_JMP_RIP      0x25
+#define RUST_X64_REG_RAX             0
+#define RUST_X64_REG_RCX             1
+#define RUST_X64_REG_RDX             2
+#define RUST_X64_REG_RBX             3
+#define RUST_X64_REG_RSP             4
+#define RUST_X64_REG_RBP             5
+#define RUST_X64_REG_RSI             6
+#define RUST_X64_REG_RDI             7
+#define RUST_X64_REG_R8              8
+#define RUST_X64_REG_R9              9
+#define RUST_X64_REG_R10             10
+#define RUST_X64_REG_R11             11
+#define RUST_X64_REG_R12             12
+#define RUST_X64_REG_R13             13
+#define RUST_X64_REG_R14             14
+#define RUST_X64_REG_R15             15
+#define RUST_X64_NUM_REGS            16
+#define RUST_X64_MAX_INSN            16
+#define RUST_X64_MODRM_MOD_SHIFT     6
+#define RUST_X64_MODRM_REG_SHIFT     3
+#define RUST_X64_MODRM_MOD_MASK      0x03
+#define RUST_X64_MODRM_REG_MASK      0x07
+#define RUST_X64_MODRM_MOD_DISP0     0
+#define RUST_X64_MODRM_MOD_DISP8     1
+#define RUST_X64_MODRM_MOD_DISP32    2
+#define RUST_X64_MODRM_MOD_REG       3
+#define RUST_X64_MODRM_REG_MODE      0xc0
+#define RUST_X64_MODRM_RIP_MASK      0xc7
+#define RUST_X64_MODRM_RIP_VAL       0x05
+#define RUST_X64_MODRM_IMM_REG_MASK  0xf8
+#define RUST_X64_DISP32_SIZE         4
+#define RUST_X64_REX_PREFIX_MASK     0xf0
+#define RUST_X64_REX_PREFIX_VAL      0x40
+#define RUST_X64_REX_B               0x01
+#define RUST_X64_REX_R               0x04
+#define RUST_X64_REX_W_BIT           0x08
+#define RUST_X64_REX_EXT_B           0x41
+#define RUST_X64_REX_W               0x48
+#define RUST_X64_REX_WB              0x49
+#define RUST_X64_REX_WR              0x4c
+#define RUST_X64_REX_WRB             0x4d
+#define RUST_X64_OP_XOR_RM_R         0x31
+#define RUST_X64_OP_XOR_R_RM         0x33
+#define RUST_X64_OP_POP_MIN          0x58
+#define RUST_X64_OP_POP_MAX          0x5f
+#define RUST_X64_OP_PUSH_IMM8        0x6a
+#define RUST_X64_OP_ADD_SUB_IMM32    0x81
+#define RUST_X64_OP_ADD_SUB_IMM8     0x83
+#define RUST_X64_MODRM_ADD_RSP       0xc4
+#define RUST_X64_MODRM_SUB_RSP       0xec
+#define RUST_X64_OP_MOV_RM_R         0x89
+#define RUST_X64_OP_MOV_R_RM         0x8b
+#define RUST_X64_OP_LEA              0x8d
+#define RUST_X64_OP_MOV_IMM32_MIN    0xb8
+#define RUST_X64_OP_MOV_IMM32_MAX    0xbf
+#define RUST_X64_OP_RET_IMM16        0xc2
+#define RUST_X64_OP_RET              0xc3
+#define RUST_X64_OP_MOV_RM_IMM32     0xc7
+#define RUST_X64_OP_CALL_REL32       0xe8
+#define RUST_X64_OP_JMP_REL32        0xe9
+#define RUST_X64_OP_JMP_REL8         0xeb
+#define RUST_X64_OP_GRP5             0xff
+#define RUST_X64_GRP5_CALL_INDIR     2
+#define RUST_X64_GRP5_JMP_INDIR      4
+#define RUST_X64_LEA_RIP_LEN         7
+#define RUST_X64_LEA_DISP_OFF        3
+#define RUST_X64_MOV_IMM32_LEN       5
+#define RUST_X64_MOV_REX_IMM32_LEN   6
+#define RUST_X64_MOV_REX_IMM32_OFF   2
+#define RUST_X64_MOV_R64_IMM32_LEN   7
+#define RUST_X64_MOV_R64_IMM32_OFF   3
+#define RUST_X64_MOV_STACK_MIN_LEN   8
+#define RUST_X64_PUSH_POP_MIN_LEN    3
+#define RUST_X64_PUSH_POP_OP_OFF     2
+#define RUST_X64_PUSH_POP_REX_LEN    4
+#define RUST_X64_PUSH_POP_REX_OP_OFF 3
+#define RUST_X64_MOV_REG_MIN_LEN     3
+#define RUST_X64_MOV_MEM_MIN_LEN     4
+#define RUST_X64_XOR_MIN_LEN         2
+#define RUST_X64_XOR_REX_MIN_LEN     3
+#define RUST_X64_ADD_SUB_IMM8_LEN    4
+#define RUST_X64_ADD_SUB_IMM32_LEN   7
+#define RUST_X64_GRP5_MIN_LEN        2
+#define RUST_X64_GRP5_REX_MIN_LEN    3
+#define RUST_X64_MODRM_OFF_REX       2
+#define RUST_X64_SCAN_PREFIX_BYTES   8
+#define RUST_X64_SCAN_TAIL_BYTES     64
+#define RUST_X64_FOLLOW_WIN_BYTES    32
+#define RUST_X64_FOLLOW_MAX_STEPS    4
+#define RUST_WRAPPER_MIN_BYTES       8
+#define RUST_WRAPPER_READ_BYTES      128
+#define RUST_WRAPPER_MAX_CALLS       2
+#define RUST_X64_CALL_REL32_LEN      5
+#define RUST_X64_JMP_REL8_LEN        2
+#define RUST_X64_CALL_RIP_LEN        6
+#define RUST_X64_CALL_RIP_DISP_OFF   2
+#define RUST_X64_MODRM_CALL_RIP      0x15
+#define RUST_X64_MODRM_JMP_RIP       0x25
 
 #define RUST_ARM64_NUM_REGS       32
 #define RUST_ARM64_REG_X0         0
@@ -219,7 +236,6 @@
 #define RUST_ARM64_IMM_LO_MASK    0x3U
 #define RUST_ARM64_IMM_HI_SHIFT   5
 #define RUST_ARM64_IMM_HI_MASK    0x7ffffU
-#define RUST_ARM64_IMM21_SIGN_BIT 20
 #define RUST_ARM64_IMM21_BITS     21
 #define RUST_ARM64_ADD_IMM_MASK   0xff800000U
 #define RUST_ARM64_ADD_IMM_OP     0x91000000U
@@ -243,7 +259,6 @@
 #define RUST_ARM64_B_UNCOND_MASK  0xfc000000U
 #define RUST_ARM64_BL_BIT         0x80000000U
 #define RUST_ARM64_IMM26_MASK     0x03ffffffU
-#define RUST_ARM64_IMM26_SIGN_BIT 25
 #define RUST_ARM64_IMM26_BITS     26
 #define RUST_ARM64_BRANCH_SHIFT   2
 #define RUST_ARM64_DP_IMM_S_BIT   (1U << 29)
@@ -278,6 +293,89 @@
 #define RUST_ARM64_PRFM_LIT_MASK  0xc0000000U
 #define RUST_ARM64_LDXR_GPR_MASK  0x3f400000U
 #define RUST_ARM64_LDXR_GPR_OP    0x08400000U
+
+typedef struct {
+	const char *marker;
+	bool skip_index_dir;
+} RustCratePathMarker;
+
+static const char *const rust_excluded_data_sections[] = {
+	".rsrc",
+	".reloc",
+	".pdata",
+	".idata",
+	".tls",
+	".eh_frame",
+	".symtab",
+	".strtab",
+	".shstrtab",
+};
+
+static const char *const rust_stdlib_path_substrings[] = {
+	"/library/core/",
+	"\\library\\core\\",
+	"/library/std/",
+	"\\library\\std\\",
+	"/library/alloc/",
+	"\\library\\alloc\\",
+	"/library/panic_",
+	"\\library\\panic_",
+	"/src/libcore/",
+	"\\src\\libcore\\",
+	"/src/libstd/",
+	"\\src\\libstd\\",
+	"/src/libstd_unicode/",
+	"\\src\\libstd_unicode\\",
+	"/src/liballoc/",
+	"\\src\\liballoc\\",
+	"/src/libpanic_",
+	"\\src\\libpanic_",
+	"/rustc/",
+	"\\rustc\\",
+	"/rustc-",
+	"\\rustc-",
+};
+
+static const char *const rust_stdlib_path_prefixes[] = {
+	"library/core/",
+	"library\\core\\",
+	"library/std/",
+	"library\\std\\",
+	"library/alloc/",
+	"library\\alloc\\",
+	"library/panic_",
+	"library\\panic_",
+	"src/libcore/",
+	"src\\libcore\\",
+	"src/libstd/",
+	"src\\libstd\\",
+	"src/libstd_unicode/",
+	"src\\libstd_unicode\\",
+	"src/liballoc/",
+	"src\\liballoc\\",
+	"src/libpanic_",
+	"src\\libpanic_",
+	"core/src/",
+	"core\\src\\",
+	"std/src/",
+	"std\\src\\",
+	"alloc/src/",
+	"alloc\\src\\",
+};
+
+static const RustCratePathMarker rust_crate_path_markers[] = {
+	{ "registry/src/", true },
+	{ "registry\\src\\", true },
+	{ "/cargo/registry/", true },
+	{ "\\cargo\\registry\\", true },
+	{ "/rust/deps/", false },
+	{ "/rust/deps\\", false },
+	{ "\\rust\\deps\\", false },
+	{ ".cargo/git/checkouts/", false },
+	{ ".cargo\\git\\checkouts\\", false },
+	{ "/vendor/", false },
+	{ "\\vendor\\", false },
+};
 
 typedef struct {
 	ut64 start;
@@ -428,17 +526,6 @@ static bool section_is_named_rodata(const RzBinSection *sec) {
 }
 
 static bool section_is_rust_data_candidate(const RzBinSection *sec, bool allow_fallback) {
-	static const char *const excluded[] = {
-		".rsrc",
-		".reloc",
-		".pdata",
-		".idata",
-		".tls",
-		".eh_frame",
-		".symtab",
-		".strtab",
-		".shstrtab",
-	};
 	if (!sec || sec->is_segment || !sec->size || !sec->vsize ||
 		!(sec->perm & RZ_PERM_R) || (sec->perm & RZ_PERM_X)) {
 		return false;
@@ -456,8 +543,8 @@ static bool section_is_rust_data_candidate(const RzBinSection *sec, bool allow_f
 	if (rz_str_startswith(sec->name, ".debug")) {
 		return false;
 	}
-	for (size_t i = 0; i < RZ_ARRAY_SIZE(excluded); i++) {
-		if (RZ_STR_EQ(sec->name, excluded[i])) {
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(rust_excluded_data_sections); i++) {
+		if (RZ_STR_EQ(sec->name, rust_excluded_data_sections[i])) {
 			return false;
 		}
 	}
@@ -544,15 +631,14 @@ static bool is_valid_rust_utf8(const ut8 *buf, size_t len, bool strict_unreloc) 
 			return false;
 		}
 		if (rz_unicode_code_point_is_control(cp)) {
-			if (cp != '\t' && cp != '\n' && cp != '\r') {
+			if (!IS_WHITECHAR(cp)) {
 				return false;
 			}
 		} else {
 			if (cp != ' ') {
 				printable++;
 			}
-			if ((cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') ||
-				(cp >= 'a' && cp <= 'z') || cp == '_' || cp == '/' ||
+			if (IS_ALPHANUM(cp) || cp == '_' || cp == '/' ||
 				cp == '\\' || cp == '.' || cp == ':') {
 				ascii_alnum++;
 			}
@@ -700,7 +786,7 @@ static bool is_valid_rust_source_path(const char *path, size_t len) {
 	bool has_sep = false;
 	for (size_t i = 0; i < len; i++) {
 		ut8 c = (ut8)path[i];
-		if (c < RUST_ASCII_PRINT_MIN || c >= RZ_UNICODE_LAST_ASCII) {
+		if (!IS_PRINTABLE(c)) {
 			return false;
 		}
 		if (c == '"' || c == '*' || c == '?' || c == '<' || c == '>' || c == '|' || c == ';') {
@@ -714,8 +800,7 @@ static bool is_valid_rust_source_path(const char *path, size_t len) {
 		// Bare filename like "main.rs": require identifier-like characters only.
 		for (size_t i = 0; i < len - RUST_SRC_EXT_LEN; i++) {
 			ut8 c = (ut8)path[i];
-			if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-				    (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')) {
+			if (!(IS_ALPHANUM(c) || c == '_' || c == '-' || c == '.')) {
 				return false;
 			}
 		}
@@ -724,63 +809,13 @@ static bool is_valid_rust_source_path(const char *path, size_t len) {
 }
 
 static bool is_rust_stdlib_path(const char *path) {
-	static const char *const substr_markers[] = {
-		"/library/core/",
-		"\\library\\core\\",
-		"/library/std/",
-		"\\library\\std\\",
-		"/library/alloc/",
-		"\\library\\alloc\\",
-		"/library/panic_",
-		"\\library\\panic_",
-		"/src/libcore/",
-		"\\src\\libcore\\",
-		"/src/libstd/",
-		"\\src\\libstd\\",
-		"/src/libstd_unicode/",
-		"\\src\\libstd_unicode\\",
-		"/src/liballoc/",
-		"\\src\\liballoc\\",
-		"/src/libpanic_",
-		"\\src\\libpanic_",
-		"/rustc/",
-		"\\rustc\\",
-		"/rustc-",
-		"\\rustc-",
-	};
-	for (size_t i = 0; i < RZ_ARRAY_SIZE(substr_markers); i++) {
-		if (strstr(path, substr_markers[i])) {
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(rust_stdlib_path_substrings); i++) {
+		if (strstr(path, rust_stdlib_path_substrings[i])) {
 			return true;
 		}
 	}
-	static const char *const prefix_markers[] = {
-		"library/core/",
-		"library\\core\\",
-		"library/std/",
-		"library\\std\\",
-		"library/alloc/",
-		"library\\alloc\\",
-		"library/panic_",
-		"library\\panic_",
-		"src/libcore/",
-		"src\\libcore\\",
-		"src/libstd/",
-		"src\\libstd\\",
-		"src/libstd_unicode/",
-		"src\\libstd_unicode\\",
-		"src/liballoc/",
-		"src\\liballoc\\",
-		"src/libpanic_",
-		"src\\libpanic_",
-		"core/src/",
-		"core\\src\\",
-		"std/src/",
-		"std\\src\\",
-		"alloc/src/",
-		"alloc\\src\\",
-	};
-	for (size_t i = 0; i < RZ_ARRAY_SIZE(prefix_markers); i++) {
-		if (rz_str_startswith(path, prefix_markers[i])) {
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(rust_stdlib_path_prefixes); i++) {
+		if (rz_str_startswith(path, rust_stdlib_path_prefixes[i])) {
 			return true;
 		}
 	}
@@ -791,30 +826,14 @@ static bool is_rust_stdlib_path(const char *path) {
  * \brief Extracts the Cargo crate name from a panic source path when present.
  */
 static RZ_OWN char *extract_cargo_crate_name(const char *path) {
-	static const struct {
-		const char *marker;
-		bool skip_index_dir;
-	} markers[] = {
-		{ "registry/src/", true },
-		{ "registry\\src\\", true },
-		{ "/cargo/registry/", true },
-		{ "\\cargo\\registry\\", true },
-		{ "/rust/deps/", false },
-		{ "/rust/deps\\", false },
-		{ "\\rust\\deps\\", false },
-		{ ".cargo/git/checkouts/", false },
-		{ ".cargo\\git\\checkouts\\", false },
-		{ "/vendor/", false },
-		{ "\\vendor\\", false },
-	};
 	const char *p = NULL;
 	size_t skip_prefix = 0;
 	bool skip_index_dir = false;
-	for (size_t i = 0; i < RZ_ARRAY_SIZE(markers); i++) {
-		p = strstr(path, markers[i].marker);
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(rust_crate_path_markers); i++) {
+		p = strstr(path, rust_crate_path_markers[i].marker);
 		if (p) {
-			skip_prefix = strlen(markers[i].marker);
-			skip_index_dir = markers[i].skip_index_dir;
+			skip_prefix = strlen(rust_crate_path_markers[i].marker);
+			skip_index_dir = rust_crate_path_markers[i].skip_index_dir;
 			break;
 		}
 	}
@@ -962,7 +981,7 @@ static void recover_rust_panic_locations_and_data_strings(RustRecoverCtx *ctx) {
 			size_t avail = (size_t)nread;
 			size_t i = 0;
 			while (i + pair_size <= avail) {
-				if (i > 0 && cur + chunk_len < r->end && i + loc_size > avail) {
+				if (i > 0 && chunk_len < r->end - cur && i + loc_size > avail) {
 					break;
 				}
 				ut64 entry_va = cur + i;
@@ -1012,11 +1031,7 @@ static inline int x64_modrm_rm(ut8 rex, ut8 modrm) {
 static inline st64 arm64_decode_imm21(ut32 insn) {
 	ut64 immlo = (insn >> RUST_ARM64_IMM_LO_SHIFT) & RUST_ARM64_IMM_LO_MASK;
 	ut64 immhi = (insn >> RUST_ARM64_IMM_HI_SHIFT) & RUST_ARM64_IMM_HI_MASK;
-	st64 imm21 = (st64)((immhi << RUST_ARM64_IMM_LO_BITS) | immlo);
-	if (imm21 & (1LL << RUST_ARM64_IMM21_SIGN_BIT)) {
-		imm21 |= ~((1LL << RUST_ARM64_IMM21_BITS) - 1);
-	}
-	return imm21;
+	return rz_bits_sign_ext64((immhi << RUST_ARM64_IMM_LO_BITS) | immlo, RUST_ARM64_IMM21_BITS);
 }
 
 static bool x64_is_str_reg_pair(int ptr_reg, int len_reg) {
@@ -1241,12 +1256,14 @@ static size_t scan_x64_insn_window(RustRecoverCtx *ctx, ut64 pc, const ut8 *b, s
 	if (len >= RUST_X64_PUSH_POP_MIN_LEN && b[0] == RUST_X64_OP_PUSH_IMM8 && (st8)b[1] > 0) {
 		int reg = -1;
 		size_t insn_len = 0;
-		if (b[2] >= RUST_X64_OP_POP_MIN && b[2] <= RUST_X64_OP_POP_MAX) {
-			reg = b[2] - RUST_X64_OP_POP_MIN;
+		if (b[RUST_X64_PUSH_POP_OP_OFF] >= RUST_X64_OP_POP_MIN &&
+			b[RUST_X64_PUSH_POP_OP_OFF] <= RUST_X64_OP_POP_MAX) {
+			reg = b[RUST_X64_PUSH_POP_OP_OFF] - RUST_X64_OP_POP_MIN;
 			insn_len = RUST_X64_PUSH_POP_MIN_LEN;
-		} else if (len >= RUST_X64_PUSH_POP_REX_LEN && b[2] == RUST_X64_REX_EXT_B &&
-			b[3] >= RUST_X64_OP_POP_MIN && b[3] <= RUST_X64_OP_POP_MAX) {
-			reg = RUST_X64_REG_R8 + (b[3] - RUST_X64_OP_POP_MIN);
+		} else if (len >= RUST_X64_PUSH_POP_REX_LEN && b[RUST_X64_PUSH_POP_OP_OFF] == RUST_X64_REX_EXT_B &&
+			b[RUST_X64_PUSH_POP_REX_OP_OFF] >= RUST_X64_OP_POP_MIN &&
+			b[RUST_X64_PUSH_POP_REX_OP_OFF] <= RUST_X64_OP_POP_MAX) {
+			reg = RUST_X64_REG_R8 + (b[RUST_X64_PUSH_POP_REX_OP_OFF] - RUST_X64_OP_POP_MIN);
 			insn_len = RUST_X64_PUSH_POP_REX_LEN;
 		}
 		if (reg >= 0) {
@@ -1377,6 +1394,19 @@ static size_t scan_x64_insn_window(RustRecoverCtx *ctx, ut64 pc, const ut8 *b, s
 		}
 		return (b[1] & RUST_X64_MODRM_REG_MODE) == RUST_X64_MODRM_REG_MODE ? 2 : 0;
 	}
+	if (len >= RUST_X64_MOV_REG_MIN_LEN &&
+		(b[0] & RUST_X64_REX_PREFIX_MASK) == RUST_X64_REX_PREFIX_VAL &&
+		!(b[0] & RUST_X64_REX_W_BIT) &&
+		(b[1] == RUST_X64_OP_MOV_RM_R || b[1] == RUST_X64_OP_MOV_R_RM)) {
+		if (b[1] == RUST_X64_OP_MOV_R_RM) {
+			int dst_reg = x64_modrm_reg(b[0], b[2]);
+			regs[dst_reg] = (RustRegVal){ 0 };
+		} else if ((b[2] & RUST_X64_MODRM_REG_MODE) == RUST_X64_MODRM_REG_MODE) {
+			int dst_reg = x64_modrm_rm(b[0], b[2]);
+			regs[dst_reg] = (RustRegVal){ 0 };
+		}
+		return (b[2] & RUST_X64_MODRM_REG_MODE) == RUST_X64_MODRM_REG_MODE ? RUST_X64_MOV_REG_MIN_LEN : 0;
+	}
 
 	// 7. Reset tracking on CALL / JMP / RET boundaries (including REX-prefixed indirect FF)
 	bool has_rex_grp5 = len >= RUST_X64_GRP5_REX_MIN_LEN &&
@@ -1433,7 +1463,7 @@ static void scan_arm64_block(RustRecoverCtx *ctx, ut64 base_addr, const ut8 *buf
 
 		// ADD/SUB sp, sp, #imm invalidates SP-relative tracked slots
 		if ((insn & RUST_ARM64_ADD_SUB_SP_MSK) == RUST_ARM64_ADD_SUB_SP_OP) {
-			memset(slots, 0, sizeof(slots));
+			ZERO_FILL(slots);
 			continue;
 		}
 
@@ -1561,10 +1591,10 @@ static void scan_arm64_block(RustRecoverCtx *ctx, ut64 base_addr, const ut8 *buf
 			(insn & RUST_ARM64_TBZ_MASK) == RUST_ARM64_TBZ_OP ||
 			is_br_reg) {
 			flush_stack_str_pairs(ctx, slots);
-			memset(regs, 0, sizeof(regs));
-			memset(has_page, 0, sizeof(has_page));
+			ZERO_FILL(regs);
+			ZERO_FILL(has_page);
 			if (is_ret || is_uncond_b || is_uncond_br) {
-				memset(slots, 0, sizeof(slots));
+				ZERO_FILL(slots);
 			}
 			continue;
 		}
@@ -1759,7 +1789,7 @@ static void scan_x64_exec_sections_fast(RustRecoverCtx *ctx, const RzVector /*<R
 				break;
 			}
 			size_t avail = (size_t)nread;
-			size_t scan_end = (read_va + avail < r->end && avail > prefix + RUST_X64_SCAN_TAIL_BYTES)
+			size_t scan_end = (avail < r->end - read_va && avail > prefix + RUST_X64_SCAN_TAIL_BYTES)
 				? (avail - RUST_X64_SCAN_TAIL_BYTES)
 				: avail;
 			for (size_t i = prefix; i < scan_end && i + RUST_X64_LEA_RIP_LEN <= avail; i++) {
@@ -1834,6 +1864,34 @@ static void scan_x64_exec_sections_fast(RustRecoverCtx *ctx, const RzVector /*<R
 						}
 					}
 				}
+				if (i >= RUST_X64_PUSH_POP_REX_LEN) {
+					const ut8 *m = buf + i - RUST_X64_PUSH_POP_REX_LEN;
+					if (m[0] == RUST_X64_OP_PUSH_IMM8 && (st8)m[1] >= RUST_MIN_CODE_STR_LEN &&
+						m[RUST_X64_PUSH_POP_OP_OFF] == RUST_X64_REX_EXT_B &&
+						m[RUST_X64_PUSH_POP_REX_OP_OFF] >= RUST_X64_OP_POP_MIN &&
+						m[RUST_X64_PUSH_POP_REX_OP_OFF] <= RUST_X64_OP_POP_MAX) {
+						int lr = RUST_X64_REG_R8 + (m[RUST_X64_PUSH_POP_REX_OP_OFF] - RUST_X64_OP_POP_MIN);
+						if (x64_is_str_reg_pair(ptr_reg, lr) &&
+							register_rust_string(ctx, target, (ut64)(st8)m[1], lea_pc, true, true)) {
+							continue;
+						}
+					}
+				}
+				if (i >= RUST_X64_PUSH_POP_MIN_LEN &&
+					!(i >= RUST_X64_PUSH_POP_REX_LEN &&
+						buf[i - RUST_X64_PUSH_POP_REX_LEN] == RUST_X64_OP_PUSH_IMM8 &&
+						buf[i - RUST_X64_PUSH_POP_REX_LEN + RUST_X64_PUSH_POP_OP_OFF] == RUST_X64_REX_EXT_B)) {
+					const ut8 *m = buf + i - RUST_X64_PUSH_POP_MIN_LEN;
+					if (m[0] == RUST_X64_OP_PUSH_IMM8 && (st8)m[1] >= RUST_MIN_CODE_STR_LEN &&
+						m[RUST_X64_PUSH_POP_OP_OFF] >= RUST_X64_OP_POP_MIN &&
+						m[RUST_X64_PUSH_POP_OP_OFF] <= RUST_X64_OP_POP_MAX) {
+						int lr = m[RUST_X64_PUSH_POP_OP_OFF] - RUST_X64_OP_POP_MIN;
+						if (x64_is_str_reg_pair(ptr_reg, lr) &&
+							register_rust_string(ctx, target, (ut64)(st8)m[1], lea_pc, true, true)) {
+							continue;
+						}
+					}
+				}
 
 				// Decode up to 4 subsequent instructions within 32 bytes for len or stack pair
 				size_t pos = i + RUST_X64_LEA_RIP_LEN;
@@ -1861,7 +1919,7 @@ static void scan_x64_exec_sections_fast(RustRecoverCtx *ctx, const RzVector /*<R
 					pos += (size_t)sz;
 				}
 			}
-			if (read_va + avail >= r->end || scan_end <= prefix) {
+			if (avail >= r->end - read_va || scan_end <= prefix) {
 				break;
 			}
 			cur += (scan_end - prefix);
@@ -1923,7 +1981,7 @@ static void scan_arm64_code(RustRecoverCtx *ctx) {
 				break;
 			}
 			ut64 rem = r->start % RUST_ARM64_INSN_SIZE;
-			if (rem != 0 && r->start > UT64_MAX - (RUST_ARM64_INSN_SIZE - rem)) {
+			if (rem != 0 && UT64_ADD_OVFCHK(r->start, RUST_ARM64_INSN_SIZE - rem)) {
 				continue;
 			}
 			ut64 cur = rem ? r->start + (RUST_ARM64_INSN_SIZE - rem) : r->start;
@@ -1938,7 +1996,7 @@ static void scan_arm64_code(RustRecoverCtx *ctx) {
 				}
 				scan_arm64_block(ctx, cur, buf, (size_t)nr);
 				ut64 aligned = ((ut64)nr) & ~(ut64)(RUST_ARM64_INSN_SIZE - 1);
-				if (cur + aligned >= r->end) {
+				if (aligned >= r->end - cur) {
 					break;
 				}
 				ut64 step = aligned > RUST_ARM64_SCAN_OVERLAP ? aligned - RUST_ARM64_SCAN_OVERLAP : aligned;
@@ -1953,6 +2011,82 @@ static void scan_arm64_code(RustRecoverCtx *ctx) {
 	rz_vector_fini(&uncovered);
 }
 
+typedef struct {
+	const char *name;
+	int idx;
+} RustX64RegAlias;
+
+static const RustX64RegAlias rust_x64_reg_aliases[] = {
+	{ "rax", RUST_X64_REG_RAX },
+	{ "eax", RUST_X64_REG_RAX },
+	{ "ax", RUST_X64_REG_RAX },
+	{ "al", RUST_X64_REG_RAX },
+	{ "ah", RUST_X64_REG_RAX },
+	{ "rcx", RUST_X64_REG_RCX },
+	{ "ecx", RUST_X64_REG_RCX },
+	{ "cx", RUST_X64_REG_RCX },
+	{ "cl", RUST_X64_REG_RCX },
+	{ "ch", RUST_X64_REG_RCX },
+	{ "rdx", RUST_X64_REG_RDX },
+	{ "edx", RUST_X64_REG_RDX },
+	{ "dx", RUST_X64_REG_RDX },
+	{ "dl", RUST_X64_REG_RDX },
+	{ "dh", RUST_X64_REG_RDX },
+	{ "rbx", RUST_X64_REG_RBX },
+	{ "ebx", RUST_X64_REG_RBX },
+	{ "bx", RUST_X64_REG_RBX },
+	{ "bl", RUST_X64_REG_RBX },
+	{ "bh", RUST_X64_REG_RBX },
+	{ "rsp", RUST_X64_REG_RSP },
+	{ "esp", RUST_X64_REG_RSP },
+	{ "sp", RUST_X64_REG_RSP },
+	{ "spl", RUST_X64_REG_RSP },
+	{ "rbp", RUST_X64_REG_RBP },
+	{ "ebp", RUST_X64_REG_RBP },
+	{ "bp", RUST_X64_REG_RBP },
+	{ "bpl", RUST_X64_REG_RBP },
+	{ "rsi", RUST_X64_REG_RSI },
+	{ "esi", RUST_X64_REG_RSI },
+	{ "si", RUST_X64_REG_RSI },
+	{ "sil", RUST_X64_REG_RSI },
+	{ "rdi", RUST_X64_REG_RDI },
+	{ "edi", RUST_X64_REG_RDI },
+	{ "di", RUST_X64_REG_RDI },
+	{ "dil", RUST_X64_REG_RDI },
+	{ "r8", RUST_X64_REG_R8 },
+	{ "r8d", RUST_X64_REG_R8 },
+	{ "r8w", RUST_X64_REG_R8 },
+	{ "r8b", RUST_X64_REG_R8 },
+	{ "r9", RUST_X64_REG_R9 },
+	{ "r9d", RUST_X64_REG_R9 },
+	{ "r9w", RUST_X64_REG_R9 },
+	{ "r9b", RUST_X64_REG_R9 },
+	{ "r10", RUST_X64_REG_R10 },
+	{ "r10d", RUST_X64_REG_R10 },
+	{ "r10w", RUST_X64_REG_R10 },
+	{ "r10b", RUST_X64_REG_R10 },
+	{ "r11", RUST_X64_REG_R11 },
+	{ "r11d", RUST_X64_REG_R11 },
+	{ "r11w", RUST_X64_REG_R11 },
+	{ "r11b", RUST_X64_REG_R11 },
+	{ "r12", RUST_X64_REG_R12 },
+	{ "r12d", RUST_X64_REG_R12 },
+	{ "r12w", RUST_X64_REG_R12 },
+	{ "r12b", RUST_X64_REG_R12 },
+	{ "r13", RUST_X64_REG_R13 },
+	{ "r13d", RUST_X64_REG_R13 },
+	{ "r13w", RUST_X64_REG_R13 },
+	{ "r13b", RUST_X64_REG_R13 },
+	{ "r14", RUST_X64_REG_R14 },
+	{ "r14d", RUST_X64_REG_R14 },
+	{ "r14w", RUST_X64_REG_R14 },
+	{ "r14b", RUST_X64_REG_R14 },
+	{ "r15", RUST_X64_REG_R15 },
+	{ "r15d", RUST_X64_REG_R15 },
+	{ "r15w", RUST_X64_REG_R15 },
+	{ "r15b", RUST_X64_REG_R15 },
+};
+
 /**
  * \brief Maps an x86-64 general-purpose register alias name to its 0..15 index, or -1.
  */
@@ -1960,82 +2094,9 @@ static int x64_reg_name_to_idx(const char *name) {
 	if (RZ_STR_ISEMPTY(name)) {
 		return -1;
 	}
-	static const struct {
-		const char *name;
-		int idx;
-	} reg_map[] = {
-		{ "rax", RUST_X64_REG_RAX },
-		{ "eax", RUST_X64_REG_RAX },
-		{ "ax", RUST_X64_REG_RAX },
-		{ "al", RUST_X64_REG_RAX },
-		{ "ah", RUST_X64_REG_RAX },
-		{ "rcx", RUST_X64_REG_RCX },
-		{ "ecx", RUST_X64_REG_RCX },
-		{ "cx", RUST_X64_REG_RCX },
-		{ "cl", RUST_X64_REG_RCX },
-		{ "ch", RUST_X64_REG_RCX },
-		{ "rdx", RUST_X64_REG_RDX },
-		{ "edx", RUST_X64_REG_RDX },
-		{ "dx", RUST_X64_REG_RDX },
-		{ "dl", RUST_X64_REG_RDX },
-		{ "dh", RUST_X64_REG_RDX },
-		{ "rbx", RUST_X64_REG_RBX },
-		{ "ebx", RUST_X64_REG_RBX },
-		{ "bx", RUST_X64_REG_RBX },
-		{ "bl", RUST_X64_REG_RBX },
-		{ "bh", RUST_X64_REG_RBX },
-		{ "rsp", RUST_X64_REG_RSP },
-		{ "esp", RUST_X64_REG_RSP },
-		{ "sp", RUST_X64_REG_RSP },
-		{ "spl", RUST_X64_REG_RSP },
-		{ "rbp", RUST_X64_REG_RBP },
-		{ "ebp", RUST_X64_REG_RBP },
-		{ "bp", RUST_X64_REG_RBP },
-		{ "bpl", RUST_X64_REG_RBP },
-		{ "rsi", RUST_X64_REG_RSI },
-		{ "esi", RUST_X64_REG_RSI },
-		{ "si", RUST_X64_REG_RSI },
-		{ "sil", RUST_X64_REG_RSI },
-		{ "rdi", RUST_X64_REG_RDI },
-		{ "edi", RUST_X64_REG_RDI },
-		{ "di", RUST_X64_REG_RDI },
-		{ "dil", RUST_X64_REG_RDI },
-		{ "r8", RUST_X64_REG_R8 },
-		{ "r8d", RUST_X64_REG_R8 },
-		{ "r8w", RUST_X64_REG_R8 },
-		{ "r8b", RUST_X64_REG_R8 },
-		{ "r9", RUST_X64_REG_R9 },
-		{ "r9d", RUST_X64_REG_R9 },
-		{ "r9w", RUST_X64_REG_R9 },
-		{ "r9b", RUST_X64_REG_R9 },
-		{ "r10", RUST_X64_REG_R10 },
-		{ "r10d", RUST_X64_REG_R10 },
-		{ "r10w", RUST_X64_REG_R10 },
-		{ "r10b", RUST_X64_REG_R10 },
-		{ "r11", RUST_X64_REG_R11 },
-		{ "r11d", RUST_X64_REG_R11 },
-		{ "r11w", RUST_X64_REG_R11 },
-		{ "r11b", RUST_X64_REG_R11 },
-		{ "r12", RUST_X64_REG_R12 },
-		{ "r12d", RUST_X64_REG_R12 },
-		{ "r12w", RUST_X64_REG_R12 },
-		{ "r12b", RUST_X64_REG_R12 },
-		{ "r13", RUST_X64_REG_R13 },
-		{ "r13d", RUST_X64_REG_R13 },
-		{ "r13w", RUST_X64_REG_R13 },
-		{ "r13b", RUST_X64_REG_R13 },
-		{ "r14", RUST_X64_REG_R14 },
-		{ "r14d", RUST_X64_REG_R14 },
-		{ "r14w", RUST_X64_REG_R14 },
-		{ "r14b", RUST_X64_REG_R14 },
-		{ "r15", RUST_X64_REG_R15 },
-		{ "r15d", RUST_X64_REG_R15 },
-		{ "r15w", RUST_X64_REG_R15 },
-		{ "r15b", RUST_X64_REG_R15 },
-	};
-	for (size_t i = 0; i < RZ_ARRAY_SIZE(reg_map); i++) {
-		if (RZ_STR_EQ(name, reg_map[i].name)) {
-			return reg_map[i].idx;
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(rust_x64_reg_aliases); i++) {
+		if (RZ_STR_EQ(name, rust_x64_reg_aliases[i].name)) {
+			return rust_x64_reg_aliases[i].idx;
 		}
 	}
 	return -1;
@@ -2448,10 +2509,7 @@ static bool inspect_arm64_lang_start_wrapper(RustRecoverCtx *ctx, ut64 wrapper_v
 				stack_fn_va = UT64_MAX;
 			}
 		} else if ((insn & RUST_ARM64_BRANCH_MASK) == RUST_ARM64_BRANCH_OP) {
-			st64 imm26 = (st64)(insn & RUST_ARM64_IMM26_MASK);
-			if (imm26 & (1LL << RUST_ARM64_IMM26_SIGN_BIT)) {
-				imm26 |= ~((1LL << RUST_ARM64_IMM26_BITS) - 1);
-			}
+			st64 imm26 = rz_bits_sign_ext64(insn & RUST_ARM64_IMM26_MASK, RUST_ARM64_IMM26_BITS);
 			ut64 t = pc + ((ut64)imm26 << RUST_ARM64_BRANCH_SHIFT);
 			calls++;
 			if (range_contains(&ctx->exec_ranges, t, 1)) {
@@ -2517,13 +2575,14 @@ static bool inspect_arm64_lang_start_wrapper(RustRecoverCtx *ctx, ut64 wrapper_v
 }
 
 static inline ut32 arm32_decode_mov16(ut32 insn) {
-	return (((insn >> 16) & 0xfU) << 12) | (insn & 0xfffU);
+	return (((insn >> RUST_ARM32_MOV16_HI_SHIFT) & RUST_ARM32_MOV16_HI_MASK) << RUST_ARM32_MOV16_LO_BITS) |
+		(insn & RUST_ARM32_IMM12_MASK);
 }
 
 static inline ut32 arm32_decode_rot_imm(ut32 insn) {
-	ut32 imm8 = insn & 0xffU;
-	ut32 rot = ((insn >> 8) & 0xfU) * 2U;
-	return rot ? ((imm8 >> rot) | (imm8 << (32U - rot))) : imm8;
+	ut32 imm8 = insn & RUST_ARM32_IMM8_MASK;
+	ut32 rot = ((insn >> RUST_ARM32_ROT_SHIFT) & RUST_ARM32_ROT_MASK) * RUST_ARM32_ROT_STEP;
+	return rot ? ((imm8 >> rot) | (imm8 << (RUST_ARM32_BITS - rot))) : imm8;
 }
 
 typedef struct {
@@ -2585,8 +2644,9 @@ static void scan_x86_32_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 		// PIC thunk: call $+5 (e8 00 00 00 00); pop r32 (58..5f)
 		if (rem >= RUST_X86_CALL_NEXT_LEN + 1 && b[0] == RUST_X64_OP_CALL_REL32 &&
 			rz_read_le32(b + 1) == 0 &&
-			b[5] >= RUST_X64_OP_POP_MIN && b[5] <= RUST_X64_OP_POP_MAX) {
-			int reg = b[5] - RUST_X64_OP_POP_MIN;
+			b[RUST_X86_CALL_NEXT_LEN] >= RUST_X64_OP_POP_MIN &&
+			b[RUST_X86_CALL_NEXT_LEN] <= RUST_X64_OP_POP_MAX) {
+			int reg = b[RUST_X86_CALL_NEXT_LEN] - RUST_X64_OP_POP_MIN;
 			regs[reg] = (RustX86RegVal){ .has_got = true, .got_base = pc + RUST_X86_CALL_NEXT_LEN };
 			off += RUST_X86_CALL_NEXT_LEN + 1;
 			continue;
@@ -2625,14 +2685,14 @@ static void scan_x86_32_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 			off += RUST_X86_ADD_ESP_IMM8_LEN;
 			continue;
 		}
-		if (rem >= 5 && b[0] == RUST_X86_OP_ADD_EAX_IMM32) {
+		if (rem >= RUST_X86_ADD_EAX_IMM32_LEN && b[0] == RUST_X86_OP_ADD_EAX_IMM32) {
 			ut32 imm = rz_read_le32(b + 1);
 			if (regs[RUST_X86_REG_EAX].has_got) {
 				regs[RUST_X86_REG_EAX].got_base = (ut32)(regs[RUST_X86_REG_EAX].got_base + imm);
 			} else {
 				regs[RUST_X86_REG_EAX] = (RustX86RegVal){ 0 };
 			}
-			off += 5;
+			off += RUST_X86_ADD_EAX_IMM32_LEN;
 			continue;
 		}
 		// LEA r32, [base_reg + disp32] (8d 80..bf disp32, excluding esp SIB rm=4)
@@ -2688,8 +2748,9 @@ static void scan_x86_32_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 		}
 		// PUSH imm8; POP r32 (-Os/-Oz small integer idiom)
 		if (rem >= RUST_X64_PUSH_POP_MIN_LEN && b[0] == RUST_X64_OP_PUSH_IMM8 && (st8)b[1] > 0 &&
-			b[2] >= RUST_X64_OP_POP_MIN && b[2] <= RUST_X64_OP_POP_MAX) {
-			int reg = b[2] - RUST_X64_OP_POP_MIN;
+			b[RUST_X64_PUSH_POP_OP_OFF] >= RUST_X64_OP_POP_MIN &&
+			b[RUST_X64_PUSH_POP_OP_OFF] <= RUST_X64_OP_POP_MAX) {
+			int reg = b[RUST_X64_PUSH_POP_OP_OFF] - RUST_X64_OP_POP_MIN;
 			regs[reg] = (RustX86RegVal){ .has_imm = true, .imm_val = (ut64)(st8)b[1] };
 			try_emit_x86_32_reg_pairs(ctx, regs);
 			off += RUST_X64_PUSH_POP_MIN_LEN;
@@ -2715,7 +2776,7 @@ static void scan_x86_32_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 			continue;
 		}
 		// PUSH imm32 (cdecl ptr or len push)
-		if (rem >= 5 && b[0] == RUST_X86_OP_PUSH_IMM32) {
+		if (rem >= RUST_X86_PUSH_IMM32_LEN && b[0] == RUST_X86_OP_PUSH_IMM32) {
 			stack_slots_clear_sp(slots);
 			ut32 imm = rz_read_le32(b + 1);
 			RzCoreRustPanicLoc *loc = ht_up_find(ctx->loc_by_addr, imm, NULL);
@@ -2748,7 +2809,7 @@ static void scan_x86_32_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 				prev_push_is_imm = false;
 				prev_push_is_ptr = false;
 			}
-			off += 5;
+			off += RUST_X86_PUSH_IMM32_LEN;
 			continue;
 		}
 		// PUSH r32 (50..57)
@@ -2786,7 +2847,7 @@ static void scan_x86_32_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 			continue;
 		}
 		// MOV [esp/ebp + disp], r32 (89 modrm ...)
-		if (rem >= 3 && b[0] == RUST_X64_OP_MOV_RM_R) {
+		if (rem >= RUST_X86_MODRM_MIN_LEN && b[0] == RUST_X64_OP_MOV_RM_R) {
 			int src = (b[1] >> RUST_X64_MODRM_REG_SHIFT) & RUST_X64_MODRM_REG_MASK;
 			if ((b[1] & RUST_X64_MODRM_REG_MODE) == RUST_X64_MODRM_REG_MODE) {
 				int dst = b[1] & RUST_X64_MODRM_REG_MASK;
@@ -2816,7 +2877,7 @@ static void scan_x86_32_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 			}
 		}
 		// MOV dword [esp/ebp + disp], imm32 (c7 modrm ... imm32)
-		if (rem >= 7 && b[0] == RUST_X64_OP_MOV_RM_IMM32 &&
+		if (rem >= RUST_X86_MOV_STACK_IMM32_LEN && b[0] == RUST_X64_OP_MOV_RM_IMM32 &&
 			((b[1] >> RUST_X64_MODRM_REG_SHIFT) & RUST_X64_MODRM_REG_MASK) == 0) {
 			bool is_ebp = false;
 			st64 disp = 0;
@@ -2892,8 +2953,8 @@ static void scan_x86_32_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 			prev_push_is_ptr = false;
 			if (b[0] == RUST_X64_OP_RET || b[0] == RUST_X64_OP_RET_IMM16 ||
 				b[0] == RUST_X64_OP_JMP_REL32 || b[0] == RUST_X64_OP_JMP_REL8) {
-				memset(regs, 0, sizeof(regs));
-				memset(slots, 0, sizeof(slots));
+				ZERO_FILL(regs);
+				ZERO_FILL(slots);
 			} else {
 				// Preserve callee-saved GOT base across calls (ebx/esi/edi)
 				regs[RUST_X86_REG_EAX] = (RustX86RegVal){ 0 };
@@ -2911,8 +2972,8 @@ static void scan_x86_32_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 			rust_op_is_ret(base_type)) {
 			prev_push_is_imm = false;
 			prev_push_is_ptr = false;
-			memset(regs, 0, sizeof(regs));
-			memset(slots, 0, sizeof(slots));
+			ZERO_FILL(regs);
+			ZERO_FILL(slots);
 		} else if (base_type == RZ_ANALYSIS_OP_TYPE_UCALL) {
 			prev_push_is_imm = false;
 			prev_push_is_ptr = false;
@@ -2990,7 +3051,7 @@ static void scan_x86_32_code(RustRecoverCtx *ctx) {
 						break;
 					}
 					scan_x86_32_block(ctx, cur, buf, (size_t)nr);
-					if (cur + (ut64)nr >= r->end) {
+					if ((ut64)nr >= r->end - cur) {
 						break;
 					}
 					ut64 step = (ut64)nr > RUST_X86_SCAN_OVERLAP ? (ut64)nr - RUST_X86_SCAN_OVERLAP : (ut64)nr;
@@ -3180,8 +3241,8 @@ static void scan_arm32_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, 
 			(insn & RUST_ARM32_POP_PC_MASK) == RUST_ARM32_POP_PC_OP) {
 			try_emit_arm32_reg_pairs(ctx, regs);
 			flush_stack_str_pairs(ctx, slots);
-			memset(regs, 0, sizeof(regs));
-			memset(slots, 0, sizeof(slots));
+			ZERO_FILL(regs);
+			ZERO_FILL(slots);
 		}
 	}
 	try_emit_arm32_reg_pairs(ctx, regs);
@@ -3238,7 +3299,7 @@ static void scan_arm32_code(RustRecoverCtx *ctx) {
 					break;
 				}
 				ut64 rem = r->start % RUST_ARM32_INSN_SIZE;
-				if (rem != 0 && r->start > UT64_MAX - (RUST_ARM32_INSN_SIZE - rem)) {
+				if (rem != 0 && UT64_ADD_OVFCHK(r->start, RUST_ARM32_INSN_SIZE - rem)) {
 					continue;
 				}
 				ut64 cur = rem ? r->start + (RUST_ARM32_INSN_SIZE - rem) : r->start;
@@ -3253,7 +3314,7 @@ static void scan_arm32_code(RustRecoverCtx *ctx) {
 					}
 					scan_arm32_block(ctx, cur, buf, (size_t)nr);
 					ut64 aligned = ((ut64)nr) & ~(ut64)(RUST_ARM32_INSN_SIZE - 1);
-					if (cur + aligned >= r->end) {
+					if (aligned >= r->end - cur) {
 						break;
 					}
 					ut64 step = aligned > RUST_ARM32_SCAN_OVERLAP ? aligned - RUST_ARM32_SCAN_OVERLAP : aligned;
@@ -3316,8 +3377,9 @@ static bool inspect_x86_32_lang_start_wrapper(RustRecoverCtx *ctx, ut64 wrapper_
 		// PIC thunk: call $+5; pop r32
 		if (rem >= RUST_X86_CALL_NEXT_LEN + 1 && b[0] == RUST_X64_OP_CALL_REL32 &&
 			rz_read_le32(b + 1) == 0 &&
-			b[5] >= RUST_X64_OP_POP_MIN && b[5] <= RUST_X64_OP_POP_MAX) {
-			int reg = b[5] - RUST_X64_OP_POP_MIN;
+			b[RUST_X86_CALL_NEXT_LEN] >= RUST_X64_OP_POP_MIN &&
+			b[RUST_X86_CALL_NEXT_LEN] <= RUST_X64_OP_POP_MAX) {
+			int reg = b[RUST_X86_CALL_NEXT_LEN] - RUST_X64_OP_POP_MIN;
 			reg_has_got[reg] = true;
 			reg_got[reg] = pc + RUST_X86_CALL_NEXT_LEN;
 			reg_text[reg] = UT64_MAX;
@@ -3336,15 +3398,15 @@ static bool inspect_x86_32_lang_start_wrapper(RustRecoverCtx *ctx, ut64 wrapper_
 			off += RUST_X86_ADD_IMM32_LEN;
 			continue;
 		}
-		if (rem >= RUST_X86_CALL_NEXT_LEN && b[0] == RUST_X86_OP_ADD_EAX_IMM32) {
+		if (rem >= RUST_X86_ADD_EAX_IMM32_LEN && b[0] == RUST_X86_OP_ADD_EAX_IMM32) {
 			if (reg_has_got[RUST_X86_REG_EAX]) {
 				reg_got[RUST_X86_REG_EAX] = (ut32)(reg_got[RUST_X86_REG_EAX] + rz_read_le32(b + 1));
 			}
-			off += RUST_X86_CALL_NEXT_LEN;
+			off += RUST_X86_ADD_EAX_IMM32_LEN;
 			continue;
 		}
 		// LEA r32, [base + disp32] or LEA r32, [ebp/esp + disp]
-		if (rem >= 3 && b[0] == RUST_X64_OP_LEA) {
+		if (rem >= RUST_X86_MODRM_MIN_LEN && b[0] == RUST_X64_OP_LEA) {
 			int dst = (b[1] >> RUST_X64_MODRM_REG_SHIFT) & RUST_X64_MODRM_REG_MASK;
 			int base = b[1] & RUST_X64_MODRM_REG_MASK;
 			ut8 mod = (b[1] >> RUST_X64_MODRM_MOD_SHIFT) & RUST_X64_MODRM_MOD_MASK;
@@ -3385,7 +3447,7 @@ static bool inspect_x86_32_lang_start_wrapper(RustRecoverCtx *ctx, ut64 wrapper_
 			continue;
 		}
 		// MOV [ebp/esp + disp], r32
-		if (rem >= 3 && b[0] == RUST_X64_OP_MOV_RM_R) {
+		if (rem >= RUST_X86_MODRM_MIN_LEN && b[0] == RUST_X64_OP_MOV_RM_R) {
 			int src = (b[1] >> RUST_X64_MODRM_REG_SHIFT) & RUST_X64_MODRM_REG_MASK;
 			if ((b[1] & RUST_X64_MODRM_REG_MODE) == RUST_X64_MODRM_REG_MODE) {
 				int dst = b[1] & RUST_X64_MODRM_REG_MASK;
@@ -3415,7 +3477,7 @@ static bool inspect_x86_32_lang_start_wrapper(RustRecoverCtx *ctx, ut64 wrapper_
 			}
 		}
 		// MOV dword [ebp/esp + disp], imm32
-		if (rem >= 7 && b[0] == RUST_X64_OP_MOV_RM_IMM32 &&
+		if (rem >= RUST_X86_MOV_STACK_IMM32_LEN && b[0] == RUST_X64_OP_MOV_RM_IMM32 &&
 			((b[1] >> RUST_X64_MODRM_REG_SHIFT) & RUST_X64_MODRM_REG_MASK) == 0) {
 			bool is_ebp = false;
 			st64 disp = 0;
@@ -3447,13 +3509,13 @@ static bool inspect_x86_32_lang_start_wrapper(RustRecoverCtx *ctx, ut64 wrapper_
 			continue;
 		}
 		// PUSH imm32 (68 imm32)
-		if (rem >= 5 && b[0] == RUST_X86_OP_PUSH_IMM32) {
+		if (rem >= RUST_X86_PUSH_IMM32_LEN && b[0] == RUST_X86_OP_PUSH_IMM32) {
 			ut32 imm = rz_read_le32(b + 1);
 			push_arg1_is_data = push_arg0_is_data;
 			push_arg0_text = range_contains(&ctx->exec_ranges, imm, 1) ? imm : UT64_MAX;
 			push_arg0_is_slot = false;
 			push_arg0_is_data = range_contains(&ctx->data_ranges, imm, 1);
-			off += 5;
+			off += RUST_X86_PUSH_IMM32_LEN;
 			continue;
 		}
 		// PUSH imm8 (6a imm8)
@@ -3671,10 +3733,7 @@ static bool inspect_arm32_lang_start_wrapper(RustRecoverCtx *ctx, ut64 wrapper_v
 			if (!is_bl && cond != RUST_ARM32_COND_AL) {
 				continue;
 			}
-			st64 imm24 = (st64)(insn & RUST_ARM32_IMM24_MASK);
-			if (imm24 & (1LL << RUST_ARM32_IMM24_SIGN_BIT)) {
-				imm24 |= ~((1LL << RUST_ARM32_IMM24_BITS) - 1);
-			}
+			st64 imm24 = rz_bits_sign_ext64(insn & RUST_ARM32_IMM24_MASK, RUST_ARM32_IMM24_BITS);
 			ut64 t = (ut32)(pc + RUST_ARM32_PC_BIAS + ((ut64)imm24 << 2));
 			calls++;
 			if (range_contains(&ctx->exec_ranges, t, 1)) {
@@ -3716,6 +3775,18 @@ static bool inspect_arm32_lang_start_wrapper(RustRecoverCtx *ctx, ut64 wrapper_v
 	return true;
 }
 
+static const char *const rust_panic_symbol_markers[] = {
+	"core::panicking::panic",
+	"std::panicking::begin_panic",
+	"std::panicking::rust_panic",
+	"core::slice::index::slice_",
+	"core::slice::slice_index_",
+	"core::result::unwrap_failed",
+	"core::option::expect_failed",
+	"alloc::raw_vec::handle_error",
+	"rust_begin_unwind",
+};
+
 static bool is_known_rust_panic_symbol(const char *name) {
 	if (RZ_STR_ISEMPTY(name)) {
 		return false;
@@ -3728,28 +3799,17 @@ static bool is_known_rust_panic_symbol(const char *name) {
 		strstr(name, "{shim") || strstr(name, "vtable")) {
 		return false;
 	}
-	static const char *const markers[] = {
-		"core::panicking::panic",
-		"std::panicking::begin_panic",
-		"std::panicking::rust_panic",
-		"core::slice::index::slice_",
-		"core::slice::slice_index_",
-		"core::result::unwrap_failed",
-		"core::option::expect_failed",
-		"alloc::raw_vec::handle_error",
-		"rust_begin_unwind",
-	};
-	for (size_t i = 0; i < RZ_ARRAY_SIZE(markers); i++) {
-		const char *m = strstr(name, markers[i]);
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(rust_panic_symbol_markers); i++) {
+		const char *m = strstr(name, rust_panic_symbol_markers[i]);
 		if (!m) {
 			continue;
 		}
 		if (m > name && m[-1] != '.' && m[-1] != '_' &&
 			!(m - name >= 2 && m[-1] == ':' && m[-2] == ':' &&
-				RZ_STR_EQ(markers[i], "rust_begin_unwind"))) {
+				RZ_STR_EQ(rust_panic_symbol_markers[i], "rust_begin_unwind"))) {
 			continue;
 		}
-		const char *tail = m + strlen(markers[i]);
+		const char *tail = m + strlen(rust_panic_symbol_markers[i]);
 		while (IS_LOWER(*tail) || IS_DIGIT(*tail) || *tail == '_') {
 			tail++;
 		}
@@ -3827,7 +3887,7 @@ static RustCalleeRetState rust_callee_has_no_ret(RustRecoverCtx *ctx, ut64 targe
 	}
 
 	// Unanalyzed callee: linear scan up to RUST_PANIC_CALLEE_SCAN_INSNS instructions
-	ut8 buf[256];
+	ut8 buf[RUST_PANIC_CALLEE_PROBE_SZ];
 	int nr = rz_io_nread_at(ctx->core->io, target, buf, sizeof(buf));
 	if (nr < 2) {
 		return RUST_CALLEE_RETURNING;
@@ -3888,26 +3948,30 @@ static void mark_rust_noreturn_addr(RustRecoverCtx *ctx, ut64 addr, RzSetU *mark
 	ctx->info->noreturn_panics_marked++;
 }
 
+typedef struct {
+	RustRecoverCtx *ctx;
+	RzSetU *marked;
+	RzSetU *returning;
+	bool *changed;
+} RustPanicPropagateCtx;
+
 static bool propagate_panic_callee_cb(void *user, const ut64 key, const void *val) {
-	void **pack = user;
-	RustRecoverCtx *ctx = pack[0];
-	RzSetU *marked = pack[1];
-	RzSetU *returning = pack[2];
-	bool *changed = pack[3];
+	RustPanicPropagateCtx *pctx = user;
 	const RustPanicCalleeStat *st = val;
-	if (rz_interrupt_is_breaked(ctx->core->intr)) {
+	if (rz_interrupt_is_breaked(pctx->ctx->core->intr)) {
 		return false;
 	}
-	if (!st || rz_set_u_contains(marked, key) || (returning && rz_set_u_contains(returning, key))) {
+	if (!st || rz_set_u_contains(pctx->marked, key) ||
+		(pctx->returning && rz_set_u_contains(pctx->returning, key))) {
 		return true;
 	}
 	if (st->has_trap_after || st->call_count >= RUST_PANIC_MIN_CALLS) {
-		RustCalleeRetState state = rust_callee_has_no_ret(ctx, key);
+		RustCalleeRetState state = rust_callee_has_no_ret(pctx->ctx, key);
 		if (state == RUST_CALLEE_NORETURN) {
-			mark_rust_noreturn_addr(ctx, key, marked);
-			*changed = true;
-		} else if (state == RUST_CALLEE_RETURNING && returning) {
-			rz_set_u_add(returning, key);
+			mark_rust_noreturn_addr(pctx->ctx, key, pctx->marked);
+			*pctx->changed = true;
+		} else if (state == RUST_CALLEE_RETURNING && pctx->returning) {
+			rz_set_u_add(pctx->returning, key);
 		}
 	}
 	return true;
@@ -3920,7 +3984,7 @@ static void propagate_rust_panic_noreturn(RustRecoverCtx *ctx) {
 	}
 
 	// Tier 1: known unstripped Rust panic symbols
-	RzList *fcns = rz_analysis_function_list(ctx->core->analysis);
+	RzList /*<RzAnalysisFunction *>*/ *fcns = rz_analysis_function_list(ctx->core->analysis);
 	RzListIter *fit;
 	RzAnalysisFunction *fcn;
 	rz_list_foreach (fcns, fit, fcn) {
@@ -3947,7 +4011,7 @@ static void propagate_rust_panic_noreturn(RustRecoverCtx *ctx) {
 
 	// Tier 2: stripped panic-location call-site propagation with callee no-RET verification
 	if (!rz_vector_empty(&ctx->loc_xref_pcs)) {
-		HtUP *stats = ht_up_new(NULL, free);
+		HtUP /*<RustPanicCalleeStat *>*/ *stats = ht_up_new(NULL, free);
 		if (stats) {
 			ut64 *pc_ptr;
 			rz_vector_foreach (&ctx->loc_xref_pcs, pc_ptr) {
@@ -3955,7 +4019,7 @@ static void propagate_rust_panic_noreturn(RustRecoverCtx *ctx) {
 					break;
 				}
 				ut64 pc = *pc_ptr;
-				ut8 win[64];
+				ut8 win[RUST_PANIC_CALL_WINDOW_BYTES];
 				int nr = rz_io_nread_at(ctx->core->io, pc, win, sizeof(win));
 				if (nr < 2) {
 					continue;
@@ -4010,10 +4074,15 @@ static void propagate_rust_panic_noreturn(RustRecoverCtx *ctx) {
 			}
 			RzSetU *returning = rz_set_u_new();
 			bool changed = true;
+			RustPanicPropagateCtx pctx = {
+				.ctx = ctx,
+				.marked = marked,
+				.returning = returning,
+				.changed = &changed,
+			};
 			while (changed && !rz_interrupt_is_breaked(ctx->core->intr)) {
 				changed = false;
-				void *pack[4] = { ctx, marked, returning, &changed };
-				ht_up_foreach(stats, propagate_panic_callee_cb, pack);
+				ht_up_foreach(stats, propagate_panic_callee_cb, &pctx);
 			}
 			rz_set_u_free(returning);
 			ht_up_free(stats);
