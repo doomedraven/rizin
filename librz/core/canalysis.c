@@ -2216,11 +2216,19 @@ RZ_API void rz_core_analysis_resolve_jumps(RZ_NONNULL RzCore *core) {
 	ut64 timeout = rz_config_get_integer(core->config, "analysis.timeout");
 
 	bool timeout_set = false;
+	ut64 prev_timeout = core->intr ? core->intr->timeout : 0;
+	bool was_breaked = core->intr ? core->intr->is_breaked : false;
 	rz_interrupt_break_push(core->intr, NULL, NULL);
-	if (timeout > 0 && core->intr && !core->intr->timeout) {
+	if (timeout > 0 && core->intr) {
 		ut64 timeout_ms = rz_time_sec_to_msec(timeout);
-		rz_interrupt_break_timeout(core->intr, (int)RZ_MIN(timeout_ms, (ut64)ST32_MAX));
-		timeout_set = true;
+		ut64 clamped_ms = RZ_MIN(timeout_ms, (ut64)ST32_MAX);
+		ut64 now = rz_time_now_mono();
+		ut64 delta = clamped_ms * RZ_USEC_PER_MSEC;
+		ut64 deadline = UT64_ADD_OVFCHK(now, delta) ? UT64_MAX : now + delta;
+		if (prev_timeout == 0 || deadline < prev_timeout) {
+			rz_interrupt_break_timeout(core->intr, (int)clamped_ms);
+			timeout_set = true;
+		}
 	}
 
 	rz_list_foreach (xrefs, iter, xref) {
@@ -2238,8 +2246,13 @@ RZ_API void rz_core_analysis_resolve_jumps(RZ_NONNULL RzCore *core) {
 		rz_core_analysis_function_add(core, NULL, xref->from, analyze_recursively);
 	}
 
-	if (timeout_set) {
-		rz_interrupt_break_timeout(core->intr, 0);
+	if (timeout_set && core->intr) {
+		bool local_timed_out = core->intr->is_breaked && !was_breaked && core->intr->timeout == 0;
+		core->intr->timeout = prev_timeout;
+		if (local_timed_out) {
+			core->intr->is_breaked = false;
+			(void)rz_interrupt_is_breaked(core->intr);
+		}
 	}
 	rz_interrupt_break_pop(core->intr);
 beach:
@@ -4988,9 +5001,7 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 			rz_core_analysis_resolve_golang_strings(core);
 		}
 		rz_core_task_yield(&core->tasks);
-		if (rz_interrupt_is_breaked(core->intr)) {
-			return false;
-		}
+		RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
 	}
 	bool go_fcns_done = go_recovered && rz_config_get_b(core->config, "analysis.golang.fcns");
 
@@ -5000,9 +5011,7 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 		rz_core_analysis_objc_stubs(core); // "aalos"
 		rz_core_notify_done(core, "%s", notify);
 		rz_core_task_yield(&core->tasks);
-		if (rz_interrupt_is_breaked(core->intr)) {
-			return false;
-		}
+		RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
 	}
 
 	rz_core_task_yield(&core->tasks);
@@ -5016,9 +5025,7 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 	rz_config_set_i(core->config, "analysis.calls", 1);
 	ut64 t = rz_num_math(core->num, "$S");
 	rz_core_seek(core, t, true);
-	if (rz_interrupt_is_breaked(core->intr)) {
-		return false;
-	}
+	RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
 
 	char *old_in = NULL;
 	if (!go_fcns_done) {
@@ -5030,9 +5037,7 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 		rz_core_seek(core, curseek, true);
 		rz_core_notify_done(core, "%s", notify);
 		rz_core_task_yield(&core->tasks);
-		if (rz_interrupt_is_breaked(core->intr)) {
-			return false;
-		}
+		RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
 	}
 
 	if (!go_fcns_done && !rz_str_startswith(rz_config_get(core->config, "asm.arch"), "x86")) {
@@ -5044,9 +5049,7 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 		didAap = true;
 		rz_core_notify_done(core, "%s", notify);
 		rz_core_task_yield(&core->tasks);
-		if (rz_interrupt_is_breaked(core->intr)) {
-			return false;
-		}
+		RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
 	}
 
 	notify = "Analyze len bytes of instructions for references";
@@ -5056,9 +5059,7 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 	code_ranges_end(core, "analysis.in", old_in);
 	rz_core_notify_done(core, "%s", notify);
 	rz_core_task_yield(&core->tasks);
-	if (rz_interrupt_is_breaked(core->intr)) {
-		return false;
-	}
+	RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
 
 	if (is_apple) {
 		notify = "Check for objc references";
@@ -5070,9 +5071,7 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 
 	rz_config_set_i(core->config, "analysis.calls", c);
 	rz_core_task_yield(&core->tasks);
-	if (rz_interrupt_is_breaked(core->intr)) {
-		return false;
-	}
+	RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
 
 	if (!rz_asm_is_arch(core->rasm, "x86") &&
 		!rz_asm_is_arch(core->rasm, "hexagon")) {
@@ -5089,9 +5088,7 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 		rz_core_notify_done(core, "%s", notify);
 		rz_core_task_yield(&core->tasks);
 		rz_config_set_b(core->config, "io.pcache", pcache);
-		if (rz_interrupt_is_breaked(core->intr)) {
-			return false;
-		}
+		RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
 	}
 
 	if (!go_recovered && rz_config_get_b(core->config, "analysis.apply.signature")) {
@@ -5180,9 +5177,7 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 	analysis_global_vars_from_symbols(core);
 	rz_core_notify_done(core, "%s", notify);
 	rz_core_task_yield(&core->tasks);
-	if (rz_interrupt_is_breaked(core->intr)) {
-		return false;
-	}
+	RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
 
 	if (rz_config_get_b(core->config, "analysis.resolve.pointers")) {
 		notify = "Resolve pointers to data sections";
@@ -5198,9 +5193,7 @@ RZ_API bool rz_core_analysis_everything(RzCore *core, bool experimental, char *d
 	analysis_mark_xrefs_as_data(core);
 	rz_core_notify_done(core, "%s", notify);
 	rz_core_task_yield(&core->tasks);
-	if (rz_interrupt_is_breaked(core->intr)) {
-		return false;
-	}
+	RZ_CHECK_INTERRUPT(core->intr, (void)0, return false);
 
 	if (experimental) {
 		if (!didAap && !go_fcns_done) {
@@ -7265,7 +7258,7 @@ RZ_API void rz_core_perform_auto_analysis(RZ_NONNULL RzCore *core, RzCoreAnalysi
 	const char *notify = "Analyze all flags starting with sym. and entry0 (aa)";
 	rz_core_notify_begin(core, "%s", notify);
 	rz_interrupt_break_push(core->intr, NULL, NULL);
-	ut64 timeout = rz_config_get_i(core->config, "analysis.timeout");
+	ut64 timeout = rz_config_get_integer(core->config, "analysis.timeout");
 	ut64 prev_timeout = core->intr ? core->intr->timeout : 0;
 	bool prev_timed_out = core->intr ? core->intr->is_timed_out : false;
 	bool armed_analysis_timeout = false;
