@@ -1223,6 +1223,267 @@ bool test_core_bin_info_print_null_object(void) {
 	mu_end;
 }
 
+static bool test_rust_rtti_chunked_and_rebased(void) {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "rz_core_new");
+	rz_bin_plugin_add(core->bin, &mock_plugin);
+
+	const ut64 raw_text = 0x10000;
+	const ut64 raw_rodata = 0x11000;
+	const ut64 rodata_sz = 0x12000;
+	const ut64 shift = 0x10000;
+	const ut64 map_base = raw_text + shift;
+	const ut64 map_sz = 0x14000;
+
+	RzCoreFile *f = rz_core_file_open(core, "malloc://0x14000", RZ_PERM_RW, 0);
+	mu_assert_notnull(f, "open malloc://0x14000");
+	mu_assert_true(rz_core_bin_load(core, NULL, 0), "load mock bin");
+	rz_analysis_set_bits(core->analysis, 64);
+	rz_analysis_set_big_endian(core->analysis, false);
+
+	RzIOMap *map = rz_io_map_add(core->io, f->fd, RZ_PERM_RW, 0, map_base, map_sz);
+	mu_assert_notnull(map, "map rebased memory");
+	RzBinObject *obj = rz_bin_cur_object(core->bin);
+	mu_assert_notnull(obj, "cur bin object");
+	mu_assert_notnull(obj->sections, "bin sections");
+	obj->baddr_shift = shift;
+
+	RzBinSection *s_text = RZ_NEW0(RzBinSection);
+	RzBinSection *s_ro = RZ_NEW0(RzBinSection);
+	mu_assert_notnull(s_text, "alloc .text");
+	mu_assert_notnull(s_ro, "alloc .rodata");
+	s_text->name = rz_str_dup(".text");
+	s_text->vaddr = raw_text;
+	s_text->size = 0x1000;
+	s_text->vsize = 0x1000;
+	s_text->perm = RZ_PERM_RX;
+	s_ro->name = rz_str_dup(".rodata");
+	s_ro->vaddr = raw_rodata;
+	s_ro->size = rodata_sz;
+	s_ro->vsize = rodata_sz;
+	s_ro->perm = RZ_PERM_R;
+	rz_pvector_push(obj->sections, s_text);
+	rz_pvector_push(obj->sections, s_ro);
+
+	// Place a named trait vtable straddling the 64 KiB chunk boundary in rebased .rodata
+	const ut64 rebased_rodata = raw_rodata + shift;
+	const ut64 vt_addr = rebased_rodata + 0xfff8;
+	const ut64 fn_drop = raw_text + shift + 0x20;
+	const ut64 fn_speak_raw = raw_text + 0x40;
+	const ut64 fn_speak = fn_speak_raw + shift;
+	ut8 raw[32];
+	rz_write_le64(raw + 0, fn_drop);
+	rz_write_le64(raw + 8, 16);
+	rz_write_le64(raw + 16, 8);
+	rz_write_le64(raw + 24, fn_speak);
+	mu_assert_true(rz_io_write_at(core->io, vt_addr, raw, sizeof(raw)), "write chunk-boundary vtable");
+
+	if (!obj->symbols) {
+		obj->symbols = rz_pvector_new((RzPVectorFree)rz_bin_symbol_free);
+	}
+	RzBinSymbol *sym = rz_bin_symbol_new("_ZN11RebasedType5speakE", fn_speak_raw, fn_speak_raw);
+	mu_assert_notnull(sym, "alloc symbol");
+	sym->dname = rz_str_dup("<RebasedType as MyTrait>::speak::h0123456789abcdef");
+	rz_pvector_push(obj->symbols, sym);
+
+	rz_analysis_rtti_rust(core->analysis);
+	mu_assert_true(rz_analysis_class_exists(core->analysis, "impl_RebasedType_as_MyTrait"),
+		"rebased chunk-boundary named Rust vtable recovered");
+	RzVector *vts = rz_analysis_class_vtable_get_all(core->analysis, "impl_RebasedType_as_MyTrait");
+	mu_assert_notnull(vts, "recovered vtables");
+	mu_assert_eq(rz_vector_len(vts), 1, "one vtable recovered");
+	mu_assert_eq(((RzAnalysisVTable *)rz_vector_index_ptr(vts, 0))->addr, vt_addr, "vtable addr matches rebased chunk boundary");
+	rz_vector_free(vts);
+
+	// Exercise overlapping executable section fallback with a second vtable
+	RzBinSection *s_overlap = RZ_NEW0(RzBinSection);
+	mu_assert_notnull(s_overlap, "alloc overlap section");
+	s_overlap->name = rz_str_dup(".text.overlap");
+	s_overlap->vaddr = raw_text + 0x10;
+	s_overlap->size = 0x100;
+	s_overlap->vsize = 0x100;
+	s_overlap->perm = RZ_PERM_RX;
+	rz_pvector_push(obj->sections, s_overlap);
+
+	const ut64 vt2_addr = rebased_rodata + 0x40;
+	const ut64 fn_overlap_raw = raw_text + 0x60;
+	const ut64 fn_overlap = fn_overlap_raw + shift;
+	rz_write_le64(raw + 0, fn_drop);
+	rz_write_le64(raw + 8, 16);
+	rz_write_le64(raw + 16, 8);
+	rz_write_le64(raw + 24, fn_overlap);
+	mu_assert_true(rz_io_write_at(core->io, vt2_addr, raw, sizeof(raw)), "write overlap vtable");
+	RzBinSymbol *sym2 = rz_bin_symbol_new("_ZN11OverlapType5speakE", fn_overlap_raw, fn_overlap_raw);
+	mu_assert_notnull(sym2, "alloc overlap symbol");
+	sym2->dname = rz_str_dup("<OverlapType as MyTrait>::speak::h0123456789abcdef");
+	rz_pvector_push(obj->symbols, sym2);
+
+	rz_analysis_rtti_rust(core->analysis);
+	mu_assert_true(rz_analysis_class_exists(core->analysis, "impl_OverlapType_as_MyTrait"),
+		"overlap fallback recovered named Rust vtable");
+
+	rz_core_free(core);
+	mu_end;
+}
+
+static bool test_rust_rtti_macho_text_const_not_exec(void) {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "rz_core_new");
+	rz_bin_plugin_add(core->bin, &mock_plugin);
+
+	const ut64 base = 0x10000;
+	const ut64 text_va = base;
+	const ut64 const_va = base + 0x1000;
+	const ut64 cstr_va = base + 0x2000;
+	const ut64 sec_sz = 0x1000;
+	const ut64 map_sz = 0x3000;
+
+	RzCoreFile *f = rz_core_file_open(core, "malloc://0x3000", RZ_PERM_RW, 0);
+	mu_assert_notnull(f, "open malloc://0x3000");
+	mu_assert_true(rz_core_bin_load(core, NULL, 0), "load mock bin");
+	rz_analysis_set_bits(core->analysis, 64);
+	rz_analysis_set_big_endian(core->analysis, false);
+
+	RzIOMap *map = rz_io_map_add(core->io, f->fd, RZ_PERM_RW, 0, base, map_sz);
+	mu_assert_notnull(map, "map mock macho memory");
+	RzBinObject *obj = rz_bin_cur_object(core->bin);
+	mu_assert_notnull(obj, "cur bin object");
+	mu_assert_notnull(obj->sections, "bin sections");
+
+	// Mach-O __TEXT.__const and __TEXT.__cstring inherit RZ_PERM_X from __TEXT
+	RzBinSection *s_text = RZ_NEW0(RzBinSection);
+	RzBinSection *s_const = RZ_NEW0(RzBinSection);
+	RzBinSection *s_cstr = RZ_NEW0(RzBinSection);
+	RzBinSection *s_unnamed = RZ_NEW0(RzBinSection);
+	mu_assert_notnull(s_text, "alloc __text");
+	mu_assert_notnull(s_const, "alloc __const");
+	mu_assert_notnull(s_cstr, "alloc __cstring");
+	mu_assert_notnull(s_unnamed, "alloc unnamed exec");
+	s_text->name = rz_str_dup("0.__TEXT.__text");
+	s_text->vaddr = text_va;
+	s_text->size = sec_sz;
+	s_text->vsize = sec_sz;
+	s_text->perm = RZ_PERM_RX;
+	s_const->name = rz_str_dup("1.__TEXT.__const");
+	s_const->vaddr = const_va;
+	s_const->size = sec_sz;
+	s_const->vsize = sec_sz;
+	s_const->perm = RZ_PERM_RX;
+	s_cstr->name = rz_str_dup("2.__TEXT.__cstring");
+	s_cstr->vaddr = cstr_va;
+	s_cstr->size = sec_sz;
+	s_cstr->vsize = sec_sz;
+	s_cstr->perm = RZ_PERM_RX;
+	s_unnamed->name = NULL;
+	s_unnamed->vaddr = cstr_va + sec_sz;
+	s_unnamed->size = 0x100;
+	s_unnamed->vsize = 0x100;
+	s_unnamed->perm = RZ_PERM_RX;
+	rz_pvector_push(obj->sections, s_text);
+	rz_pvector_push(obj->sections, s_const);
+	rz_pvector_push(obj->sections, s_cstr);
+	rz_pvector_push(obj->sections, s_unnamed);
+
+	if (!obj->symbols) {
+		obj->symbols = rz_pvector_new((RzPVectorFree)rz_bin_symbol_free);
+	}
+	const struct {
+		ut64 vt_addr;
+		ut64 drop_addr;
+		ut64 method_addr;
+		const char *sym_name;
+		const char *dname;
+	} cases[] = {
+		// Candidate with drop_in_place inside __TEXT.__const (must be rejected)
+		{ const_va + 0x00, const_va + 0x800, text_va + 0x40, "_ZN13ConstDropType1fE",
+			"<ConstDropType as MachTrait>::f::h0123456789abcdef" },
+		// Candidate with drop_in_place inside __TEXT.__cstring (must be rejected)
+		{ const_va + 0x40, cstr_va + 0x20, text_va + 0x60, "_ZN12CstrDropType1fE",
+			"<CstrDropType as MachTrait>::f::h0123456789abcdef" },
+		// Candidate with method pointer inside __TEXT.__const (must be rejected)
+		{ const_va + 0x80, 0, const_va + 0x840, "_ZN15ConstMethodType1fE",
+			"<ConstMethodType as MachTrait>::f::h0123456789abcdef" },
+		// Candidate with method pointer inside __TEXT.__cstring (must be rejected)
+		{ const_va + 0xc0, 0, cstr_va + 0x40, "_ZN14CstrMethodType1fE",
+			"<CstrMethodType as MachTrait>::f::h0123456789abcdef" },
+		// Valid vtable in __TEXT.__const pointing into __TEXT.__text (must be recovered)
+		{ const_va + 0x100, text_va + 0x20, text_va + 0x80, "_ZN13ValidMachType3runE",
+			"<ValidMachType as MachTrait>::run::h0123456789abcdef" },
+	};
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(cases); i++) {
+		ut8 raw[32];
+		rz_write_le64(raw + 0, cases[i].drop_addr);
+		rz_write_le64(raw + 8, 16);
+		rz_write_le64(raw + 16, 8);
+		rz_write_le64(raw + 24, cases[i].method_addr);
+		mu_assert_true(rz_io_write_at(core->io, cases[i].vt_addr, raw, sizeof(raw)), "write macho vtable case");
+		RzBinSymbol *sym = rz_bin_symbol_new(cases[i].sym_name, cases[i].method_addr, cases[i].method_addr);
+		mu_assert_notnull(sym, "alloc macho test symbol");
+		sym->dname = rz_str_dup(cases[i].dname);
+		rz_pvector_push(obj->symbols, sym);
+	}
+
+	rz_analysis_rtti_rust(core->analysis);
+	mu_assert_false(rz_analysis_class_exists(core->analysis, "impl_ConstDropType_as_MachTrait"),
+		"__TEXT.__const drop_in_place rejected in exec cache");
+	mu_assert_false(rz_analysis_class_exists(core->analysis, "impl_CstrDropType_as_MachTrait"),
+		"__TEXT.__cstring drop_in_place rejected in exec cache");
+	mu_assert_false(rz_analysis_class_exists(core->analysis, "impl_ConstMethodType_as_MachTrait"),
+		"__TEXT.__const method slot rejected in exec cache");
+	mu_assert_false(rz_analysis_class_exists(core->analysis, "impl_CstrMethodType_as_MachTrait"),
+		"__TEXT.__cstring method slot rejected in exec cache");
+	mu_assert_true(rz_analysis_class_exists(core->analysis, "impl_ValidMachType_as_MachTrait"),
+		"valid vtable in __TEXT.__const recovered");
+
+	// Force overlap fallback to verify addr_in_text_section() applies the same exclusion
+	RzBinSection *s_stubs = RZ_NEW0(RzBinSection);
+	mu_assert_notnull(s_stubs, "alloc overlapping __stubs");
+	s_stubs->name = rz_str_dup("3.__TEXT.__stubs");
+	s_stubs->vaddr = text_va + 0x10;
+	s_stubs->size = 0x100;
+	s_stubs->vsize = 0x100;
+	s_stubs->perm = RZ_PERM_RX;
+	rz_pvector_push(obj->sections, s_stubs);
+
+	ut8 raw[32];
+	rz_write_le64(raw + 0, 0x90000);
+	rz_write_le64(raw + 8, 16);
+	rz_write_le64(raw + 16, 8);
+	rz_write_le64(raw + 24, text_va + 0xa0);
+	mu_assert_true(rz_io_write_at(core->io, const_va + 0x140, raw, sizeof(raw)), "write unmapped drop vtable");
+	RzBinSymbol *sym_unmapped = rz_bin_symbol_new("_ZN16UnmappedDropType1fE", text_va + 0xa0, text_va + 0xa0);
+	mu_assert_notnull(sym_unmapped, "alloc unmapped symbol");
+	sym_unmapped->dname = rz_str_dup("<UnmappedDropType as MachTrait>::f::h0123456789abcdef");
+	rz_pvector_push(obj->symbols, sym_unmapped);
+
+	rz_write_le64(raw + 0, text_va + 0x20);
+	rz_write_le64(raw + 8, 16);
+	rz_write_le64(raw + 16, 8);
+	rz_write_le64(raw + 24, text_va + 0xc0);
+	mu_assert_true(rz_io_write_at(core->io, const_va + 0x180, raw, sizeof(raw)), "write overlap valid vtable");
+	RzBinSymbol *sym_valid = rz_bin_symbol_new("_ZN20ValidOverlapMachType3runE", text_va + 0xc0, text_va + 0xc0);
+	mu_assert_notnull(sym_valid, "alloc overlap valid symbol");
+	sym_valid->dname = rz_str_dup("<ValidOverlapMachType as MachTrait>::run::h0123456789abcdef");
+	rz_pvector_push(obj->symbols, sym_valid);
+
+	rz_analysis_rtti_rust(core->analysis);
+	mu_assert_false(rz_analysis_class_exists(core->analysis, "impl_ConstDropType_as_MachTrait"),
+		"__TEXT.__const drop_in_place rejected in overlap fallback");
+	mu_assert_false(rz_analysis_class_exists(core->analysis, "impl_CstrDropType_as_MachTrait"),
+		"__TEXT.__cstring drop_in_place rejected in overlap fallback");
+	mu_assert_false(rz_analysis_class_exists(core->analysis, "impl_ConstMethodType_as_MachTrait"),
+		"__TEXT.__const method slot rejected in overlap fallback");
+	mu_assert_false(rz_analysis_class_exists(core->analysis, "impl_CstrMethodType_as_MachTrait"),
+		"__TEXT.__cstring method slot rejected in overlap fallback");
+	mu_assert_false(rz_analysis_class_exists(core->analysis, "impl_UnmappedDropType_as_MachTrait"),
+		"unmapped drop_in_place rejected in overlap fallback");
+	mu_assert_true(rz_analysis_class_exists(core->analysis, "impl_ValidOverlapMachType_as_MachTrait"),
+		"valid vtable recovered in overlap fallback");
+
+	rz_core_free(core);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_map);
 	mu_run_test(test_cfile_close);
@@ -1240,6 +1501,8 @@ bool all_tests() {
 	mu_run_test(test_bin_apply_strings_core_dump_raw_mode);
 	mu_run_test(test_analysis_string_xref_flags_and_flagspace);
 	mu_run_test(test_core_bin_info_print_null_object);
+	mu_run_test(test_rust_rtti_chunked_and_rebased);
+	mu_run_test(test_rust_rtti_macho_text_const_not_exec);
 	return tests_passed != tests_run;
 }
 
