@@ -2783,18 +2783,50 @@ RZ_API ut32 rz_analysis_fcn_count(RzAnalysis *analysis, ut64 from, ut64 to) {
 	return n;
 }
 
+typedef struct {
+	RzAnalysisFunction *fcn;
+	ut64 addr;
+	bool can_jmpmid;
+	RzAnalysisBlock *result;
+} FcnBbGetInCtx;
+
+static bool fcn_bbget_in_cb(RzAnalysisBlock *bb, void *user) {
+	FcnBbGetInCtx *ctx = user;
+	if (!rz_list_contains(bb->fcns, ctx->fcn)) {
+		return true;
+	}
+	if (!ctx->can_jmpmid || rz_analysis_block_op_starts_at(bb, ctx->addr)) {
+		ctx->result = bb;
+		return false;
+	}
+	return true;
+}
+
 /* return the basic block in fcn found at the given address.
  * NULL is returned if such basic block doesn't exist. */
 RZ_API RzAnalysisBlock *rz_analysis_fcn_bbget_in(const RzAnalysis *analysis, RzAnalysisFunction *fcn, ut64 addr) {
 	rz_return_val_if_fail(analysis && fcn, NULL);
-	if (addr == UT64_MAX) {
+	if (addr == UT64_MAX || rz_pvector_empty(fcn->bbs)) {
+		return NULL;
+	}
+	if (fcn->meta._min != UT64_MAX && (addr < fcn->meta._min || addr >= fcn->meta._max)) {
 		return NULL;
 	}
 	bool can_jmpmid = false;
-	if (analysis->cur->arch) {
+	if (analysis->cur && analysis->cur->arch) {
 		bool is_x86 = !strncmp(analysis->cur->arch, "x86", 3);
 		bool is_dalvik = !strncmp(analysis->cur->arch, "dalvik", 6);
 		can_jmpmid = analysis->opt.jmpmid && (is_dalvik || is_x86);
+	}
+	if (fcn->analysis == analysis && rz_pvector_len(fcn->bbs) > 16) {
+		FcnBbGetInCtx ctx = {
+			.fcn = fcn,
+			.addr = addr,
+			.can_jmpmid = can_jmpmid,
+			.result = NULL,
+		};
+		rz_analysis_blocks_foreach_in((RzAnalysis *)analysis, addr, fcn_bbget_in_cb, &ctx);
+		return ctx.result;
 	}
 	RzAnalysisBlock *bb;
 	void **it;

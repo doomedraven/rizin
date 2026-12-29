@@ -63,6 +63,7 @@ if get_option('enable_tests')
     'core_analysis_stats',
     'core_bin',
     'core_cmd',
+    'core_disasm',
     'core_plugin',
     'core_seek',
     'core_task',

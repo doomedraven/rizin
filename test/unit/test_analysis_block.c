@@ -955,8 +955,13 @@ bool test_rz_analysis_block_analyze_ops(void) {
 
 static const uint8_t example_code_sp[0xa] = {
 	0x55, // push rbp
-	0x48, 0x89, 0xe5, // mov rbp, rsp
-	0x48, 0x83, 0xec, 0x20, // sub rsp, 0x20
+	0x48,
+	0x89,
+	0xe5, // mov rbp, rsp
+	0x48,
+	0x83,
+	0xec,
+	0x20, // sub rsp, 0x20
 	0xc9, // leave
 	0x55, // push rbp
 };
@@ -1011,6 +1016,86 @@ bool test_rz_analysis_block_analyze_ops_sp(void) {
 	mu_end;
 }
 
+bool test_rz_analysis_fcn_bbget_in(void) {
+	// Works safely when analysis->cur is NULL (no arch plugin selected)
+	RzAnalysis *a = rz_analysis_new(NULL);
+	mu_assert_notnull(a, "analysis created");
+	RzAnalysisFunction *fcn_no_arch = rz_analysis_create_function(a, "fcn_no_arch", 0x100, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb_no_arch = rz_analysis_create_block(a, 0x100, 8);
+	rz_analysis_function_add_block(fcn_no_arch, bb_no_arch);
+	rz_analysis_block_unref(bb_no_arch);
+	mu_assert_ptreq(rz_analysis_fcn_bbget_in(a, fcn_no_arch, 0x104), bb_no_arch, "bbget_in without cur plugin");
+	mu_assert_null(rz_analysis_fcn_bbget_in(a, fcn_no_arch, UT64_MAX), "UT64_MAX returns NULL");
+	rz_analysis_free(a);
+
+	// Test both small (<= 16 BBs) and large (> 16 BBs, RB-tree path) functions with x86 jmpmid
+	a = rz_analysis_new(NULL);
+	rz_analysis_use(a, "x86");
+	rz_analysis_set_bits(a, 64);
+	a->opt.jmpmid = true;
+
+	RzAnalysisFunction *fcn = rz_analysis_create_function(a, "fcn_large", 0x1000, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisFunction *other = rz_analysis_create_function(a, "fcn_other", 0x1008, RZ_ANALYSIS_FCN_TYPE_FCN);
+	mu_assert_notnull(fcn, "fcn created");
+	mu_assert_notnull(other, "other created");
+
+	// Populate 24 disjoint blocks at 0x1000, 0x1010, ..., 0x1170 (each size 8, leaving 8-byte gaps)
+	RzAnalysisBlock *bbs[24];
+	for (size_t i = 0; i < 24; i++) {
+		ut64 addr = 0x1000 + i * 0x10;
+		bbs[i] = rz_analysis_create_block(a, addr, 8);
+		mu_assert_notnull(bbs[i], "bb created");
+		bbs[i]->ninstr = 2;
+		rz_analysis_block_set_op_offset(bbs[i], 0, 0);
+		rz_analysis_block_set_op_offset(bbs[i], 1, 4);
+		rz_analysis_function_add_block(fcn, bbs[i]);
+		rz_analysis_block_unref(bbs[i]);
+	}
+
+	// Block in another function sitting in the gap [0x1008, 0x1010) must not match `fcn`
+	RzAnalysisBlock *other_bb = rz_analysis_create_block(a, 0x1008, 8);
+	other_bb->ninstr = 1;
+	rz_analysis_block_set_op_offset(other_bb, 0, 0);
+	rz_analysis_function_add_block(other, other_bb);
+	rz_analysis_block_unref(other_bb);
+
+	// Overlapping block inside bbs[10] (at 0x10a0..0x10a8) starting mid-instruction at 0x10a2
+	RzAnalysisBlock *overlap_bb = rz_analysis_create_block(a, 0x10a2, 6);
+	overlap_bb->ninstr = 1;
+	rz_analysis_block_set_op_offset(overlap_bb, 0, 0);
+	rz_analysis_function_add_block(fcn, overlap_bb);
+	rz_analysis_block_unref(overlap_bb);
+
+	// Force cached meta._min/_max computation
+	mu_assert_eq(rz_analysis_function_min_addr(fcn), 0x1000, "fcn min");
+	mu_assert_eq(rz_analysis_function_max_addr(fcn), 0x1178, "fcn max");
+
+	// Out-of-bounds fast reject
+	mu_assert_null(rz_analysis_fcn_bbget_in(a, fcn, 0x0fff), "before fcn min");
+	mu_assert_null(rz_analysis_fcn_bbget_in(a, fcn, 0x1178), "at fcn max");
+	mu_assert_null(rz_analysis_fcn_bbget_in(a, fcn, UT64_MAX), "UT64_MAX");
+
+	// Gap occupied by another function must return NULL for `fcn`, and match `other`
+	mu_assert_null(rz_analysis_fcn_bbget_in(a, fcn, 0x1008), "other fcn block ignored");
+	mu_assert_ptreq(rz_analysis_fcn_bbget_in(a, other, 0x1008), other_bb, "other fcn small path hit");
+
+	// Hits on first, middle, last blocks on op boundaries
+	mu_assert_ptreq(rz_analysis_fcn_bbget_in(a, fcn, 0x1000), bbs[0], "first bb start");
+	mu_assert_ptreq(rz_analysis_fcn_bbget_in(a, fcn, 0x1004), bbs[0], "first bb second op");
+	mu_assert_ptreq(rz_analysis_fcn_bbget_in(a, fcn, 0x1174), bbs[23], "last bb second op");
+
+	// Mid-instruction handling with jmpmid=true vs jmpmid=false
+	mu_assert_null(rz_analysis_fcn_bbget_in(a, fcn, 0x10a1), "mid-op rejected when jmpmid=true");
+	mu_assert_ptreq(rz_analysis_fcn_bbget_in(a, fcn, 0x10a2), overlap_bb, "overlapping bb matched at its op start");
+	a->opt.jmpmid = false;
+	mu_assert_ptreq(rz_analysis_fcn_bbget_in(a, fcn, 0x10a1), bbs[10], "mid-op accepted when jmpmid=false");
+
+	assert_block_invariants(a);
+	assert_block_leaks(a);
+	rz_analysis_free(a);
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_rz_analysis_block_chop_noreturn);
 	mu_run_test(test_rz_analysis_block_chop_noreturn_last_instr);
@@ -1029,6 +1114,7 @@ int all_tests() {
 	mu_run_test(test_rz_analysis_block_automerge);
 	mu_run_test(test_rz_analysis_block_analyze_ops);
 	mu_run_test(test_rz_analysis_block_analyze_ops_sp);
+	mu_run_test(test_rz_analysis_fcn_bbget_in);
 	return tests_passed != tests_run;
 }
 
