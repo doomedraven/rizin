@@ -41,21 +41,40 @@ RZ_API bool rz_analysis_op_fini(RzAnalysisOp *op) {
 		return false;
 	}
 	for (size_t i = 0; i < RZ_ARRAY_SIZE(op->src); ++i) {
-		rz_analysis_value_free(op->src[i]);
-		op->src[i] = NULL;
+		if (op->src[i]) {
+			rz_analysis_value_free(op->src[i]);
+			op->src[i] = NULL;
+		}
 	}
-	rz_analysis_value_free(op->dst);
-	op->dst = NULL;
-	rz_list_free(op->access);
-	op->access = NULL;
-	rz_structured_data_free(op->opex);
-	op->opex = NULL;
-	rz_strbuf_fini(&op->esil);
-	rz_analysis_switch_op_free(op->switch_op);
-	op->switch_op = NULL;
-	RZ_FREE(op->mnemonic);
-	rz_il_op_effect_free(op->il_op);
-	op->il_op = NULL;
+	if (op->dst) {
+		rz_analysis_value_free(op->dst);
+		op->dst = NULL;
+	}
+	if (op->access) {
+		rz_list_free(op->access);
+		op->access = NULL;
+	}
+	if (op->opex) {
+		rz_structured_data_free(op->opex);
+		op->opex = NULL;
+	}
+	if (op->esil.ptr) {
+		rz_strbuf_fini(&op->esil);
+	} else {
+		op->esil.len = 0;
+		op->esil.buf[0] = '\0';
+	}
+	if (op->switch_op) {
+		rz_analysis_switch_op_free(op->switch_op);
+		op->switch_op = NULL;
+	}
+	if (op->mnemonic) {
+		RZ_FREE(op->mnemonic);
+	}
+	if (op->il_op) {
+		rz_il_op_effect_free(op->il_op);
+		op->il_op = NULL;
+	}
 	return true;
 }
 
@@ -64,7 +83,6 @@ RZ_API void rz_analysis_op_free(void *op) {
 		return;
 	}
 	rz_analysis_op_fini(op);
-	memset(op, 0, sizeof(RzAnalysisOp));
 	free(op);
 }
 
@@ -147,11 +165,14 @@ RZ_API int rz_analysis_op(RZ_NONNULL RzAnalysis *analysis, RZ_OUT RzAnalysisOp *
 	if (!op->mnemonic && (mask & RZ_ANALYSIS_OP_MASK_DISASM)) {
 		RZ_LOG_DEBUG("Warning: unhandled RZ_ANALYSIS_OP_MASK_DISASM in rz_analysis_op\n");
 	}
-	if (mask & RZ_ANALYSIS_OP_MASK_HINT) {
-		RzAnalysisHint *hint = rz_analysis_hint_get(analysis, addr);
-		if (hint) {
-			rz_analysis_op_hint(op, hint);
-			rz_analysis_hint_free(hint);
+	if ((mask & RZ_ANALYSIS_OP_MASK_HINT) && ht_up_size(analysis->addr_hints) > 0) {
+		const RzVector *records = rz_analysis_addr_hints_at(analysis, addr);
+		if (records && !rz_vector_empty(records)) {
+			RzAnalysisHint *hint = rz_analysis_hint_get(analysis, addr);
+			if (hint) {
+				rz_analysis_op_hint(op, hint);
+				rz_analysis_hint_free(hint);
+			}
 		}
 	}
 	return ret;
@@ -781,8 +802,7 @@ RZ_API int rz_analysis_op_reg_delta(RzAnalysis *analysis, ut64 addr, const char 
 	int delta = 0;
 	ut8 buf[32];
 	analysis->iob.read_at(analysis->iob.io, addr, buf, sizeof(buf));
-	RzAnalysisOp op = { 0 };
-	rz_analysis_op_init(&op);
+	RzAnalysisOp op;
 	if (rz_analysis_op(analysis, &op, addr, buf, sizeof(buf), RZ_ANALYSIS_OP_MASK_ALL) > 0) {
 		if (op.dst && op.dst->reg && op.dst->reg->name && (!name || !strcmp(op.dst->reg->name, name))) {
 			if (op.src[0]) {

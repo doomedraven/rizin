@@ -1143,11 +1143,7 @@ RZ_API RzAnalysisOp *rz_core_analysis_op(RzCore *core, ut64 addr, int mask) {
 	ut8 *ptr;
 
 	rz_return_val_if_fail(core, NULL);
-	if (addr == UT64_MAX) {
-		return NULL;
-	}
-	RzAnalysisOp *op = rz_analysis_op_new();
-	if (!op) {
+	if (addr == UT64_MAX || !core->analysis) {
 		return NULL;
 	}
 	int delta = (addr - core->offset);
@@ -1156,14 +1152,18 @@ RZ_API RzAnalysisOp *rz_core_analysis_op(RzCore *core, ut64 addr, int mask) {
 		ptr = core->block + delta;
 		len = core->blocksize - delta;
 		if (len < 1) {
-			goto err_op;
+			return NULL;
 		}
 	} else {
 		if (!rz_io_read_at_mapped(core->io, addr, buf, sizeof(buf))) {
-			goto err_op;
+			return NULL;
 		}
 		ptr = buf;
 		len = sizeof(buf);
+	}
+	RzAnalysisOp *op = RZ_NEW(RzAnalysisOp);
+	if (!op) {
+		return NULL;
 	}
 	if (rz_analysis_op(core->analysis, op, addr, ptr, len, mask) < 1) {
 		goto err_op;
@@ -2449,7 +2449,7 @@ static bool maybe_disp_xref(RzAnalysisOp *op) {
  * \return int Number of found xrefs. -1 in case of failure.
  */
 RZ_API int rz_core_analysis_search_xrefs(RZ_NONNULL RzCore *core, ut64 from, ut64 to) {
-	rz_return_val_if_fail(core, -1);
+	rz_return_val_if_fail(core && core->analysis, -1);
 
 	bool cfg_debug = rz_config_get_b(core->config, "cfg.debug");
 	bool can_search_string = rz_config_get_b(core->config, "analysis.strings");
@@ -2510,7 +2510,6 @@ RZ_API int rz_core_analysis_search_xrefs(RZ_NONNULL RzCore *core, ut64 from, ut6
 		size_t i = 0;
 		while (i < bytes_read && at + i < to && !rz_interrupt_is_breaked(core->intr)) {
 			int count_before = count;
-			rz_analysis_op_init(&op);
 			ret = rz_analysis_op(core->analysis, &op, at + i, buf + i, bytes_read - i, RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_HINT);
 			ret = ret > 0 ? ret : 1;
 			i += ret;
@@ -3617,7 +3616,6 @@ RZ_API int rz_core_search_value_in_range(RzCore *core, RzInterval search_itv, ut
 				}
 			}
 			if (!match && core->analysis && op && cb == cb_in_range_aav) {
-				rz_analysis_op_init(op);
 				int oplen = rz_analysis_op(core->analysis, op, from + i, buf + i, vsize, RZ_ANALYSIS_OP_MASK_BASIC);
 				if (oplen > 0) {
 					i += oplen - 1;
@@ -4214,13 +4212,12 @@ static bool process_reference_noreturn_cb(void *u, const ut64 addr, const void *
 	// At first we check if there are any relocations that override the call address
 	// Note, that the relocation overrides only the part of the instruction
 	ut8 buf[CALL_BUF_SIZE] = { 0 };
-	RzAnalysisOp op = { 0 };
+	RzAnalysisOp op;
 	if (!rz_io_read_at_mapped(core->io, addr, buf, sizeof(buf))) {
 		RZ_LOG_INFO("analysis: Fail to load %d bytes of data at 0x%08" PFMT64x "\n", CALL_BUF_SIZE, addr);
 		return true;
 	}
 
-	rz_analysis_op_init(&op);
 	if (rz_analysis_op(core->analysis, &op, addr, buf, CALL_BUF_SIZE, 0) > 0) {
 		RzBinReloc *rel = rz_core_getreloc(core, addr, op.size);
 		if (rel) {
@@ -4478,12 +4475,14 @@ static bool is_in_data_map(RzCore *core, const ut64 address) {
 
 static ut32 add_data_pointer(RzCore *core, const ut8 *bytes, const ut32 size, ut64 pc, ut32 min_op_size) {
 	RzAnalysis *analysis = core->analysis;
-	RzAnalysisOp aop = { 0 };
+	if (!analysis || size < 1) {
+		return min_op_size;
+	}
+	RzAnalysisOp aop;
 	ut32 isize = 0;
 	ut64 pointer = 0;
 
-	rz_analysis_op_init(&aop);
-	if (rz_analysis_op(analysis, &aop, pc, bytes, size, RZ_ANALYSIS_OP_MASK_DISASM) < 1) {
+	if (rz_analysis_op(analysis, &aop, pc, bytes, size, RZ_ANALYSIS_OP_MASK_BASIC) < 1) {
 		rz_analysis_op_fini(&aop);
 		return min_op_size;
 	}
@@ -7002,7 +7001,10 @@ static bool is_call_from_data(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL const 
 }
 
 static void _analysis_calls(RzCore *core, ut64 addr, ut64 addr_end, bool imports_only) {
-	RzAnalysisOp op = { 0 };
+	if (!core->analysis) {
+		return;
+	}
+	RzAnalysisOp op;
 	int depth = rz_config_get_i(core->config, "analysis.depth");
 	const int bsz = 4096;
 	int bufi = 0;
@@ -7041,15 +7043,13 @@ static void _analysis_calls(RzCore *core, ut64 addr, ut64 addr_end, bool imports
 				continue;
 			}
 		}
-		RzAnalysisHint *hint = rz_analysis_hint_get(core->analysis, addr);
-		if (hint && hint->bits) {
-			setBits = hint->bits;
+		int hint_bits = rz_analysis_hint_bits_at(core->analysis, addr, NULL);
+		if (hint_bits) {
+			setBits = hint_bits;
 		}
-		rz_analysis_hint_free(hint);
 		if (setBits != archbits) {
 			rz_config_set_i(core->config, "asm.bits", setBits);
 		}
-		rz_analysis_op_init(&op);
 		if (rz_analysis_op(core->analysis, &op, addr, buf + bufi, bsz - bufi, 0) > 0) {
 			if (op.size < 1) {
 				op.size = minop;

@@ -930,25 +930,29 @@ RZ_API bool rz_analysis_var_rename(RzAnalysisVar *var, const char *new_name, boo
  */
 RZ_API int rz_analysis_var_get_argnum(RzAnalysisVar *var) {
 	rz_return_val_if_fail(var, -1);
+	if (var->storage.type != RZ_ANALYSIS_VAR_STORAGE_REG) { // TODO: support bp and sp too
+		return -1;
+	}
+	if (var->kind == RZ_ANALYSIS_VAR_KIND_VARIABLE ||
+		(var->kind == RZ_ANALYSIS_VAR_KIND_INVALID && var->fcn->has_debuginfo)) {
+		return -1;
+	}
 	RzAnalysis *analysis = var->fcn->analysis;
-	if (!rz_analysis_var_is_arg(var) || var->storage.type != RZ_ANALYSIS_VAR_STORAGE_REG) { // TODO: support bp and sp too
+	if (RZ_STR_ISEMPTY(var->fcn->cc) || RZ_STR_ISEMPTY(var->storage.reg)) {
+		return -1;
+	}
+	int argnum = rz_analysis_cc_arg_index(analysis, var->fcn->cc, var->storage.reg);
+	if (var->kind != RZ_ANALYSIS_VAR_KIND_FORMAL_PARAMETER && argnum < 0) {
 		return -1;
 	}
 	RzRegItem *reg = rz_reg_get(analysis->reg, var->storage.reg, -1);
 	if (!reg) {
 		return -1;
 	}
-	int arg_max = 0;
-	if (RZ_STR_ISNOTEMPTY(var->fcn->cc)) {
-		arg_max = rz_analysis_cc_max_arg(analysis, var->fcn->cc);
+	if (reg->name == var->storage.reg || !strcmp(reg->name, var->storage.reg)) {
+		return argnum;
 	}
-	for (int i = 0; i < arg_max; i++) {
-		const char *reg_arg = rz_analysis_cc_arg(analysis, var->fcn->cc, i);
-		if (reg_arg && !strcmp(reg->name, reg_arg)) {
-			return i;
-		}
-	}
-	return -1;
+	return rz_analysis_cc_arg_index(analysis, var->fcn->cc, reg->name);
 }
 
 RZ_API RZ_BORROW RzPVector /*<RzAnalysisVar *>*/ *rz_analysis_function_get_vars_used_at(RzAnalysisFunction *fcn, ut64 op_addr) {
@@ -956,23 +960,30 @@ RZ_API RZ_BORROW RzPVector /*<RzAnalysisVar *>*/ *rz_analysis_function_get_vars_
 	return fcn->inst_vars ? ht_up_find(fcn->inst_vars, op_addr - fcn->addr, NULL) : NULL;
 }
 
-RZ_DEPRECATE RZ_API RzAnalysisVar *rz_analysis_get_used_function_var(RzAnalysis *analysis, ut64 addr) {
-	RzList *fcns = rz_analysis_get_functions_in(analysis, addr);
-	if (!fcns) {
-		return NULL;
-	}
-	RzAnalysisVar *var = NULL;
-	RzListIter *it;
+typedef struct {
+	ut64 addr;
+	RzAnalysisVar *var;
+} UsedVarSearchCtx;
+
+static bool used_var_block_cb(RzAnalysisBlock *block, void *user) {
+	UsedVarSearchCtx *ctx = user;
+	RzListIter *iter;
 	RzAnalysisFunction *fcn;
-	rz_list_foreach (fcns, it, fcn) {
-		RzPVector *used_vars = rz_analysis_function_get_vars_used_at(fcn, addr);
+	rz_list_foreach (block->fcns, iter, fcn) {
+		RzPVector *used_vars = rz_analysis_function_get_vars_used_at(fcn, ctx->addr);
 		if (used_vars && !rz_pvector_empty(used_vars)) {
-			var = rz_pvector_at(used_vars, 0);
-			break;
+			ctx->var = rz_pvector_at(used_vars, 0);
+			return false;
 		}
 	}
-	rz_list_free(fcns);
-	return var;
+	return true;
+}
+
+RZ_DEPRECATE RZ_API RzAnalysisVar *rz_analysis_get_used_function_var(RzAnalysis *analysis, ut64 addr) {
+	rz_return_val_if_fail(analysis, NULL);
+	UsedVarSearchCtx ctx = { .addr = addr, .var = NULL };
+	rz_analysis_blocks_foreach_in(analysis, addr, used_var_block_cb, &ctx);
+	return ctx.var;
 }
 
 RZ_API RzAnalysisVar *rz_analysis_var_get_dst_var(RzAnalysisVar *var) {
@@ -1152,20 +1163,7 @@ RZ_IPI RZ_OWN char *rz_analysis_stack_var_autoname(RZ_NONNULL RzAnalysisFunction
 }
 
 static bool reg_is_fcn_arg(RzAnalysisFunction *fcn, const char *regname) {
-	if (RZ_STR_ISEMPTY(fcn->cc) || RZ_STR_ISEMPTY(regname)) {
-		return false;
-	}
-	int n = rz_analysis_cc_max_arg(fcn->analysis, fcn->cc);
-	for (int i = 0; i < n; ++i) {
-		const char *x = rz_analysis_cc_arg(fcn->analysis, fcn->cc, i);
-		if (!x) {
-			continue;
-		}
-		if (strcmp(x, regname) == 0) {
-			return true;
-		}
-	}
-	return false;
+	return rz_analysis_cc_arg_index(fcn->analysis, fcn->cc, regname) >= 0;
 }
 
 /**

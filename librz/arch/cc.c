@@ -89,6 +89,85 @@ static const char *cc_sdb_get_arg(Sdb *db, const char *cc, int n) {
 	return ret;
 }
 
+static inline void cc_cache_sync(RzAnalysis *analysis) {
+	RzAnalysisCcCache *cache = &analysis->cc_cache;
+	Sdb *db = DB;
+	ut64 gen = db ? db->generation : 0;
+	if (cache->sdb != db || cache->generation != gen) {
+		cache->sdb = db;
+		cache->generation = gen;
+		cache->count = 0;
+		cache->next_evict = 0;
+		cache->has_default_cc = false;
+		cache->has_default_syscc = false;
+		cache->default_cc = NULL;
+		cache->default_syscc = NULL;
+	}
+}
+
+static const RzAnalysisCcCacheEntry *cc_cache_get(RzAnalysis *analysis, const char *cc) {
+	cc_cache_sync(analysis);
+	RzAnalysisCcCache *cache = &analysis->cc_cache;
+	for (size_t i = 0; i < cache->count; i++) {
+		const RzAnalysisCcCacheEntry *entry = &cache->entries[i];
+		if (entry->name && (entry->name == cc || !strcmp(entry->name, cc))) {
+			return entry;
+		}
+	}
+
+	RzAnalysisCcCacheEntry *entry;
+	if (cache->count < RZ_ANALYSIS_CC_CACHE_SIZE) {
+		entry = &cache->entries[cache->count++];
+	} else {
+		entry = &cache->entries[cache->next_evict];
+		cache->next_evict = (cache->next_evict + 1) % RZ_ANALYSIS_CC_CACHE_SIZE;
+	}
+	memset(entry, 0, sizeof(*entry));
+	entry->name = rz_str_constpool_get(&analysis->constpool, cc);
+
+	Sdb *db = DB;
+	if (!db) {
+		return entry;
+	}
+	const char *x = sdb_const_get(db, cc);
+	entry->exists = x && *x && !strcmp(x, "cc");
+
+	const char *maxres = cc_sdb_get(db, cc, "maxargs");
+	int maxargs = maxres ? atoi(maxres) : 0;
+	if (maxargs < 0 || maxargs > RZ_ANALYSIS_CC_MAXARG) {
+		maxargs = 0;
+	}
+	entry->maxargs = maxargs;
+
+	const char *argn = cc_sdb_get(db, cc, "argn");
+	entry->argn = argn ? rz_str_constpool_get(&analysis->constpool, argn) : NULL;
+	for (int i = 0; i < RZ_ANALYSIS_CC_MAXARG; i++) {
+		const char *arg = cc_sdb_get_arg(db, cc, i);
+		entry->args[i] = arg ? rz_str_constpool_get(&analysis->constpool, arg) : NULL;
+	}
+	const char *ret = cc_sdb_get(db, cc, "ret");
+	entry->ret = ret ? rz_str_constpool_get(&analysis->constpool, ret) : NULL;
+	const char *self = cc_sdb_get(db, cc, "self");
+	entry->self = self ? rz_str_constpool_get(&analysis->constpool, self) : NULL;
+	const char *error = cc_sdb_get(db, cc, "error");
+	entry->error = error ? rz_str_constpool_get(&analysis->constpool, error) : NULL;
+	return entry;
+}
+
+RZ_IPI int rz_analysis_cc_arg_index(RZ_NONNULL RzAnalysis *analysis, RZ_NULLABLE const char *cc, RZ_NULLABLE const char *regname) {
+	rz_return_val_if_fail(analysis, -1);
+	if (!DB || RZ_STR_ISEMPTY(cc) || RZ_STR_ISEMPTY(regname)) {
+		return -1;
+	}
+	const RzAnalysisCcCacheEntry *entry = cc_cache_get(analysis, cc);
+	for (int i = 0; i < entry->maxargs; i++) {
+		const char *arg = entry->args[i] ? entry->args[i] : entry->argn;
+		if (arg && (arg == regname || strcmp(arg, regname) == 0)) {
+			return i;
+		}
+	}
+	return -1;
+}
 RZ_API void rz_analysis_cc_del(RzAnalysis *analysis, const char *name) {
 	rz_return_if_fail(analysis && name);
 	sdb_unset(DB, name);
@@ -204,28 +283,35 @@ RZ_API char *rz_analysis_cc_get(RzAnalysis *analysis, const char *name) {
 
 RZ_API bool rz_analysis_cc_exist(RzAnalysis *analysis, const char *convention) {
 	rz_return_val_if_fail(analysis && convention, false);
-	const char *x = sdb_const_get(DB, convention);
-	return x && *x && !strcmp(x, "cc");
+	if (!DB) {
+		return false;
+	}
+	return cc_cache_get(analysis, convention)->exists;
 }
 
 RZ_API const char *rz_analysis_cc_arg(RzAnalysis *analysis, const char *convention, int n) {
 	rz_return_val_if_fail(analysis, NULL);
 	rz_return_val_if_fail(n >= 0, NULL);
-	if (!convention) {
+	if (!convention || !DB) {
 		return NULL;
 	}
-
-	const char *ret = cc_sdb_get_arg(DB, convention, n);
-	if (!ret) {
-		ret = cc_sdb_get(DB, convention, "argn");
+	const RzAnalysisCcCacheEntry *entry = cc_cache_get(analysis, convention);
+	if (n < RZ_ANALYSIS_CC_MAXARG) {
+		return entry->args[n] ? entry->args[n] : entry->argn;
 	}
-	return ret ? rz_str_constpool_get(&analysis->constpool, ret) : NULL;
+	if (n == ST32_MAX) {
+		return entry->argn;
+	}
+	const char *ret = cc_sdb_get_arg(DB, convention, n);
+	return ret ? rz_str_constpool_get(&analysis->constpool, ret) : entry->argn;
 }
 
 RZ_API const char *rz_analysis_cc_self(RzAnalysis *analysis, const char *convention) {
 	rz_return_val_if_fail(analysis && convention, NULL);
-	const char *self = cc_sdb_get(DB, convention, "self");
-	return self ? rz_str_constpool_get(&analysis->constpool, self) : NULL;
+	if (!DB) {
+		return NULL;
+	}
+	return cc_cache_get(analysis, convention)->self;
 }
 
 RZ_API void rz_analysis_cc_set_self(RzAnalysis *analysis, const char *convention, const char *self) {
@@ -238,8 +324,10 @@ RZ_API void rz_analysis_cc_set_self(RzAnalysis *analysis, const char *convention
 
 RZ_API const char *rz_analysis_cc_error(RzAnalysis *analysis, const char *convention) {
 	rz_return_val_if_fail(analysis && convention, NULL);
-	const char *error = cc_sdb_get(DB, convention, "error");
-	return error ? rz_str_constpool_get(&analysis->constpool, error) : NULL;
+	if (!DB) {
+		return NULL;
+	}
+	return cc_cache_get(analysis, convention)->error;
 }
 
 RZ_API void rz_analysis_cc_set_error(RzAnalysis *analysis, const char *convention, const char *error) {
@@ -251,17 +339,15 @@ RZ_API void rz_analysis_cc_set_error(RzAnalysis *analysis, const char *conventio
 
 RZ_API int rz_analysis_cc_max_arg(RzAnalysis *analysis, const char *cc) {
 	rz_return_val_if_fail(analysis && DB && cc, 0);
-	const char *res = cc_sdb_get(DB, cc, "maxargs");
-	int maxargs = res ? atoi(res) : 0;
-	if (maxargs < 0 || maxargs > RZ_ANALYSIS_CC_MAXARG) {
-		return 0;
-	}
-	return maxargs;
+	return cc_cache_get(analysis, cc)->maxargs;
 }
 
 RZ_API const char *rz_analysis_cc_ret(RzAnalysis *analysis, const char *convention) {
 	rz_return_val_if_fail(analysis && convention, NULL);
-	return cc_sdb_get(DB, convention, "ret");
+	if (!DB) {
+		return NULL;
+	}
+	return cc_cache_get(analysis, convention)->ret;
 }
 
 /**
@@ -280,7 +366,16 @@ RZ_API RzStackAddr rz_analysis_cc_shadow_store(RzAnalysis *analysis, const char 
 
 RZ_API const char *rz_analysis_cc_default(RzAnalysis *analysis) {
 	rz_return_val_if_fail(analysis, NULL);
-	return sdb_const_get(DB, "default.cc");
+	if (!DB) {
+		return NULL;
+	}
+	cc_cache_sync(analysis);
+	if (!analysis->cc_cache.has_default_cc) {
+		const char *val = sdb_const_get(DB, "default.cc");
+		analysis->cc_cache.default_cc = val ? rz_str_constpool_get(&analysis->constpool, val) : NULL;
+		analysis->cc_cache.has_default_cc = true;
+	}
+	return analysis->cc_cache.default_cc;
 }
 
 RZ_API void rz_analysis_set_cc_default(RzAnalysis *analysis, const char *cc) {
@@ -290,7 +385,16 @@ RZ_API void rz_analysis_set_cc_default(RzAnalysis *analysis, const char *cc) {
 
 RZ_API const char *rz_analysis_syscc_default(RzAnalysis *analysis) {
 	rz_return_val_if_fail(analysis, NULL);
-	return sdb_const_get(DB, "default.syscc");
+	if (!DB) {
+		return NULL;
+	}
+	cc_cache_sync(analysis);
+	if (!analysis->cc_cache.has_default_syscc) {
+		const char *val = sdb_const_get(DB, "default.syscc");
+		analysis->cc_cache.default_syscc = val ? rz_str_constpool_get(&analysis->constpool, val) : NULL;
+		analysis->cc_cache.has_default_syscc = true;
+	}
+	return analysis->cc_cache.default_syscc;
 }
 
 RZ_API void rz_analysis_set_syscc_default(RzAnalysis *analysis, const char *cc) {

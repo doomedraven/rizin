@@ -918,7 +918,7 @@ struct PrettyHelperBufs {
 };
 
 static bool type_decl_as_pretty_string(const RzTypeDB *typedb, const RzType *type, HtSP *used_types, struct PrettyHelperBufs phbuf, bool *self_ref, char **self_ref_typename, bool zero_vla, bool print_anon, bool show_typedefs, bool allow_non_exist) {
-	rz_return_val_if_fail(typedb && type && used_types && self_ref, false);
+	rz_return_val_if_fail(typedb && type && self_ref, false);
 
 	bool is_anon = false;
 	switch (type->kind) {
@@ -928,7 +928,9 @@ static bool type_decl_as_pretty_string(const RzTypeDB *typedb, const RzType *typ
 		}
 		is_anon = !strncmp(type->identifier.name, "anonymous ", strlen("anonymous "));
 		*self_ref = false;
-		ht_sp_find(used_types, type->identifier.name, self_ref);
+		if (used_types) {
+			ht_sp_find(used_types, type->identifier.name, self_ref);
+		}
 		*self_ref = *self_ref && !is_anon; // no self_ref for anon types
 		*self_ref_typename = *self_ref ? rz_str_dup(type->identifier.name) : NULL;
 
@@ -1049,29 +1051,35 @@ static char *type_as_pretty_string(const RzTypeDB *typedb, const RzType *type, c
 		separator = "\n";
 	}
 
-	RzStrBuf *buf = rz_strbuf_new("");
+	RzStrBuf buf_s;
+	RzStrBuf typename_s;
+	RzStrBuf pointer_buf_s;
+	RzStrBuf array_buf_s;
+	rz_strbuf_init(&buf_s);
+	rz_strbuf_init(&typename_s);
+	rz_strbuf_init(&pointer_buf_s);
+	rz_strbuf_init(&array_buf_s);
+	RzStrBuf *buf = &buf_s;
 	for (int i = 0; i < indent; i++) {
 		rz_strbuf_append(buf, "\t");
 	}
-	RzStrBuf *typename = rz_strbuf_new("");
-	RzStrBuf *pointer_buf = rz_strbuf_new("");
-	RzStrBuf *array_buf = rz_strbuf_new("");
-	struct PrettyHelperBufs phbuf = { typename, pointer_buf, array_buf };
+	struct PrettyHelperBufs phbuf = { &typename_s, &pointer_buf_s, &array_buf_s };
 	bool self_ref = false;
 	char *self_ref_typename = NULL;
 	bool decl = type_decl_as_pretty_string(typedb, type, used_types, phbuf, &self_ref, &self_ref_typename,
 		zero_vla, print_anon, show_typedefs, allow_non_exist);
 	if (!decl) {
-		rz_strbuf_free(buf);
-		rz_strbuf_free(typename);
-		rz_strbuf_free(pointer_buf);
-		rz_strbuf_free(array_buf);
+		free(self_ref_typename);
+		rz_strbuf_fini(&buf_s);
+		rz_strbuf_fini(&typename_s);
+		rz_strbuf_fini(&pointer_buf_s);
+		rz_strbuf_fini(&array_buf_s);
 		return NULL;
 	}
 	if (self_ref) { // in case of self referntial type
 		unfold_level = 0; // no unfold
 		unfold_anon = unfold_all = false;
-	} else if (self_ref_typename) {
+	} else if (self_ref_typename && used_types) {
 		ht_sp_insert(used_types, self_ref_typename, NULL); // add the type to the ht
 	}
 	RzBaseType *btype = NULL;
@@ -1082,10 +1090,10 @@ static char *type_as_pretty_string(const RzTypeDB *typedb, const RzType *type, c
 	} else if (rz_type_is_callable_ptr_nested(type) || type->kind == RZ_TYPE_KIND_CALLABLE) {
 		identifier = NULL; // no need to separately print identifier for function pointers or functions
 	}
-	char *typename_str = rz_strbuf_drain(phbuf.typename);
-	char *pointer_str = rz_strbuf_drain(phbuf.pointerbuf);
-	char *array_str = rz_strbuf_drain(phbuf.arraybuf);
-	rz_strbuf_append(buf, typename_str);
+	const char *typename_str = rz_strbuf_get(phbuf.typename);
+	const char *pointer_str = rz_strbuf_get(phbuf.pointerbuf);
+	const char *array_str = rz_strbuf_get(phbuf.arraybuf);
+	rz_strbuf_append_n(buf, typename_str, rz_strbuf_length(phbuf.typename));
 
 	if (btype) {
 		bool not_empty; // to check if no members are present
@@ -1200,25 +1208,37 @@ static char *type_as_pretty_string(const RzTypeDB *typedb, const RzType *type, c
 		}
 	}
 
-	if (rz_str_nlen(pointer_str, 1) != 0 || identifier || rz_str_nlen(array_str, 1) != 0) {
-		rz_strbuf_append(buf, " "); // add space only if the type is pointer or an array or has an identifier
+	size_t pointer_len = rz_strbuf_length(phbuf.pointerbuf);
+	size_t array_len = rz_strbuf_length(phbuf.arraybuf);
+	if (pointer_len != 0 || identifier || array_len != 0) {
+		rz_strbuf_append_n(buf, " ", 1); // add space only if the type is pointer or an array or has an identifier
 	}
-	rz_strbuf_appendf(buf, "%s%s%s", pointer_str ? pointer_str : "", identifier ? identifier : "", array_str ? array_str : "");
+	if (pointer_len) {
+		rz_strbuf_append_n(buf, pointer_str, pointer_len);
+	}
+	if (identifier) {
+		rz_strbuf_append(buf, identifier);
+	}
+	if (array_len) {
+		rz_strbuf_append_n(buf, array_str, array_len);
+	}
 	if (!no_end_semicolon) {
-		rz_strbuf_append(buf, ";");
+		rz_strbuf_append_n(buf, ";", 1);
 	}
 	if (end_newline) {
-		rz_strbuf_append(buf, "\n");
+		rz_strbuf_append_n(buf, "\n", 1);
 	}
 	if (self_ref_typename) {
-		ht_sp_delete(used_types, self_ref_typename);
+		if (used_types) {
+			ht_sp_delete(used_types, self_ref_typename);
+		}
 		free(self_ref_typename);
 	}
-	free(typename_str);
-	free(pointer_str);
-	free(array_str);
+	rz_strbuf_fini(&typename_s);
+	rz_strbuf_fini(&pointer_buf_s);
+	rz_strbuf_fini(&array_buf_s);
 
-	char *pretty_type = rz_strbuf_drain(buf);
+	char *pretty_type = rz_strbuf_drain_nofree(buf);
 	return pretty_type;
 }
 
@@ -1238,10 +1258,13 @@ RZ_API RZ_OWN char *rz_type_as_pretty_string(const RzTypeDB *typedb, RZ_NONNULL 
 	if (unfold_level < 0) { // any negative number means maximum unfolding
 		unfold_level = INT32_MAX;
 	}
-	HtSP *used_types = ht_sp_new(HT_STR_DUP, NULL, NULL); // use a hash table to keep track of unfolded types
-	if (!used_types) {
-		RZ_LOG_ERROR("Failed to create hashtable while pretty printing types\n")
-		return NULL;
+	HtSP *used_types = NULL;
+	if (unfold_level > 0) {
+		used_types = ht_sp_new(HT_STR_DUP, NULL, NULL); // use a hash table to keep track of unfolded types
+		if (!used_types) {
+			RZ_LOG_ERROR("Failed to create hashtable while pretty printing types\n")
+			return NULL;
+		}
 	}
 	char *pretty_type = type_as_pretty_string(typedb, type, identifier, used_types, opts, unfold_level, 0);
 	ht_sp_free(used_types);

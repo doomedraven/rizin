@@ -21,77 +21,201 @@
 #define MEMBASE64(x)  rz_str_get_null(insn->detail->arm64.operands[x].mem.base == ARM64_REG_INVALID ? "0" : cs_reg_name(*handle, insn->detail->arm64.operands[x].mem.base))
 #define MEMINDEX64(x) rz_str_get_null(cs_reg_name(*handle, insn->detail->arm64.operands[x].mem.index))
 
-RZ_IPI const char *rz_arm64_cs_esil_prefix_cond(RzAnalysisOp *op, arm64_cc cond_type) {
-	const char *close_cond[2];
-	close_cond[0] = "";
-	close_cond[1] = ",}";
-	int close_type = 0;
+/**
+ * \brief Lightweight stack-backed ESIL string builder for AArch64.
+ *
+ * Avoids `vsnprintf` format-string parsing and repeated cross-DSO `RzStrBuf`
+ * calls on the hot instruction-decoding path, spilling transparently to
+ * \p sb only when an expression exceeds the inline stack buffer.
+ */
+typedef struct {
+	RzStrBuf *sb;
+	char buf[512];
+	size_t len;
+	bool spilled;
+} Arm64EsilBuf;
+
+static inline void eb_init(Arm64EsilBuf *eb, RzStrBuf *sb) {
+	eb->sb = sb;
+	eb->len = 0;
+	eb->spilled = false;
+}
+
+static inline void eb_reset(Arm64EsilBuf *eb) {
+	eb->len = 0;
+	if (eb->spilled) {
+		rz_strbuf_fini(eb->sb);
+		eb->spilled = false;
+	}
+}
+
+static void eb_spill_write(Arm64EsilBuf *eb, const char *s, size_t n) {
+	if (!eb->spilled) {
+		rz_strbuf_setbin(eb->sb, (const ut8 *)eb->buf, eb->len);
+		eb->spilled = true;
+	}
+	rz_strbuf_append_n(eb->sb, s, n);
+}
+
+static inline void eb_write(Arm64EsilBuf *eb, const char *s, size_t n) {
+	if (!n) {
+		return;
+	}
+	if (!eb->spilled && n <= sizeof(eb->buf) - eb->len) {
+		memcpy(eb->buf + eb->len, s, n);
+		eb->len += n;
+		return;
+	}
+	eb_spill_write(eb, s, n);
+}
+
+#define EB_LIT(eb, lit) eb_write((eb), (lit), sizeof(lit) - 1)
+
+static inline void eb_char(Arm64EsilBuf *eb, char c) {
+	if (!eb->spilled && eb->len < sizeof(eb->buf)) {
+		eb->buf[eb->len++] = c;
+		return;
+	}
+	eb_spill_write(eb, &c, 1);
+}
+
+static inline void eb_str(Arm64EsilBuf *eb, const char *s) {
+	if (!s || !*s) {
+		return;
+	}
+	if (!eb->spilled) {
+		char *dst = eb->buf + eb->len;
+		char *end = eb->buf + sizeof(eb->buf);
+		while (*s && dst < end) {
+			*dst++ = *s++;
+		}
+		eb->len = (size_t)(dst - eb->buf);
+		if (!*s) {
+			return;
+		}
+	}
+	eb_spill_write(eb, s, strlen(s));
+}
+
+static inline void eb_u64(Arm64EsilBuf *eb, ut64 v) {
+	if (v < 10) {
+		eb_char(eb, (char)('0' + v));
+		return;
+	}
+	char tmp[24];
+	char *p = tmp + sizeof(tmp);
+	do {
+		*--p = (char)('0' + (v % 10));
+		v /= 10;
+	} while (v);
+	eb_write(eb, p, (size_t)(tmp + sizeof(tmp) - p));
+}
+
+static inline void eb_s64(Arm64EsilBuf *eb, st64 v) {
+	if (v < 0) {
+		eb_char(eb, '-');
+		eb_u64(eb, -(ut64)v);
+		return;
+	}
+	eb_u64(eb, (ut64)v);
+}
+
+static inline void eb_int(Arm64EsilBuf *eb, int v) {
+	eb_s64(eb, (st64)v);
+}
+
+static inline void eb_x64(Arm64EsilBuf *eb, ut64 v) {
+	static const char hex[] = "0123456789abcdef";
+	if (v < 16) {
+		eb_char(eb, hex[v]);
+		return;
+	}
+	char tmp[16];
+	char *p = tmp + sizeof(tmp);
+	do {
+		*--p = hex[v & 0xf];
+		v >>= 4;
+	} while (v);
+	eb_write(eb, p, (size_t)(tmp + sizeof(tmp) - p));
+}
+
+static inline void eb_finish(Arm64EsilBuf *eb) {
+	if (!eb->spilled && eb->len > 0) {
+		if (!eb->sb->ptr && eb->len < sizeof(eb->sb->buf)) {
+			memcpy(eb->sb->buf, eb->buf, eb->len);
+			eb->sb->buf[eb->len] = '\0';
+			eb->sb->len = eb->len;
+		} else {
+			rz_strbuf_setbin(eb->sb, (const ut8 *)eb->buf, eb->len);
+		}
+	}
+}
+
+static inline void eb_append_arm64_flags(Arm64EsilBuf *eb, int bits) {
+	if (bits == 32) {
+		EB_LIT(eb, ",$z,zf,:=,31,$s,nf,:=,32,$b,!,cf,:=,31,$o,vf,:=");
+	} else {
+		EB_LIT(eb, ",$z,zf,:=,63,$s,nf,:=,64,$b,!,cf,:=,63,$o,vf,:=");
+	}
+}
+
+static const char *arm64_esil_cond_prefix(arm64_cc cond_type) {
 	switch (cond_type) {
 	case ARM64_CC_EQ:
-		close_type = 1;
-		rz_strbuf_setf(&op->esil, "zf,?{,");
-		break;
+		return "zf,?{,";
 	case ARM64_CC_NE:
-		close_type = 1;
-		rz_strbuf_setf(&op->esil, "zf,!,?{,");
-		break;
+		return "zf,!,?{,";
 	case ARM64_CC_HS:
-		close_type = 1;
-		rz_strbuf_setf(&op->esil, "cf,?{,");
-		break;
+		return "cf,?{,";
 	case ARM64_CC_LO:
-		close_type = 1;
-		rz_strbuf_setf(&op->esil, "cf,!,?{,");
-		break;
+		return "cf,!,?{,";
 	case ARM64_CC_MI:
-		close_type = 1;
-		rz_strbuf_setf(&op->esil, "nf,?{,");
-		break;
+		return "nf,?{,";
 	case ARM64_CC_PL:
-		close_type = 1;
-		rz_strbuf_setf(&op->esil, "nf,!,?{,");
-		break;
+		return "nf,!,?{,";
 	case ARM64_CC_VS:
-		close_type = 1;
-		rz_strbuf_setf(&op->esil, "vf,?{,");
-		break;
+		return "vf,?{,";
 	case ARM64_CC_VC:
-		close_type = 1;
-		rz_strbuf_setf(&op->esil, "vf,!,?{,");
-		break;
+		return "vf,!,?{,";
 	case ARM64_CC_HI:
-		close_type = 1;
-		rz_strbuf_setf(&op->esil, "cf,zf,!,&,?{,");
-		break;
+		return "cf,zf,!,&,?{,";
 	case ARM64_CC_LS:
-		close_type = 1;
-		rz_strbuf_setf(&op->esil, "cf,!,zf,|,?{,");
-		break;
+		return "cf,!,zf,|,?{,";
 	case ARM64_CC_GE:
-		close_type = 1;
-		rz_strbuf_setf(&op->esil, "nf,vf,^,!,?{,");
-		break;
+		return "nf,vf,^,!,?{,";
 	case ARM64_CC_LT:
-		close_type = 1;
-		rz_strbuf_setf(&op->esil, "nf,vf,^,?{,");
-		break;
+		return "nf,vf,^,?{,";
 	case ARM64_CC_GT:
 		// zf == 0 && nf == vf
-		close_type = 1;
-		rz_strbuf_setf(&op->esil, "zf,!,nf,vf,^,!,&,?{,");
-		break;
+		return "zf,!,nf,vf,^,!,&,?{,";
 	case ARM64_CC_LE:
 		// zf == 1 || nf != vf
-		close_type = 1;
-		rz_strbuf_setf(&op->esil, "zf,nf,vf,^,|,?{,");
-		break;
+		return "zf,nf,vf,^,|,?{,";
 	case ARM64_CC_AL:
 		// always executed
-		break;
+		return NULL;
 	default:
-		break;
+		return NULL;
 	}
-	return close_cond[close_type];
+}
+
+RZ_IPI const char *rz_arm64_cs_esil_prefix_cond(RzAnalysisOp *op, arm64_cc cond_type) {
+	const char *prefix = arm64_esil_cond_prefix(cond_type);
+	if (prefix) {
+		rz_strbuf_set(&op->esil, prefix);
+		return ",}";
+	}
+	return "";
+}
+
+static inline const char *arm64_esil_prefix_cond_eb(Arm64EsilBuf *eb, arm64_cc cond_type) {
+	const char *prefix = arm64_esil_cond_prefix(cond_type);
+	if (prefix) {
+		eb_reset(eb);
+		eb_str(eb, prefix);
+		return ",}";
+	}
+	return "";
 }
 
 static int arm64_reg_width(int reg) {
@@ -206,10 +330,10 @@ static int regsize64(cs_insn *insn, int n) {
 
 #define REGSIZE64(x) regsize64(insn, x)
 
-#define SHIFTED_REG64_APPEND(sb, n) shifted_reg64_append(sb, handle, insn, n)
+#define SHIFTED_REG64_APPEND(eb, n) shifted_reg64_append(eb, handle, insn, n)
 
 // do the sign extension here as well, but honestly this whole thing should maybe be redesigned
-static void shifted_reg64_append(RzStrBuf *sb, csh *handle, cs_insn *insn, int n) {
+static void shifted_reg64_append(Arm64EsilBuf *eb, csh *handle, cs_insn *insn, int n) {
 	int signext = EXT64(n);
 	const char *rn;
 
@@ -222,9 +346,19 @@ static void shifted_reg64_append(RzStrBuf *sb, csh *handle, cs_insn *insn, int n
 	if (LSHIFT2_64(n)) {
 		if (insn->detail->arm64.operands[n].shift.type != ARM64_SFT_ASR) {
 			if (signext) {
-				rz_strbuf_appendf(sb, "%d,%d,%s,~,%s", LSHIFT2_64(n), signext, rn, DECODE_SHIFT64(n));
+				eb_int(eb, LSHIFT2_64(n));
+				eb_char(eb, ',');
+				eb_int(eb, signext);
+				eb_char(eb, ',');
+				eb_str(eb, rn);
+				EB_LIT(eb, ",~,");
+				eb_str(eb, DECODE_SHIFT64(n));
 			} else {
-				rz_strbuf_appendf(sb, "%d,%s,%s", LSHIFT2_64(n), rn, DECODE_SHIFT64(n));
+				eb_int(eb, LSHIFT2_64(n));
+				eb_char(eb, ',');
+				eb_str(eb, rn);
+				eb_char(eb, ',');
+				eb_str(eb, DECODE_SHIFT64(n));
 			}
 		} else {
 			/* ASR: add the missing ones if negative */
@@ -234,26 +368,49 @@ static void shifted_reg64_append(RzStrBuf *sb, csh *handle, cs_insn *insn, int n
 			}
 			ut64 missing_ones = rz_num_bitmask(index) << (REGSIZE64(n) * 8 - LSHIFT2_64(n));
 			if (signext) {
-				rz_strbuf_appendf(sb, "%d,%d,%s,~,%s,1,%d,%s,~,<<<,1,&,?{,%" PFMT64u ",}{,0,},|",
-					LSHIFT2_64(n), signext, rn, DECODE_SHIFT64(n), signext, REG64(n), (ut64)missing_ones);
+				eb_int(eb, LSHIFT2_64(n));
+				eb_char(eb, ',');
+				eb_int(eb, signext);
+				eb_char(eb, ',');
+				eb_str(eb, rn);
+				EB_LIT(eb, ",~,");
+				eb_str(eb, DECODE_SHIFT64(n));
+				EB_LIT(eb, ",1,");
+				eb_int(eb, signext);
+				eb_char(eb, ',');
+				eb_str(eb, REG64(n));
+				EB_LIT(eb, ",~,<<<,1,&,?{,");
+				eb_u64(eb, missing_ones);
+				EB_LIT(eb, ",}{,0,},|");
 			} else {
-				rz_strbuf_appendf(sb, "%d,%s,%s,1,%s,<<<,1,&,?{,%" PFMT64u ",}{,0,},|",
-					LSHIFT2_64(n), rn, DECODE_SHIFT64(n), rn, (ut64)missing_ones);
+				eb_int(eb, LSHIFT2_64(n));
+				eb_char(eb, ',');
+				eb_str(eb, rn);
+				eb_char(eb, ',');
+				eb_str(eb, DECODE_SHIFT64(n));
+				EB_LIT(eb, ",1,");
+				eb_str(eb, rn);
+				EB_LIT(eb, ",<<<,1,&,?{,");
+				eb_u64(eb, missing_ones);
+				EB_LIT(eb, ",}{,0,},|");
 			}
 		}
 	} else if (signext) {
-		rz_strbuf_appendf(sb, "%d,%s,~", signext, rn);
+		eb_int(eb, signext);
+		eb_char(eb, ',');
+		eb_str(eb, rn);
+		EB_LIT(eb, ",~");
 	} else {
-		rz_strbuf_appendf(sb, "%s", rn);
+		eb_str(eb, rn);
 	}
 }
 
-#define OPCALL(opchar)     arm64math(a, op, addr, buf, len, handle, insn, opchar, 0)
-#define OPCALL_NEG(opchar) arm64math(a, op, addr, buf, len, handle, insn, opchar, 1)
+#define OPCALL(opchar)     arm64math(a, &eb, addr, buf, len, handle, insn, opchar, 0)
+#define OPCALL_NEG(opchar) arm64math(a, &eb, addr, buf, len, handle, insn, opchar, 1)
 
 // got rid of the opchar= pattern here because it caused missing operators to fail silently
 // and makes things more complicated with very little benefit
-static void arm64math(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *buf, int len, csh *handle, cs_insn *insn, const char *opchar, int negate) {
+static void arm64math(RzAnalysis *a, Arm64EsilBuf *eb, ut64 addr, const ut8 *buf, int len, csh *handle, cs_insn *insn, const char *opchar, int negate) {
 	if (ISIMM64(0) || ISIMM64(1)) {
 		return;
 	}
@@ -262,55 +419,93 @@ static void arm64math(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *buf
 
 	if (ISREG64(2)) {
 		if (LSHIFT2_64(2) || EXT64(2)) {
-			SHIFTED_REG64_APPEND(&op->esil, 2);
+			SHIFTED_REG64_APPEND(eb, 2);
 			if (negate) {
-				rz_strbuf_appendf(&op->esil, ",-1,^");
+				EB_LIT(eb, ",-1,^");
 			}
-			rz_strbuf_appendf(&op->esil, ",%s,%s,%s,=", r1, opchar, r0);
+			eb_char(eb, ',');
+			eb_str(eb, r1);
+			eb_char(eb, ',');
+			eb_str(eb, opchar);
+			eb_char(eb, ',');
+			eb_str(eb, r0);
+			EB_LIT(eb, ",=");
 		} else {
 			const char *r2 = REG64(2);
+			eb_reset(eb);
+			eb_str(eb, r2);
 			if (negate) {
-				rz_strbuf_setf(&op->esil, "%s,-1,^,%s,%s,%s,=", r2, r1, opchar, r0);
+				EB_LIT(eb, ",-1,^,");
 			} else {
-				rz_strbuf_setf(&op->esil, "%s,%s,%s,%s,=", r2, r1, opchar, r0);
+				eb_char(eb, ',');
 			}
+			eb_str(eb, r1);
+			eb_char(eb, ',');
+			eb_str(eb, opchar);
+			eb_char(eb, ',');
+			eb_str(eb, r0);
+			EB_LIT(eb, ",=");
 		}
 	} else {
 		ut64 i2 = IMM64(2) << LSHIFT2_64(2);
+		eb_reset(eb);
+		eb_s64(eb, (st64)i2);
 		if (negate) {
-			rz_strbuf_setf(&op->esil, "%" PFMT64d ",-1,^,%s,%s,%s,=", i2, r1, opchar, r0);
+			EB_LIT(eb, ",-1,^,");
 		} else {
-			rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,%s,%s,=", i2, r1, opchar, r0);
+			eb_char(eb, ',');
 		}
+		eb_str(eb, r1);
+		eb_char(eb, ',');
+		eb_str(eb, opchar);
+		eb_char(eb, ',');
+		eb_str(eb, r0);
+		EB_LIT(eb, ",=");
 	}
 }
 
 #if CS_NEXT_VERSION >= 6
-static void cmp(RzAnalysisOp *op, csh *handle, cs_insn *insn) {
+static void cmp(Arm64EsilBuf *eb, csh *handle, cs_insn *insn) {
 	// update esil, cpu flags
 	int bits = arm64_reg_width(REGID64(1));
 	if (ISIMM64(2)) {
-		rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,==,$z,zf,:=,%d,$s,nf,:=,%d,$b,!,cf,:=,%d,$o,vf,:=", IMM64(2) << LSHIFT2_64(2), REG64(1), bits - 1, bits, bits - 1);
+		eb_reset(eb);
+		eb_s64(eb, (st64)(IMM64(2) << LSHIFT2_64(2)));
+		eb_char(eb, ',');
+		eb_str(eb, REG64(1));
+		EB_LIT(eb, ",==");
+		eb_append_arm64_flags(eb, bits);
 	} else {
 		// cmp w10, w11
-		SHIFTED_REG64_APPEND(&op->esil, 2);
-		rz_strbuf_appendf(&op->esil, ",%s,==,$z,zf,:=,%d,$s,nf,:=,%d,$b,!,cf,:=,%d,$o,vf,:=", REG64(1), bits - 1, bits, bits - 1);
+		SHIFTED_REG64_APPEND(eb, 2);
+		eb_char(eb, ',');
+		eb_str(eb, REG64(1));
+		EB_LIT(eb, ",==");
+		eb_append_arm64_flags(eb, bits);
 	}
 }
 
-static void tst(RzAnalysisOp *op, csh *handle, cs_insn *insn) {
+static void tst(Arm64EsilBuf *eb, csh *handle, cs_insn *insn) {
 	// update esil, cpu flags
 	int bits = arm64_reg_width(REGID64(1));
 	if (ISIMM64(2)) {
-		rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,&,$z,zf,:=,%d,$s,nf,:=,%d,$b,!,cf,:=,%d,$o,vf,:=", IMM64(2) << LSHIFT2_64(2), REG64(1), bits - 1, bits, bits - 1);
+		eb_reset(eb);
+		eb_s64(eb, (st64)(IMM64(2) << LSHIFT2_64(2)));
+		eb_char(eb, ',');
+		eb_str(eb, REG64(1));
+		EB_LIT(eb, ",&");
+		eb_append_arm64_flags(eb, bits);
 	} else {
 		// tst w10, w11
-		SHIFTED_REG64_APPEND(&op->esil, 2);
-		rz_strbuf_appendf(&op->esil, ",%s,&,$z,zf,:=,%d,$s,nf,:=,%d,$b,!,cf,:=,%d,$o,vf,:=", REG64(1), bits - 1, bits, bits - 1);
+		SHIFTED_REG64_APPEND(eb, 2);
+		eb_char(eb, ',');
+		eb_str(eb, REG64(1));
+		EB_LIT(eb, ",&");
+		eb_append_arm64_flags(eb, bits);
 	}
 }
 
-static void bfm(RzAnalysisOp *op, csh *handle, cs_insn *insn) {
+static void bfm(Arm64EsilBuf *eb, csh *handle, cs_insn *insn) {
 	ut64 lsb = IMM64(2);
 	ut64 width = IMM64(3);
 	switch (insn->alias_id) {
@@ -328,32 +523,76 @@ static void bfm(RzAnalysisOp *op, csh *handle, cs_insn *insn) {
 	ut64 mask = rz_num_bitmask((ut8)width);
 	ut64 shift = lsb;
 	ut64 notmask = ~(mask << shift);
+	const char *r0 = REG64(0);
 	// notmask,dst,&,lsb,mask,src,&,<<,|,dst,=
-	rz_strbuf_setf(&op->esil, "%" PFMT64u ",%s,&,%" PFMT64u ",%" PFMT64u ",%s,&,<<,|,%s,=",
-		notmask, REG64(0), shift, mask, REG64(1), REG64(0));
+	eb_reset(eb);
+	eb_u64(eb, notmask);
+	eb_char(eb, ',');
+	eb_str(eb, r0);
+	EB_LIT(eb, ",&,");
+	eb_u64(eb, shift);
+	eb_char(eb, ',');
+	eb_u64(eb, mask);
+	eb_char(eb, ',');
+	eb_str(eb, REG64(1));
+	EB_LIT(eb, ",&,<<,|,");
+	eb_str(eb, r0);
+	EB_LIT(eb, ",=");
 }
 
-static void subfm(RzAnalysisOp *op, csh *handle, cs_insn *insn) {
+static void subfm(Arm64EsilBuf *eb, csh *handle, cs_insn *insn) {
 	ut64 lsb = IMM64(2);
 	ut64 width = IMM64(3);
 	if (insn->alias_id == AARCH64_INS_ALIAS_SBFIZ) {
 		width += 1;
 		lsb = -lsb % 64;
-		rz_strbuf_appendf(&op->esil, "%" PFMT64d ",%" PFMT64d ",%s,%" PFMT64u ",&,~,<<,%s,=",
-			lsb, IMM64(3), REG64(1), rz_num_bitmask((ut8)width), REG64(0));
+		eb_s64(eb, (st64)lsb);
+		eb_char(eb, ',');
+		eb_s64(eb, (st64)IMM64(3));
+		eb_char(eb, ',');
+		eb_str(eb, REG64(1));
+		eb_char(eb, ',');
+		eb_u64(eb, rz_num_bitmask((ut8)width));
+		EB_LIT(eb, ",&,~,<<,");
+		eb_str(eb, REG64(0));
+		EB_LIT(eb, ",=");
 	} else if (insn->alias_id == AARCH64_INS_ALIAS_UBFIZ) {
 		width += 1;
 		lsb = -lsb % 64;
-		rz_strbuf_appendf(&op->esil, "%" PFMT64d ",%s,%" PFMT64u ",&,<<,%s,=",
-			lsb, REG64(1), rz_num_bitmask((ut8)width), REG64(0));
+		eb_s64(eb, (st64)lsb);
+		eb_char(eb, ',');
+		eb_str(eb, REG64(1));
+		eb_char(eb, ',');
+		eb_u64(eb, rz_num_bitmask((ut8)width));
+		EB_LIT(eb, ",&,<<,");
+		eb_str(eb, REG64(0));
+		EB_LIT(eb, ",=");
 	} else if (insn->alias_id == AARCH64_INS_ALIAS_SBFX) {
 		width = width - lsb + 1;
-		rz_strbuf_appendf(&op->esil, "%" PFMT64d ",%" PFMT64d ",%s,%" PFMT64d ",%" PFMT64u ",<<,&,>>,~,%s,=",
-			IMM64(3), IMM64(2), REG64(1), IMM64(2), rz_num_bitmask((ut8)IMM64(3)), REG64(0));
+		eb_s64(eb, (st64)IMM64(3));
+		eb_char(eb, ',');
+		eb_s64(eb, (st64)IMM64(2));
+		eb_char(eb, ',');
+		eb_str(eb, REG64(1));
+		eb_char(eb, ',');
+		eb_s64(eb, (st64)IMM64(2));
+		eb_char(eb, ',');
+		eb_u64(eb, rz_num_bitmask((ut8)IMM64(3)));
+		EB_LIT(eb, ",<<,&,>>,~,");
+		eb_str(eb, REG64(0));
+		EB_LIT(eb, ",=");
 	} else if (insn->alias_id == AARCH64_INS_ALIAS_UBFX) {
 		width = width - lsb + 1;
-		rz_strbuf_appendf(&op->esil, "%" PFMT64d ",%s,%" PFMT64d ",%" PFMT64u ",<<,&,>>,%s,=",
-			lsb, REG64(1), lsb, rz_num_bitmask((ut8)width), REG64(0));
+		eb_s64(eb, (st64)lsb);
+		eb_char(eb, ',');
+		eb_str(eb, REG64(1));
+		eb_char(eb, ',');
+		eb_s64(eb, (st64)lsb);
+		eb_char(eb, ',');
+		eb_u64(eb, rz_num_bitmask((ut8)width));
+		EB_LIT(eb, ",<<,&,>>,");
+		eb_str(eb, REG64(0));
+		EB_LIT(eb, ",=");
 	} else if (insn->alias_id == AARCH64_INS_ALIAS_LSL) {
 		// imms != 0x1f => mod 32
 		// imms != 0x3f => mod 64
@@ -364,15 +603,35 @@ static void subfm(RzAnalysisOp *op, csh *handle, cs_insn *insn) {
 
 		if (ISREG64(2)) {
 			if (LSHIFT2_64(2) || EXT64(2)) {
-				SHIFTED_REG64_APPEND(&op->esil, 2);
-				rz_strbuf_appendf(&op->esil, ",%d,%%,%s,<<,%s,=", size, r1, r0);
+				SHIFTED_REG64_APPEND(eb, 2);
+				eb_char(eb, ',');
+				eb_int(eb, size);
+				EB_LIT(eb, ",%,");
+				eb_str(eb, r1);
+				EB_LIT(eb, ",<<,");
+				eb_str(eb, r0);
+				EB_LIT(eb, ",=");
 			} else {
 				const char *r2 = REG64(2);
-				rz_strbuf_setf(&op->esil, "%d,%s,%%,%s,<<,%s,=", size, r2, r1, r0);
+				eb_reset(eb);
+				eb_int(eb, size);
+				eb_char(eb, ',');
+				eb_str(eb, r2);
+				EB_LIT(eb, ",%,");
+				eb_str(eb, r1);
+				EB_LIT(eb, ",<<,");
+				eb_str(eb, r0);
+				EB_LIT(eb, ",=");
 			}
 		} else {
 			ut64 i2 = IMM64(2) % m;
-			rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,<<,%s,=", i2 % (ut64)size, r1, r0);
+			eb_reset(eb);
+			eb_s64(eb, (st64)(i2 % (ut64)size));
+			eb_char(eb, ',');
+			eb_str(eb, r1);
+			EB_LIT(eb, ",<<,");
+			eb_str(eb, r0);
+			EB_LIT(eb, ",=");
 		}
 	} else if (insn->alias_id == AARCH64_INS_ALIAS_LSR) {
 		const char *r0 = REG64(0);
@@ -381,15 +640,35 @@ static void subfm(RzAnalysisOp *op, csh *handle, cs_insn *insn) {
 
 		if (ISREG64(2)) {
 			if (LSHIFT2_64(2) || EXT64(2)) {
-				SHIFTED_REG64_APPEND(&op->esil, 2);
-				rz_strbuf_appendf(&op->esil, ",%d,%%,%s,>>,%s,=", size, r1, r0);
+				SHIFTED_REG64_APPEND(eb, 2);
+				eb_char(eb, ',');
+				eb_int(eb, size);
+				EB_LIT(eb, ",%,");
+				eb_str(eb, r1);
+				EB_LIT(eb, ",>>,");
+				eb_str(eb, r0);
+				EB_LIT(eb, ",=");
 			} else {
 				const char *r2 = REG64(2);
-				rz_strbuf_setf(&op->esil, "%d,%s,%%,%s,>>,%s,=", size, r2, r1, r0);
+				eb_reset(eb);
+				eb_int(eb, size);
+				eb_char(eb, ',');
+				eb_str(eb, r2);
+				EB_LIT(eb, ",%,");
+				eb_str(eb, r1);
+				EB_LIT(eb, ",>>,");
+				eb_str(eb, r0);
+				EB_LIT(eb, ",=");
 			}
 		} else {
 			ut64 i2 = IMM64(2);
-			rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,>>,%s,=", i2 % (ut64)size, r1, r0);
+			eb_reset(eb);
+			eb_s64(eb, (st64)(i2 % (ut64)size));
+			eb_char(eb, ',');
+			eb_str(eb, r1);
+			EB_LIT(eb, ",>>,");
+			eb_str(eb, r0);
+			EB_LIT(eb, ",=");
 		}
 	} else if (insn->alias_id == AARCH64_INS_ALIAS_ASR) {
 		const char *r0 = REG64(0);
@@ -398,15 +677,35 @@ static void subfm(RzAnalysisOp *op, csh *handle, cs_insn *insn) {
 
 		if (ISREG64(2)) {
 			if (LSHIFT2_64(2)) {
-				SHIFTED_REG64_APPEND(&op->esil, 2);
-				rz_strbuf_appendf(&op->esil, ",%d,%%,%s,>>>>,%s,=", size, r1, r0);
+				SHIFTED_REG64_APPEND(eb, 2);
+				eb_char(eb, ',');
+				eb_int(eb, size);
+				EB_LIT(eb, ",%,");
+				eb_str(eb, r1);
+				EB_LIT(eb, ",>>>>,");
+				eb_str(eb, r0);
+				EB_LIT(eb, ",=");
 			} else {
 				const char *r2 = REG64(2);
-				rz_strbuf_setf(&op->esil, "%d,%s,%%,%s,>>>>,%s,=", size, r2, r1, r0);
+				eb_reset(eb);
+				eb_int(eb, size);
+				eb_char(eb, ',');
+				eb_str(eb, r2);
+				EB_LIT(eb, ",%,");
+				eb_str(eb, r1);
+				EB_LIT(eb, ",>>>>,");
+				eb_str(eb, r0);
+				EB_LIT(eb, ",=");
 			}
 		} else {
 			ut64 i2 = IMM64(2);
-			rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,>>>>,%s,=", i2 % (ut64)size, r1, r0);
+			eb_reset(eb);
+			eb_s64(eb, (st64)(i2 % (ut64)size));
+			eb_char(eb, ',');
+			eb_str(eb, r1);
+			EB_LIT(eb, ",>>>>,");
+			eb_str(eb, r0);
+			EB_LIT(eb, ",=");
 		}
 	}
 	return;
@@ -416,10 +715,15 @@ static void subfm(RzAnalysisOp *op, csh *handle, cs_insn *insn) {
 RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 addr, const ut8 *buf, int len, csh *handle, cs_insn *insn) {
 	const char *postfix = NULL;
 
-	rz_strbuf_init(&op->esil);
-	rz_strbuf_set(&op->esil, "");
+	if (op->esil.ptr || op->esil.len) {
+		rz_strbuf_fini(&op->esil);
+	} else {
+		op->esil.buf[0] = '\0';
+	}
+	Arm64EsilBuf eb;
+	eb_init(&eb, &op->esil);
 
-	postfix = rz_arm64_cs_esil_prefix_cond(op, insn->detail->arm64.cc);
+	postfix = arm64_esil_prefix_cond_eb(&eb, insn->detail->arm64.cc);
 
 	switch (insn->id) {
 	case ARM64_INS_REV:
@@ -429,73 +733,130 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 			const char *r0 = REG64(0);
 			const char *r1 = REG64(1);
 			int size = REGSIZE64(1);
+			eb_reset(&eb);
 			if (size == 8) {
-				rz_strbuf_setf(&op->esil,
-					"56,0xff,%s,&,<<,tmp,=,"
-					"48,0xff,8,%s,>>,&,<<,tmp,|=,"
-					"40,0xff,16,%s,>>,&,<<,tmp,|=,"
-					"32,0xff,24,%s,>>,&,<<,tmp,|=,"
-					"24,0xff,32,%s,>>,&,<<,tmp,|=,"
-					"16,0xff,40,%s,>>,&,<<,tmp,|=,"
-					"8,0xff,48,%s,>>,&,<<,tmp,|=,"
-					"0xff,56,%s,>>,&,tmp,|=,tmp,%s,=",
-					r1, r1, r1, r1,
-					r1, r1, r1, r1, r0);
+				EB_LIT(&eb, "56,0xff,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",&,<<,tmp,=,48,0xff,8,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",>>,&,<<,tmp,|=,40,0xff,16,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",>>,&,<<,tmp,|=,32,0xff,24,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",>>,&,<<,tmp,|=,24,0xff,32,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",>>,&,<<,tmp,|=,16,0xff,40,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",>>,&,<<,tmp,|=,8,0xff,48,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",>>,&,<<,tmp,|=,0xff,56,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",>>,&,tmp,|=,tmp,");
+				eb_str(&eb, r0);
+				EB_LIT(&eb, ",=");
 			} else {
-				rz_strbuf_setf(&op->esil,
-					"24,0xff,%s,&,<<,tmp,=,"
-					"16,0xff,8,%s,>>,&,<<,tmp,|=,"
-					"8,0xff,16,%s,>>,&,<<,tmp,|=,"
-					"0xff,24,%s,>>,&,tmp,|=,tmp,%s,=",
-					r1, r1, r1, r1, r0);
+				EB_LIT(&eb, "24,0xff,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",&,<<,tmp,=,16,0xff,8,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",>>,&,<<,tmp,|=,8,0xff,16,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",>>,&,<<,tmp,|=,0xff,24,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",>>,&,tmp,|=,tmp,");
+				eb_str(&eb, r0);
+				EB_LIT(&eb, ",=");
 			}
 			break;
 		}
 	case ARM64_INS_REV32: {
 		const char *r0 = REG64(0);
 		const char *r1 = REG64(1);
-		rz_strbuf_setf(&op->esil,
-			"24,0x000000ff000000ff,%s,&,<<,tmp,=,"
-			"16,0x000000ff000000ff,8,%s,>>,&,<<,tmp,|=,"
-			"8,0x000000ff000000ff,16,%s,>>,&,<<,tmp,|=,"
-			"0x000000ff000000ff,24,%s,>>,&,tmp,|=,tmp,%s,=",
-			r1, r1, r1, r1, r0);
+		eb_reset(&eb);
+		EB_LIT(&eb, "24,0x000000ff000000ff,");
+		eb_str(&eb, r1);
+		EB_LIT(&eb, ",&,<<,tmp,=,16,0x000000ff000000ff,8,");
+		eb_str(&eb, r1);
+		EB_LIT(&eb, ",>>,&,<<,tmp,|=,8,0x000000ff000000ff,16,");
+		eb_str(&eb, r1);
+		EB_LIT(&eb, ",>>,&,<<,tmp,|=,0x000000ff000000ff,24,");
+		eb_str(&eb, r1);
+		EB_LIT(&eb, ",>>,&,tmp,|=,tmp,");
+		eb_str(&eb, r0);
+		EB_LIT(&eb, ",=");
 		break;
 	}
 	case ARM64_INS_REV16: {
 		const char *r0 = REG64(0);
 		const char *r1 = REG64(1);
-		rz_strbuf_setf(&op->esil,
-			"8,0xff00ff00ff00ff00,%s,&,>>,tmp,=,"
-			"8,0x00ff00ff00ff00ff,%s,&,<<,tmp,|=,tmp,%s,=",
-			r1, r1, r0);
+		eb_reset(&eb);
+		EB_LIT(&eb, "8,0xff00ff00ff00ff00,");
+		eb_str(&eb, r1);
+		EB_LIT(&eb, ",&,>>,tmp,=,8,0x00ff00ff00ff00ff,");
+		eb_str(&eb, r1);
+		EB_LIT(&eb, ",&,<<,tmp,|=,tmp,");
+		eb_str(&eb, r0);
+		EB_LIT(&eb, ",=");
 		break;
 	}
 	case ARM64_INS_ADR:
 		// TODO: must be 21bit signed
-		rz_strbuf_setf(&op->esil,
-			"%" PFMT64d ",%s,=", IMM64(1), REG64(0));
+		eb_reset(&eb);
+		eb_s64(&eb, (st64)IMM64(1));
+		eb_char(&eb, ',');
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 	case ARM64_INS_SMADDL: {
 		int size = REGSIZE64(1) * 8;
-		rz_strbuf_setf(&op->esil, "%d,%s,~,%d,%s,~,*,%s,+,%s,=",
-			size, REG64(2), size, REG64(1), REG64(3), REG64(0));
+		eb_reset(&eb);
+		eb_int(&eb, size);
+		eb_char(&eb, ',');
+		eb_str(&eb, REG64(2));
+		EB_LIT(&eb, ",~,");
+		eb_int(&eb, size);
+		eb_char(&eb, ',');
+		eb_str(&eb, REG64(1));
+		EB_LIT(&eb, ",~,*,");
+		eb_str(&eb, REG64(3));
+		EB_LIT(&eb, ",+,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 	}
 	case ARM64_INS_UMADDL:
 	case ARM64_INS_FMADD:
 	case ARM64_INS_MADD:
-		rz_strbuf_setf(&op->esil, "%s,%s,*,%s,+,%s,=",
-			REG64(2), REG64(1), REG64(3), REG64(0));
+		eb_reset(&eb);
+		eb_str(&eb, REG64(2));
+		eb_char(&eb, ',');
+		eb_str(&eb, REG64(1));
+		EB_LIT(&eb, ",*,");
+		eb_str(&eb, REG64(3));
+		EB_LIT(&eb, ",+,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 	case ARM64_INS_MSUB:
-		rz_strbuf_setf(&op->esil, "%s,%s,*,%s,-,%s,=",
-			REG64(2), REG64(1), REG64(3), REG64(0));
+		eb_reset(&eb);
+		eb_str(&eb, REG64(2));
+		eb_char(&eb, ',');
+		eb_str(&eb, REG64(1));
+		EB_LIT(&eb, ",*,");
+		eb_str(&eb, REG64(3));
+		EB_LIT(&eb, ",-,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 #if CS_NEXT_VERSION < 6
 	case ARM64_INS_MNEG:
-		rz_strbuf_setf(&op->esil, "%s,%s,*,0,-,%s,=",
-			REG64(2), REG64(1), REG64(0));
+		eb_reset(&eb);
+		eb_str(&eb, REG64(2));
+		eb_char(&eb, ',');
+		eb_str(&eb, REG64(1));
+		EB_LIT(&eb, ",*,0,-,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 #endif
 	case ARM64_INS_ADD:
@@ -508,13 +869,27 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 		break;
 	case ARM64_INS_SBC:
 		// TODO have to check this more, VEX does not work
-		rz_strbuf_setf(&op->esil, "%s,cf,+,%s,-,%s,=",
-			REG64(2), REG64(1), REG64(0));
+		eb_reset(&eb);
+		eb_str(&eb, REG64(2));
+		EB_LIT(&eb, ",cf,+,");
+		eb_str(&eb, REG64(1));
+		EB_LIT(&eb, ",-,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 	case ARM64_INS_SMULL: {
 		int size = REGSIZE64(1) * 8;
-		rz_strbuf_setf(&op->esil, "%d,%s,~,%d,%s,~,*,%s,=",
-			size, REG64(2), size, REG64(1), REG64(0));
+		eb_reset(&eb);
+		eb_int(&eb, size);
+		eb_char(&eb, ',');
+		eb_str(&eb, REG64(2));
+		EB_LIT(&eb, ",~,");
+		eb_int(&eb, size);
+		eb_char(&eb, ',');
+		eb_str(&eb, REG64(1));
+		EB_LIT(&eb, ",~,*,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 	}
 	case ARM64_INS_MUL:
@@ -542,15 +917,35 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 
 		if (ISREG64(2)) {
 			if (LSHIFT2_64(2) || EXT64(2)) {
-				SHIFTED_REG64_APPEND(&op->esil, 2);
-				rz_strbuf_appendf(&op->esil, ",%d,%%,%s,>>,%s,=", size, r1, r0);
+				SHIFTED_REG64_APPEND(&eb, 2);
+				eb_char(&eb, ',');
+				eb_int(&eb, size);
+				EB_LIT(&eb, ",%,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",>>,");
+				eb_str(&eb, r0);
+				EB_LIT(&eb, ",=");
 			} else {
 				const char *r2 = REG64(2);
-				rz_strbuf_setf(&op->esil, "%d,%s,%%,%s,>>,%s,=", size, r2, r1, r0);
+				eb_reset(&eb);
+				eb_int(&eb, size);
+				eb_char(&eb, ',');
+				eb_str(&eb, r2);
+				EB_LIT(&eb, ",%,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",>>,");
+				eb_str(&eb, r0);
+				EB_LIT(&eb, ",=");
 			}
 		} else {
 			ut64 i2 = IMM64(2);
-			rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,>>,%s,=", i2 % (ut64)size, r1, r0);
+			eb_reset(&eb);
+			eb_s64(&eb, (st64)(i2 % (ut64)size));
+			eb_char(&eb, ',');
+			eb_str(&eb, r1);
+			EB_LIT(&eb, ",>>,");
+			eb_str(&eb, r0);
+			EB_LIT(&eb, ",=");
 		}
 		break;
 	}
@@ -561,15 +956,35 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 
 		if (ISREG64(2)) {
 			if (LSHIFT2_64(2) || EXT64(2)) {
-				SHIFTED_REG64_APPEND(&op->esil, 2);
-				rz_strbuf_appendf(&op->esil, ",%d,%%,%s,<<,%s,=", size, r1, r0);
+				SHIFTED_REG64_APPEND(&eb, 2);
+				eb_char(&eb, ',');
+				eb_int(&eb, size);
+				EB_LIT(&eb, ",%,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",<<,");
+				eb_str(&eb, r0);
+				EB_LIT(&eb, ",=");
 			} else {
 				const char *r2 = REG64(2);
-				rz_strbuf_setf(&op->esil, "%d,%s,%%,%s,<<,%s,=", size, r2, r1, r0);
+				eb_reset(&eb);
+				eb_int(&eb, size);
+				eb_char(&eb, ',');
+				eb_str(&eb, r2);
+				EB_LIT(&eb, ",%,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",<<,");
+				eb_str(&eb, r0);
+				EB_LIT(&eb, ",=");
 			}
 		} else {
 			ut64 i2 = IMM64(2);
-			rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,<<,%s,=", i2 % (ut64)size, r1, r0);
+			eb_reset(&eb);
+			eb_s64(&eb, (st64)(i2 % (ut64)size));
+			eb_char(&eb, ',');
+			eb_str(&eb, r1);
+			EB_LIT(&eb, ",<<,");
+			eb_str(&eb, r0);
+			EB_LIT(&eb, ",=");
 		}
 		break;
 	}
@@ -579,7 +994,8 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 	case ARM64_INS_HINT:
 #if CS_NEXT_VERSION < 6
 	case ARM64_INS_NOP:
-		rz_strbuf_setf(&op->esil, ",");
+		eb_reset(&eb);
+		eb_char(&eb, ',');
 		break;
 #endif
 	case ARM64_INS_FDIV:
@@ -587,33 +1003,71 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 	case ARM64_INS_SDIV: {
 		/* TODO: support WZR XZR to specify 32, 64bit op */
 		int size = REGSIZE64(1) * 8;
+		eb_reset(&eb);
 		if (ISREG64(2)) {
-			rz_strbuf_setf(&op->esil, "%d,%s,~,%d,%s,~,~/,%s,=", size, REG64(2), size, REG64(1), REG64(0));
+			eb_int(&eb, size);
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(2));
+			EB_LIT(&eb, ",~,");
+			eb_int(&eb, size);
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(1));
+			EB_LIT(&eb, ",~,~/,");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 		} else {
-			rz_strbuf_setf(&op->esil, "%d,%s,~,%d,%s,~,~/,%s,=", size, REG64(1), size, REG64(0), REG64(0));
+			const char *r0 = REG64(0);
+			eb_int(&eb, size);
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(1));
+			EB_LIT(&eb, ",~,");
+			eb_int(&eb, size);
+			eb_char(&eb, ',');
+			eb_str(&eb, r0);
+			EB_LIT(&eb, ",~,~/,");
+			eb_str(&eb, r0);
+			EB_LIT(&eb, ",=");
 		}
 		break;
 	}
 	case ARM64_INS_UDIV:
 		/* TODO: support WZR XZR to specify 32, 64bit op */
-		if ISREG64 (2) {
-			rz_strbuf_setf(&op->esil, "%s,%s,/,%s,=", REG64(2), REG64(1), REG64(0));
+		eb_reset(&eb);
+		if (ISREG64(2)) {
+			eb_str(&eb, REG64(2));
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(1));
+			EB_LIT(&eb, ",/,");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 		} else {
-			rz_strbuf_setf(&op->esil, "%s,%s,/=", REG64(1), REG64(0));
+			eb_str(&eb, REG64(1));
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",/=");
 		}
 		break;
 	case ARM64_INS_BR:
-		rz_strbuf_setf(&op->esil, "%s,pc,=", REG64(0));
+		eb_reset(&eb);
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",pc,=");
 		break;
 	case ARM64_INS_B:
 		/* capstone precompute resulting address, using PC + IMM */
-		rz_strbuf_appendf(&op->esil, "%" PFMT64d ",pc,=", IMM64(0));
+		eb_s64(&eb, (st64)IMM64(0));
+		EB_LIT(&eb, ",pc,=");
 		break;
 	case ARM64_INS_BL:
-		rz_strbuf_setf(&op->esil, "pc,lr,=,%" PFMT64d ",pc,=", IMM64(0));
+		eb_reset(&eb);
+		EB_LIT(&eb, "pc,lr,=,");
+		eb_s64(&eb, (st64)IMM64(0));
+		EB_LIT(&eb, ",pc,=");
 		break;
 	case ARM64_INS_BLR:
-		rz_strbuf_setf(&op->esil, "pc,lr,=,%s,pc,=", REG64(0));
+		eb_reset(&eb);
+		EB_LIT(&eb, "pc,lr,=,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",pc,=");
 		break;
 	case ARM64_INS_CLZ:;
 		int size = 8 * REGSIZE64(0);
@@ -637,28 +1091,38 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 
 		const char *r0 = REG64(0);
 		const char *r1 = REG64(1);
-
+		eb_reset(&eb);
 		if (size == 32) {
-			rz_strbuf_setf(&op->esil,
-				"%s,tmp,=,0,"
+			eb_str(&eb, r1);
+			EB_LIT(&eb,
+				",tmp,=,0,"
 				"tmp,0xffff0000,&,!,?{,16,tmp,<<=,16,+,},"
 				"tmp,0xff000000,&,!,?{,8,tmp,<<=,8,+,},"
 				"tmp,0xf0000000,&,!,?{,4,tmp,<<=,4,+,},"
 				"tmp,0xc0000000,&,!,?{,2,tmp,<<=,2,+,},"
-				"tmp,0x80000000,&,!,?{,1,+,},"
-				"%s,!,?{,32,%s,=,}{,%s,=,}",
-				r1, r1, r0, r0);
+				"tmp,0x80000000,&,!,?{,1,+,},");
+			eb_str(&eb, r1);
+			EB_LIT(&eb, ",!,?{,32,");
+			eb_str(&eb, r0);
+			EB_LIT(&eb, ",=,}{,");
+			eb_str(&eb, r0);
+			EB_LIT(&eb, ",=,}");
 		} else {
-			rz_strbuf_setf(&op->esil,
-				"%s,tmp,=,0,"
+			eb_str(&eb, r1);
+			EB_LIT(&eb,
+				",tmp,=,0,"
 				"tmp,0xffffffff00000000,&,!,?{,32,tmp,<<=,32,+,},"
 				"tmp,0xffff000000000000,&,!,?{,16,tmp,<<=,16,+,},"
 				"tmp,0xff00000000000000,&,!,?{,8,tmp,<<=,8,+,},"
 				"tmp,0xf000000000000000,&,!,?{,4,tmp,<<=,4,+,},"
 				"tmp,0xc000000000000000,&,!,?{,2,tmp,<<=,2,+,},"
-				"tmp,0x8000000000000000,&,!,?{,1,+,},"
-				"%s,!,?{,64,%s,=,}{,%s,=,}",
-				r1, r1, r0, r0);
+				"tmp,0x8000000000000000,&,!,?{,1,+,},");
+			eb_str(&eb, r1);
+			EB_LIT(&eb, ",!,?{,64,");
+			eb_str(&eb, r0);
+			EB_LIT(&eb, ",=,}{,");
+			eb_str(&eb, r0);
+			EB_LIT(&eb, ",=,}");
 		}
 
 		break;
@@ -708,57 +1172,99 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 		if (ISMEM64(1)) {
 			if (HASMEMINDEX64(1)) {
 				if (LSHIFT2_64(1) || EXT64(1)) {
-					SHIFTED_REG64_APPEND(&op->esil, 1);
-					rz_strbuf_appendf(&op->esil, ",%s,+,[%d],%s,=", MEMBASE64(1), size, REG64(0));
+					SHIFTED_REG64_APPEND(&eb, 1);
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMBASE64(1));
+					EB_LIT(&eb, ",+,[");
+					eb_int(&eb, size);
+					EB_LIT(&eb, "],");
+					eb_str(&eb, REG64(0));
+					EB_LIT(&eb, ",=");
 				} else {
-					rz_strbuf_appendf(&op->esil, "%s,%s,+,[%d],%s,=",
-						MEMBASE64(1), MEMINDEX64(1), size, REG64(0));
+					eb_str(&eb, MEMBASE64(1));
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMINDEX64(1));
+					EB_LIT(&eb, ",+,[");
+					eb_int(&eb, size);
+					EB_LIT(&eb, "],");
+					eb_str(&eb, REG64(0));
+					EB_LIT(&eb, ",=");
 				}
 			} else {
 				// I really don't like the DUP / tmp approach but its better than doubling the calculation
 				if (LSHIFT2_64(1)) {
-					rz_strbuf_appendf(&op->esil, "%s,%d,%" PFMT64d ",%s,+",
-						MEMBASE64(1), LSHIFT2_64(1), MEMDISP64(1), DECODE_SHIFT64(1));
+					eb_str(&eb, MEMBASE64(1));
+					eb_char(&eb, ',');
+					eb_int(&eb, LSHIFT2_64(1));
+					eb_char(&eb, ',');
+					eb_s64(&eb, (st64)MEMDISP64(1));
+					eb_char(&eb, ',');
+					eb_str(&eb, DECODE_SHIFT64(1));
+					EB_LIT(&eb, ",+");
 				} else if ((int)MEMDISP64(1) < 0) {
-					rz_strbuf_appendf(&op->esil, "%" PFMT64d ",%s,-",
-						-(st64)MEMDISP64(1), MEMBASE64(1));
+					eb_s64(&eb, (st64)(-(ut64)(st64)MEMDISP64(1)));
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMBASE64(1));
+					EB_LIT(&eb, ",-");
 				} else {
 					if (insn->detail->arm64.operands[1].mem.base == 0) {
-						rz_strbuf_appendf(&op->esil, "%" PFMT64d,
-							MEMDISP64(1));
+						eb_s64(&eb, (st64)MEMDISP64(1));
 					} else {
-						rz_strbuf_appendf(&op->esil, "%" PFMT64d ",%s,+",
-							MEMDISP64(1), MEMBASE64(1));
+						eb_s64(&eb, (st64)MEMDISP64(1));
+						eb_char(&eb, ',');
+						eb_str(&eb, MEMBASE64(1));
+						EB_LIT(&eb, ",+");
 					}
 				}
 
-				rz_strbuf_append(&op->esil, ",DUP,tmp,=");
+				EB_LIT(&eb, ",DUP,tmp,=");
 
 				// I assume the DUPs here previously were to handle preindexing
 				// but it was never finished?
 				if (ISPREINDEX64()) {
-					rz_strbuf_appendf(&op->esil, ",tmp,%s,=", REG64(1));
+					EB_LIT(&eb, ",tmp,");
+					eb_str(&eb, REG64(1));
+					EB_LIT(&eb, ",=");
 				}
 
-				rz_strbuf_appendf(&op->esil, ",[%d],%s,=", size, REG64(0));
+				EB_LIT(&eb, ",[");
+				eb_int(&eb, size);
+				EB_LIT(&eb, "],");
+				eb_str(&eb, REG64(0));
+				EB_LIT(&eb, ",=");
 
 				if (ISPOSTINDEX64()) {
 					if (ISREG64(2)) { // not sure if register valued post indexing exists?
-						rz_strbuf_appendf(&op->esil, ",tmp,%s,+,%s,=", REG64(2), REG64(1));
+						EB_LIT(&eb, ",tmp,");
+						eb_str(&eb, REG64(2));
+						EB_LIT(&eb, ",+,");
+						eb_str(&eb, REG64(1));
+						EB_LIT(&eb, ",=");
 					} else {
+						EB_LIT(&eb, ",tmp,");
 #if CS_NEXT_VERSION < 6
-						rz_strbuf_appendf(&op->esil, ",tmp,%" PFMT64d ",+,%s,=", IMM64(2), REG64(1));
+						eb_s64(&eb, (st64)IMM64(2));
+						EB_LIT(&eb, ",+,");
+						eb_str(&eb, REG64(1));
 #else
-						rz_strbuf_appendf(&op->esil, ",tmp,%" PFMT64d ",+,%s,=", MEMDISP64(1), MEMBASE64(1));
+						eb_s64(&eb, (st64)MEMDISP64(1));
+						EB_LIT(&eb, ",+,");
+						eb_str(&eb, MEMBASE64(1));
 #endif
+						EB_LIT(&eb, ",=");
 					}
 				}
 			}
 		} else {
 			if (ISREG64(1)) {
 				if (OPCOUNT64() == 2) {
-					rz_strbuf_setf(&op->esil, "%s,[%d],%s,=",
-						REG64(1), size, REG64(0));
+					eb_reset(&eb);
+					eb_str(&eb, REG64(1));
+					EB_LIT(&eb, ",[");
+					eb_int(&eb, size);
+					EB_LIT(&eb, "],");
+					eb_str(&eb, REG64(0));
+					EB_LIT(&eb, ",=");
 				} else if (OPCOUNT64() == 3) {
 					/*
 						This seems like a capstone bug:
@@ -769,13 +1275,25 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 						fall in this case instead.
 					*/
 					if (ISREG64(2)) {
-						rz_strbuf_setf(&op->esil, "%s,%s,+,[%d],%s,=",
-							REG64(1), REG64(2), size, REG64(0));
+						eb_reset(&eb);
+						eb_str(&eb, REG64(1));
+						eb_char(&eb, ',');
+						eb_str(&eb, REG64(2));
+						EB_LIT(&eb, ",+,[");
+						eb_int(&eb, size);
+						EB_LIT(&eb, "],");
+						eb_str(&eb, REG64(0));
+						EB_LIT(&eb, ",=");
 					}
 				}
 			} else {
-				rz_strbuf_setf(&op->esil, "%" PFMT64d ",[%d],%s,=",
-					IMM64(1), size, REG64(0));
+				eb_reset(&eb);
+				eb_s64(&eb, (st64)IMM64(1));
+				EB_LIT(&eb, ",[");
+				eb_int(&eb, size);
+				EB_LIT(&eb, "],");
+				eb_str(&eb, REG64(0));
+				EB_LIT(&eb, ",=");
 			}
 		}
 		break;
@@ -808,52 +1326,105 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 		if (ISMEM64(1)) {
 			if (HASMEMINDEX64(1)) {
 				if (LSHIFT2_64(1) || EXT64(1)) {
-					rz_strbuf_appendf(&op->esil, "%d,%s,", size * 8, MEMBASE64(1));
-					SHIFTED_REG64_APPEND(&op->esil, 1);
-					rz_strbuf_appendf(&op->esil, ",+,[%d],~,%s,=", size, REG64(0));
+					eb_int(&eb, size * 8);
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMBASE64(1));
+					eb_char(&eb, ',');
+					SHIFTED_REG64_APPEND(&eb, 1);
+					EB_LIT(&eb, ",+,[");
+					eb_int(&eb, size);
+					EB_LIT(&eb, "],~,");
+					eb_str(&eb, REG64(0));
+					EB_LIT(&eb, ",=");
 				} else {
-					rz_strbuf_appendf(&op->esil, "%d,%s,%s,+,[%d],~,%s,=",
-						size * 8, MEMBASE64(1), MEMINDEX64(1), size, REG64(0));
+					eb_int(&eb, size * 8);
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMBASE64(1));
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMINDEX64(1));
+					EB_LIT(&eb, ",+,[");
+					eb_int(&eb, size);
+					EB_LIT(&eb, "],~,");
+					eb_str(&eb, REG64(0));
+					EB_LIT(&eb, ",=");
 				}
 			} else {
 				if (LSHIFT2_64(1)) {
-					rz_strbuf_appendf(&op->esil, "%d,%s,%d,%" PFMT64d ",%s",
-						size * 8, MEMBASE64(1), LSHIFT2_64(1), MEMDISP64(1), DECODE_SHIFT64(1));
+					eb_int(&eb, size * 8);
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMBASE64(1));
+					eb_char(&eb, ',');
+					eb_int(&eb, LSHIFT2_64(1));
+					eb_char(&eb, ',');
+					eb_s64(&eb, (st64)MEMDISP64(1));
+					eb_char(&eb, ',');
+					eb_str(&eb, DECODE_SHIFT64(1));
 				} else if ((int)MEMDISP64(1) < 0) {
-					rz_strbuf_appendf(&op->esil, "%d,%" PFMT64d ",%s,-",
-						size * 8, -(st64)MEMDISP64(1), MEMBASE64(1));
+					eb_int(&eb, size * 8);
+					eb_char(&eb, ',');
+					eb_s64(&eb, (st64)(-(ut64)(st64)MEMDISP64(1)));
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMBASE64(1));
+					EB_LIT(&eb, ",-");
 				} else {
-					rz_strbuf_appendf(&op->esil, "%d,%" PFMT64d ",%s,+",
-						size * 8, MEMDISP64(1), MEMBASE64(1));
+					eb_int(&eb, size * 8);
+					eb_char(&eb, ',');
+					eb_s64(&eb, (st64)MEMDISP64(1));
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMBASE64(1));
+					EB_LIT(&eb, ",+");
 				}
 
-				rz_strbuf_append(&op->esil, ",DUP,tmp,=");
+				EB_LIT(&eb, ",DUP,tmp,=");
 
 				// I assume the DUPs here previously were to handle preindexing
 				// but it was never finished?
 				if (ISPREINDEX64()) {
-					rz_strbuf_appendf(&op->esil, ",tmp,%s,=", REG64(1));
+					EB_LIT(&eb, ",tmp,");
+					eb_str(&eb, REG64(1));
+					EB_LIT(&eb, ",=");
 				}
 
-				rz_strbuf_appendf(&op->esil, ",[%d],~,%s,=", size, REG64(0));
+				EB_LIT(&eb, ",[");
+				eb_int(&eb, size);
+				EB_LIT(&eb, "],~,");
+				eb_str(&eb, REG64(0));
+				EB_LIT(&eb, ",=");
 
 				if (ISPOSTINDEX64()) {
 					if (ISREG64(2)) { // not sure if register valued post indexing exists?
-						rz_strbuf_appendf(&op->esil, ",tmp,%s,+,%s,=", REG64(2), REG64(1));
+						EB_LIT(&eb, ",tmp,");
+						eb_str(&eb, REG64(2));
+						EB_LIT(&eb, ",+,");
+						eb_str(&eb, REG64(1));
+						EB_LIT(&eb, ",=");
 					} else {
+						EB_LIT(&eb, ",tmp,");
 #if CS_NEXT_VERSION < 6
-						rz_strbuf_appendf(&op->esil, ",tmp,%" PFMT64d ",+,%s,=", IMM64(2), REG64(1));
+						eb_s64(&eb, (st64)IMM64(2));
+						EB_LIT(&eb, ",+,");
+						eb_str(&eb, REG64(1));
 #else
-						rz_strbuf_appendf(&op->esil, ",tmp,%" PFMT64d ",+,%s,=", MEMDISP64(1), MEMBASE64(1));
+						eb_s64(&eb, (st64)MEMDISP64(1));
+						EB_LIT(&eb, ",+,");
+						eb_str(&eb, MEMBASE64(1));
 #endif
+						EB_LIT(&eb, ",=");
 					}
 				}
 			}
 		} else {
 			if (ISREG64(1)) {
 				if (OPCOUNT64() == 2) {
-					rz_strbuf_setf(&op->esil, "%d,%s,[%d],~,%s,=",
-						size * 8, REG64(1), size, REG64(0));
+					eb_reset(&eb);
+					eb_int(&eb, size * 8);
+					eb_char(&eb, ',');
+					eb_str(&eb, REG64(1));
+					EB_LIT(&eb, ",[");
+					eb_int(&eb, size);
+					EB_LIT(&eb, "],~,");
+					eb_str(&eb, REG64(0));
+					EB_LIT(&eb, ",=");
 				} else if (OPCOUNT64() == 3) {
 					/*
 						This seems like a capstone bug:
@@ -864,13 +1435,29 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 						fall in this case instead.
 					*/
 					if (ISREG64(2)) {
-						rz_strbuf_setf(&op->esil, "%d,%s,%s,+,[%d],~,%s,=",
-							size * 8, REG64(1), REG64(2), size, REG64(0));
+						eb_reset(&eb);
+						eb_int(&eb, size * 8);
+						eb_char(&eb, ',');
+						eb_str(&eb, REG64(1));
+						eb_char(&eb, ',');
+						eb_str(&eb, REG64(2));
+						EB_LIT(&eb, ",+,[");
+						eb_int(&eb, size);
+						EB_LIT(&eb, "],~,");
+						eb_str(&eb, REG64(0));
+						EB_LIT(&eb, ",=");
 					}
 				}
 			} else {
-				rz_strbuf_setf(&op->esil, "%d,%" PFMT64d ",[%d],~,%s,=",
-					size * 8, IMM64(1), size, REG64(0));
+				eb_reset(&eb);
+				eb_int(&eb, size * 8);
+				eb_char(&eb, ',');
+				eb_s64(&eb, (st64)IMM64(1));
+				EB_LIT(&eb, ",[");
+				eb_int(&eb, size);
+				EB_LIT(&eb, "],~,");
+				eb_str(&eb, REG64(0));
+				EB_LIT(&eb, ",=");
 			}
 		}
 		break;
@@ -881,11 +1468,19 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 		// update esil, cpu flags
 		int bits = arm64_reg_width(REGID64(0));
 		if (ISIMM64(1)) {
-			rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,&,$z,zf,:=,%d,$s,nf,:=,%d,$b,!,cf,:=,%d,$o,vf,:=", IMM64(1) << LSHIFT2_64(1), REG64(0), bits - 1, bits, bits - 1);
+			eb_reset(&eb);
+			eb_s64(&eb, (st64)(IMM64(1) << LSHIFT2_64(1)));
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",&");
+			eb_append_arm64_flags(&eb, bits);
 		} else {
 			// tst w10, w11
-			SHIFTED_REG64_APPEND(&op->esil, 1);
-			rz_strbuf_appendf(&op->esil, ",%s,&,$z,zf,:=,%d,$s,nf,:=,%d,$b,!,cf,:=,%d,$o,vf,:=", REG64(0), bits - 1, bits, bits - 1);
+			SHIFTED_REG64_APPEND(&eb, 1);
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",&");
+			eb_append_arm64_flags(&eb, bits);
 		}
 		break;
 	}
@@ -901,11 +1496,19 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 		// update esil, cpu flags
 		int bits = arm64_reg_width(REGID64(0));
 		if (ISIMM64(1)) {
-			rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,==,$z,zf,:=,%d,$s,nf,:=,%d,$b,!,cf,:=,%d,$o,vf,:=", IMM64(1) << LSHIFT2_64(1), REG64(0), bits - 1, bits, bits - 1);
+			eb_reset(&eb);
+			eb_s64(&eb, (st64)(IMM64(1) << LSHIFT2_64(1)));
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",==");
+			eb_append_arm64_flags(&eb, bits);
 		} else {
 			// cmp w10, w11
-			SHIFTED_REG64_APPEND(&op->esil, 1);
-			rz_strbuf_appendf(&op->esil, ",%s,==,$z,zf,:=,%d,$s,nf,:=,%d,$b,!,cf,:=,%d,$o,vf,:=", REG64(0), bits - 1, bits, bits - 1);
+			SHIFTED_REG64_APPEND(&eb, 1);
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",==");
+			eb_append_arm64_flags(&eb, bits);
 		}
 		break;
 	}
@@ -913,52 +1516,93 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 	case AARCH64_INS_SUBS:
 		if (OPCOUNT64() < 1 || !ISREG64(0) ||
 			(REGID64(0) != AARCH64_REG_WZR && REGID64(0) != AARCH64_REG_XZR)) {
-			cmp(op, handle, insn);
+			cmp(&eb, handle, insn);
 			break;
 		}
 		// update esil, cpu flags
-		int bits = arm64_reg_width(REGID64(1));
-		if (ISIMM64(2)) {
-			rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,==,$z,zf,:=,%d,$s,nf,:=,%d,$b,!,cf,:=,%d,$o,vf,:=", IMM64(2) << LSHIFT2_64(2), REG64(1), bits - 1, bits, bits - 1);
-		} else {
-			// cmp w10, w11
-			SHIFTED_REG64_APPEND(&op->esil, 2);
-			rz_strbuf_appendf(&op->esil, ",%s,==,$z,zf,:=,%d,$s,nf,:=,%d,$b,!,cf,:=,%d,$o,vf,:=", REG64(1), bits - 1, bits, bits - 1);
+		{
+			int bits = arm64_reg_width(REGID64(1));
+			if (ISIMM64(2)) {
+				eb_reset(&eb);
+				eb_s64(&eb, (st64)(IMM64(2) << LSHIFT2_64(2)));
+				eb_char(&eb, ',');
+				eb_str(&eb, REG64(1));
+				EB_LIT(&eb, ",==");
+				eb_append_arm64_flags(&eb, bits);
+			} else {
+				// cmp w10, w11
+				SHIFTED_REG64_APPEND(&eb, 2);
+				eb_char(&eb, ',');
+				eb_str(&eb, REG64(1));
+				EB_LIT(&eb, ",==");
+				eb_append_arm64_flags(&eb, bits);
+			}
 		}
 		break;
 	case AARCH64_INS_ANDS:
 		if (OPCOUNT64() < 1 || !ISREG64(0) ||
 			(REGID64(0) != AARCH64_REG_WZR && REGID64(0) != AARCH64_REG_XZR)) {
-			tst(op, handle, insn);
+			tst(&eb, handle, insn);
 			break;
 		}
 		// update esil, cpu flags
-		bits = arm64_reg_width(REGID64(1));
-		if (ISIMM64(2)) {
-			rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,&,$z,zf,:=,%d,$s,nf,:=,%d,$b,!,cf,:=,%d,$o,vf,:=", IMM64(2) << LSHIFT2_64(2), REG64(1), bits - 1, bits, bits - 1);
-		} else {
-			// tst w10, w11
-			SHIFTED_REG64_APPEND(&op->esil, 2);
-			rz_strbuf_appendf(&op->esil, ",%s,==,$z,zf,:=,%d,$s,nf,:=,%d,$b,!,cf,:=,%d,$o,vf,:=", REG64(1), bits - 1, bits, bits - 1);
+		{
+			int bits = arm64_reg_width(REGID64(1));
+			if (ISIMM64(2)) {
+				eb_reset(&eb);
+				eb_s64(&eb, (st64)(IMM64(2) << LSHIFT2_64(2)));
+				eb_char(&eb, ',');
+				eb_str(&eb, REG64(1));
+				EB_LIT(&eb, ",&");
+				eb_append_arm64_flags(&eb, bits);
+			} else {
+				// tst w10, w11
+				SHIFTED_REG64_APPEND(&eb, 2);
+				eb_char(&eb, ',');
+				eb_str(&eb, REG64(1));
+				EB_LIT(&eb, ",==");
+				eb_append_arm64_flags(&eb, bits);
+			}
 		}
 		break;
 #endif
 	case ARM64_INS_FCSEL:
 	case ARM64_INS_CSEL: // csel Wd, Wn, Wm --> Wd := (cond) ? Wn : Wm
-		rz_strbuf_appendf(&op->esil, "%s,}{,%s,},%s,=", REG64(1), REG64(2), REG64(0));
+		eb_str(&eb, REG64(1));
+		EB_LIT(&eb, ",}{,");
+		eb_str(&eb, REG64(2));
+		EB_LIT(&eb, ",},");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		postfix = "";
 		break;
 #if CS_NEXT_VERSION < 6
 	case ARM64_INS_CSET: // cset Wd --> Wd := (cond) ? 1 : 0
-		rz_strbuf_appendf(&op->esil, "1,}{,0,},%s,=", REG64(0));
+		EB_LIT(&eb, "1,}{,0,},");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		postfix = "";
 		break;
 	case ARM64_INS_CINC: // cinc Wd, Wn --> Wd := (cond) ? (Wn+1) : Wn
-		rz_strbuf_appendf(&op->esil, "1,%s,+,}{,%s,},%s,=", REG64(1), REG64(1), REG64(0));
+	{
+		const char *r1 = REG64(1);
+		EB_LIT(&eb, "1,");
+		eb_str(&eb, r1);
+		EB_LIT(&eb, ",+,}{,");
+		eb_str(&eb, r1);
+		EB_LIT(&eb, ",},");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		postfix = "";
 		break;
+	}
 	case ARM64_INS_CSINC: // csinc Wd, Wn, Wm --> Wd := (cond) ? Wn : (Wm+1)
-		rz_strbuf_appendf(&op->esil, "%s,}{,1,%s,+,},%s,=", REG64(1), REG64(2), REG64(0));
+		eb_str(&eb, REG64(1));
+		EB_LIT(&eb, ",}{,1,");
+		eb_str(&eb, REG64(2));
+		EB_LIT(&eb, ",+,},");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		postfix = "";
 		break;
 #else
@@ -966,21 +1610,36 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 		switch (insn->alias_id) {
 		default:
 			// csinc Wd, Wn, Wm --> Wd := (cond) ? Wn : (Wm+1)
-			rz_strbuf_appendf(&op->esil, "%s,}{,1,%s,+,},%s,=", REG64(1), REG64(2), REG64(0));
+			eb_str(&eb, REG64(1));
+			EB_LIT(&eb, ",}{,1,");
+			eb_str(&eb, REG64(2));
+			EB_LIT(&eb, ",+,},");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 			postfix = "";
 			break;
 		case AARCH64_INS_ALIAS_CSET: // cset Wd --> Wd := (cond) ? 1 : 0
-			rz_strbuf_fini(&op->esil);
-			rz_arm64_cs_esil_prefix_cond(op, AArch64CC_getInvertedCondCode(insn->detail->arm64.cc));
-			rz_strbuf_appendf(&op->esil, "1,}{,0,},%s,=", REG64(0));
+			eb_reset(&eb);
+			arm64_esil_prefix_cond_eb(&eb, AArch64CC_getInvertedCondCode(insn->detail->arm64.cc));
+			EB_LIT(&eb, "1,}{,0,},");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 			postfix = "";
 			break;
-		case AARCH64_INS_ALIAS_CINC: // cinc Wd, Wn --> Wd := (cond) ? (Wn+1) : Wn
-			rz_strbuf_fini(&op->esil);
-			rz_arm64_cs_esil_prefix_cond(op, AArch64CC_getInvertedCondCode(insn->detail->arm64.cc));
-			rz_strbuf_appendf(&op->esil, "1,%s,+,}{,%s,},%s,=", REG64(1), REG64(1), REG64(0));
+		case AARCH64_INS_ALIAS_CINC: { // cinc Wd, Wn --> Wd := (cond) ? (Wn+1) : Wn
+			const char *r1 = REG64(1);
+			eb_reset(&eb);
+			arm64_esil_prefix_cond_eb(&eb, AArch64CC_getInvertedCondCode(insn->detail->arm64.cc));
+			EB_LIT(&eb, "1,");
+			eb_str(&eb, r1);
+			EB_LIT(&eb, ",+,}{,");
+			eb_str(&eb, r1);
+			EB_LIT(&eb, ",},");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 			postfix = "";
 			break;
+		}
 		}
 		break;
 #endif
@@ -993,8 +1652,18 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 		} else if (insn->id == ARM64_INS_STXRH) {
 			size = 2;
 		}
-		rz_strbuf_setf(&op->esil, "0,%s,=,%s,%s,%" PFMT64d ",+,=[%d]",
-			REG64(0), REG64(1), MEMBASE64(1), MEMDISP64(1), size);
+		eb_reset(&eb);
+		EB_LIT(&eb, "0,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=,");
+		eb_str(&eb, REG64(1));
+		eb_char(&eb, ',');
+		eb_str(&eb, MEMBASE64(1));
+		eb_char(&eb, ',');
+		eb_s64(&eb, (st64)MEMDISP64(1));
+		EB_LIT(&eb, ",+,=[");
+		eb_int(&eb, size);
+		eb_char(&eb, ']');
 		break;
 	}
 	case ARM64_INS_STRB:
@@ -1013,52 +1682,98 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 		if (ISMEM64(1)) {
 			if (HASMEMINDEX64(1)) {
 				if (LSHIFT2_64(1) || EXT64(1)) {
-					rz_strbuf_appendf(&op->esil, "%s,%s,", REG64(0), MEMBASE64(1));
-					SHIFTED_REG64_APPEND(&op->esil, 1);
-					rz_strbuf_appendf(&op->esil, ",+,=[%d]", size);
+					eb_str(&eb, REG64(0));
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMBASE64(1));
+					eb_char(&eb, ',');
+					SHIFTED_REG64_APPEND(&eb, 1);
+					EB_LIT(&eb, ",+,=[");
+					eb_int(&eb, size);
+					eb_char(&eb, ']');
 				} else {
-					rz_strbuf_appendf(&op->esil, "%s,%s,%s,+,=[%d]",
-						REG64(0), MEMBASE64(1), MEMINDEX64(1), size);
+					eb_str(&eb, REG64(0));
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMBASE64(1));
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMINDEX64(1));
+					EB_LIT(&eb, ",+,=[");
+					eb_int(&eb, size);
+					eb_char(&eb, ']');
 				}
 			} else {
 				if (LSHIFT2_64(1)) {
-					rz_strbuf_appendf(&op->esil, "%s,%s,%d,%" PFMT64d ",%s,+",
-						REG64(0), MEMBASE64(1), LSHIFT2_64(1), MEMDISP64(1), DECODE_SHIFT64(1));
+					eb_str(&eb, REG64(0));
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMBASE64(1));
+					eb_char(&eb, ',');
+					eb_int(&eb, LSHIFT2_64(1));
+					eb_char(&eb, ',');
+					eb_s64(&eb, (st64)MEMDISP64(1));
+					eb_char(&eb, ',');
+					eb_str(&eb, DECODE_SHIFT64(1));
+					EB_LIT(&eb, ",+");
 				} else if ((int)MEMDISP64(1) < 0) {
-					rz_strbuf_appendf(&op->esil, "%s,%" PFMT64d ",%s,-",
-						REG64(0), -(st64)MEMDISP64(1), MEMBASE64(1));
+					eb_str(&eb, REG64(0));
+					eb_char(&eb, ',');
+					eb_s64(&eb, (st64)(-(ut64)(st64)MEMDISP64(1)));
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMBASE64(1));
+					EB_LIT(&eb, ",-");
 				} else {
-					rz_strbuf_appendf(&op->esil, "%s,%" PFMT64d ",%s,+",
-						REG64(0), MEMDISP64(1), MEMBASE64(1));
+					eb_str(&eb, REG64(0));
+					eb_char(&eb, ',');
+					eb_s64(&eb, (st64)MEMDISP64(1));
+					eb_char(&eb, ',');
+					eb_str(&eb, MEMBASE64(1));
+					EB_LIT(&eb, ",+");
 				}
 
-				rz_strbuf_append(&op->esil, ",DUP,tmp,=");
+				EB_LIT(&eb, ",DUP,tmp,=");
 
 				// I assume the DUPs here previously were to handle preindexing
 				// but it was never finished?
 				if (ISPREINDEX64()) {
-					rz_strbuf_appendf(&op->esil, ",tmp,%s,=", REG64(1));
+					EB_LIT(&eb, ",tmp,");
+					eb_str(&eb, REG64(1));
+					EB_LIT(&eb, ",=");
 				}
 
-				rz_strbuf_appendf(&op->esil, ",=[%d]", size);
+				EB_LIT(&eb, ",=[");
+				eb_int(&eb, size);
+				eb_char(&eb, ']');
 
 				if (ISPOSTINDEX64()) {
 					if (ISREG64(2)) { // not sure if register valued post indexing exists?
-						rz_strbuf_appendf(&op->esil, ",tmp,%s,+,%s,=", REG64(2), REG64(1));
+						EB_LIT(&eb, ",tmp,");
+						eb_str(&eb, REG64(2));
+						EB_LIT(&eb, ",+,");
+						eb_str(&eb, REG64(1));
+						EB_LIT(&eb, ",=");
 					} else {
+						EB_LIT(&eb, ",tmp,");
 #if CS_NEXT_VERSION < 6
-						rz_strbuf_appendf(&op->esil, ",tmp,%" PFMT64d ",+,%s,=", IMM64(2), REG64(1));
+						eb_s64(&eb, (st64)IMM64(2));
+						EB_LIT(&eb, ",+,");
+						eb_str(&eb, REG64(1));
 #else
-						rz_strbuf_appendf(&op->esil, ",tmp,%" PFMT64d ",+,%s,=", MEMDISP64(1), MEMBASE64(1));
+						eb_s64(&eb, (st64)MEMDISP64(1));
+						EB_LIT(&eb, ",+,");
+						eb_str(&eb, MEMBASE64(1));
 #endif
+						EB_LIT(&eb, ",=");
 					}
 				}
 			}
 		} else {
 			if (ISREG64(1)) {
 				if (OPCOUNT64() == 2) {
-					rz_strbuf_setf(&op->esil, "%s,%s,=[%d]",
-						REG64(0), REG64(1), size);
+					eb_reset(&eb);
+					eb_str(&eb, REG64(0));
+					eb_char(&eb, ',');
+					eb_str(&eb, REG64(1));
+					EB_LIT(&eb, ",=[");
+					eb_int(&eb, size);
+					eb_char(&eb, ']');
 				} else if (OPCOUNT64() == 3) {
 					/*
 						This seems like a capstone bug:
@@ -1069,13 +1784,25 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 						fall in this case instead.
 					*/
 					if (ISREG64(2)) {
-						rz_strbuf_setf(&op->esil, "%s,%s,%s,+,=[%d]",
-							REG64(0), REG64(1), REG64(2), size);
+						eb_reset(&eb);
+						eb_str(&eb, REG64(0));
+						eb_char(&eb, ',');
+						eb_str(&eb, REG64(1));
+						eb_char(&eb, ',');
+						eb_str(&eb, REG64(2));
+						EB_LIT(&eb, ",+,=[");
+						eb_int(&eb, size);
+						eb_char(&eb, ']');
 					}
 				}
 			} else {
-				rz_strbuf_setf(&op->esil, "%s,%" PFMT64d ",=[%d]",
-					REG64(0), IMM64(1), size);
+				eb_reset(&eb);
+				eb_str(&eb, REG64(0));
+				eb_char(&eb, ',');
+				eb_s64(&eb, (st64)IMM64(1));
+				EB_LIT(&eb, ",=[");
+				eb_int(&eb, size);
+				eb_char(&eb, ']');
 			}
 		}
 		break;
@@ -1083,41 +1810,77 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 	case ARM64_INS_BIC:
 		if (OPCOUNT64() == 2) {
 			if (REGSIZE64(0) == 4) {
-				rz_strbuf_appendf(&op->esil, "%s,0xffffffff,^,%s,&=", REG64(1), REG64(0));
+				eb_str(&eb, REG64(1));
+				EB_LIT(&eb, ",0xffffffff,^,");
+				eb_str(&eb, REG64(0));
+				EB_LIT(&eb, ",&=");
 			} else {
 				if (ISREG64(1)) {
-					rz_strbuf_appendf(&op->esil, "%s,0xffffffffffffffff,^,%s,&=", REG64(1), REG64(0));
+					eb_str(&eb, REG64(1));
+					EB_LIT(&eb, ",0xffffffffffffffff,^,");
+					eb_str(&eb, REG64(0));
+					EB_LIT(&eb, ",&=");
 				} else {
-					rz_strbuf_appendf(&op->esil, "0x%" PFMT64x ",0xffffffffffffffff,^,%s,&=", IMM64(1), REG64(0));
+					EB_LIT(&eb, "0x");
+					eb_x64(&eb, IMM64(1));
+					EB_LIT(&eb, ",0xffffffffffffffff,^,");
+					eb_str(&eb, REG64(0));
+					EB_LIT(&eb, ",&=");
 				}
 			}
 		} else {
 			if (REGSIZE64(0) == 4) {
-				rz_strbuf_appendf(&op->esil, "%s,0xffffffff,^,%s,&,%s,=", REG64(2), REG64(1), REG64(0));
+				eb_str(&eb, REG64(2));
+				EB_LIT(&eb, ",0xffffffff,^,");
+				eb_str(&eb, REG64(1));
+				EB_LIT(&eb, ",&,");
+				eb_str(&eb, REG64(0));
+				EB_LIT(&eb, ",=");
 			} else {
-				rz_strbuf_appendf(&op->esil, "%s,0xffffffffffffffff,^,%s,&,%s,=", REG64(2), REG64(1), REG64(0));
+				eb_str(&eb, REG64(2));
+				EB_LIT(&eb, ",0xffffffffffffffff,^,");
+				eb_str(&eb, REG64(1));
+				EB_LIT(&eb, ",&,");
+				eb_str(&eb, REG64(0));
+				EB_LIT(&eb, ",=");
 			}
 		}
 		break;
 	case ARM64_INS_CBZ:
-		rz_strbuf_setf(&op->esil, "%s,!,?{,%" PFMT64d ",pc,=,}",
-			REG64(0), IMM64(1));
+		eb_reset(&eb);
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",!,?{,");
+		eb_s64(&eb, (st64)IMM64(1));
+		EB_LIT(&eb, ",pc,=,}");
 		break;
 	case ARM64_INS_CBNZ:
-		rz_strbuf_setf(&op->esil, "%s,?{,%" PFMT64d ",pc,=,}",
-			REG64(0), IMM64(1));
+		eb_reset(&eb);
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",?{,");
+		eb_s64(&eb, (st64)IMM64(1));
+		EB_LIT(&eb, ",pc,=,}");
 		break;
 	case ARM64_INS_TBZ:
 		// tbnz x0, 4, label
 		// if ((1<<4) & x0) goto label;
-		rz_strbuf_setf(&op->esil, "%" PFMT64d ",1,<<,%s,&,!,?{,%" PFMT64d ",pc,=,}",
-			IMM64(1), REG64(0), IMM64(2));
+		eb_reset(&eb);
+		eb_s64(&eb, (st64)IMM64(1));
+		EB_LIT(&eb, ",1,<<,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",&,!,?{,");
+		eb_s64(&eb, (st64)IMM64(2));
+		EB_LIT(&eb, ",pc,=,}");
 		break;
 	case ARM64_INS_TBNZ:
 		// tbnz x0, 4, label
 		// if ((1<<4) & x0) goto label;
-		rz_strbuf_setf(&op->esil, "%" PFMT64d ",1,<<,%s,&,?{,%" PFMT64d ",pc,=,}",
-			IMM64(1), REG64(0), IMM64(2));
+		eb_reset(&eb);
+		eb_s64(&eb, (st64)IMM64(1));
+		EB_LIT(&eb, ",1,<<,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",&,?{,");
+		eb_s64(&eb, (st64)IMM64(2));
+		EB_LIT(&eb, ",pc,=,}");
 		break;
 	case ARM64_INS_STNP:
 	case ARM64_INS_STP: // stp x6, x7, [x6,0xf90]
@@ -1126,15 +1889,34 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 		char sign = disp >= 0 ? '+' : '-';
 		ut64 abs = disp >= 0 ? MEMDISP64(2) : -MEMDISP64(2);
 		int size = REGSIZE64(0);
+		const char *base = MEMBASE64(2);
+		const char *r0 = REG64(0);
+		const char *r1 = REG64(1);
+		eb_reset(&eb);
 		// Pre-index case
 		if (ISPREINDEX64()) {
 			// "stp x2, x3, [x8, 0x20]!
 			// "32,x8,+=,x2,x8,=[8],x3,x8,8,+,=[8]",
-			rz_strbuf_setf(&op->esil,
-				"%" PFMT64d ",%s,%c=,%s,%s,=[%d],%s,%s,%d,+,=[%d]",
-				abs, MEMBASE64(2), sign,
-				REG64(0), MEMBASE64(2), size,
-				REG64(1), MEMBASE64(2), size, size);
+			eb_s64(&eb, (st64)abs);
+			eb_char(&eb, ',');
+			eb_str(&eb, base);
+			eb_char(&eb, ',');
+			eb_char(&eb, sign);
+			EB_LIT(&eb, "=,");
+			eb_str(&eb, r0);
+			eb_char(&eb, ',');
+			eb_str(&eb, base);
+			EB_LIT(&eb, ",=[");
+			eb_int(&eb, size);
+			EB_LIT(&eb, "],");
+			eb_str(&eb, r1);
+			eb_char(&eb, ',');
+			eb_str(&eb, base);
+			eb_char(&eb, ',');
+			eb_int(&eb, size);
+			EB_LIT(&eb, ",+,=[");
+			eb_int(&eb, size);
+			eb_char(&eb, ']');
 			// Post-index case
 		} else if (ISPOSTINDEX64()) {
 #if CS_NEXT_VERSION < 6
@@ -1146,18 +1928,50 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 			abs = val >= 0 ? val : -val;
 			// "stp x4, x5, [x8], 0x10"
 			// "x4,x8,=[],x5,x8,8,+,=[],16,x8,+="
-			rz_strbuf_setf(&op->esil,
-				"%s,%s,=[%d],%s,%s,%d,+,=[%d],%" PFMT64d ",%s,%c=",
-				REG64(0), MEMBASE64(2), size,
-				REG64(1), MEMBASE64(2), size, size,
-				abs, MEMBASE64(2), sign);
+			eb_str(&eb, r0);
+			eb_char(&eb, ',');
+			eb_str(&eb, base);
+			EB_LIT(&eb, ",=[");
+			eb_int(&eb, size);
+			EB_LIT(&eb, "],");
+			eb_str(&eb, r1);
+			eb_char(&eb, ',');
+			eb_str(&eb, base);
+			eb_char(&eb, ',');
+			eb_int(&eb, size);
+			EB_LIT(&eb, ",+,=[");
+			eb_int(&eb, size);
+			EB_LIT(&eb, "],");
+			eb_s64(&eb, (st64)abs);
+			eb_char(&eb, ',');
+			eb_str(&eb, base);
+			eb_char(&eb, ',');
+			eb_char(&eb, sign);
+			eb_char(&eb, '=');
 			// Everything else
 		} else {
-			rz_strbuf_setf(&op->esil,
-				"%s,%s,%" PFMT64d ",%c,=[%d],"
-				"%s,%s,%" PFMT64d ",%c,%d,+,=[%d]",
-				REG64(0), MEMBASE64(2), abs, sign, size,
-				REG64(1), MEMBASE64(2), abs, sign, size, size);
+			eb_str(&eb, r0);
+			eb_char(&eb, ',');
+			eb_str(&eb, base);
+			eb_char(&eb, ',');
+			eb_s64(&eb, (st64)abs);
+			eb_char(&eb, ',');
+			eb_char(&eb, sign);
+			EB_LIT(&eb, ",=[");
+			eb_int(&eb, size);
+			EB_LIT(&eb, "],");
+			eb_str(&eb, r1);
+			eb_char(&eb, ',');
+			eb_str(&eb, base);
+			eb_char(&eb, ',');
+			eb_s64(&eb, (st64)abs);
+			eb_char(&eb, ',');
+			eb_char(&eb, sign);
+			eb_char(&eb, ',');
+			eb_int(&eb, size);
+			EB_LIT(&eb, ",+,=[");
+			eb_int(&eb, size);
+			eb_char(&eb, ']');
 		}
 	} break;
 	case ARM64_INS_LDP: // ldp x29, x30, [sp], 0x10
@@ -1166,18 +1980,35 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 		char sign = disp >= 0 ? '+' : '-';
 		ut64 abs = disp >= 0 ? MEMDISP64(2) : -MEMDISP64(2);
 		int size = REGSIZE64(0);
+		const char *base = MEMBASE64(2);
+		const char *r0 = REG64(0);
+		const char *r1 = REG64(1);
+		eb_reset(&eb);
 		// Pre-index case
 		// x2,x8,32,+,=[8],x3,x8,32,+,8,+,=[8]
 		if (ISPREINDEX64()) {
 			// "ldp x0, x1, [x8, -0x10]!"
 			// 16,x8,-=,x8,[8],x0,=,x8,8,+,[8],x1,=
-			rz_strbuf_setf(&op->esil,
-				"%" PFMT64d ",%s,%c=,"
-				"%s,[%d],%s,=,"
-				"%d,%s,+,[%d],%s,=",
-				abs, MEMBASE64(2), sign,
-				MEMBASE64(2), size, REG64(0),
-				size, MEMBASE64(2), size, REG64(1));
+			eb_s64(&eb, (st64)abs);
+			eb_char(&eb, ',');
+			eb_str(&eb, base);
+			eb_char(&eb, ',');
+			eb_char(&eb, sign);
+			EB_LIT(&eb, "=,");
+			eb_str(&eb, base);
+			EB_LIT(&eb, ",[");
+			eb_int(&eb, size);
+			EB_LIT(&eb, "],");
+			eb_str(&eb, r0);
+			EB_LIT(&eb, ",=,");
+			eb_int(&eb, size);
+			eb_char(&eb, ',');
+			eb_str(&eb, base);
+			EB_LIT(&eb, ",+,[");
+			eb_int(&eb, size);
+			EB_LIT(&eb, "],");
+			eb_str(&eb, r1);
+			EB_LIT(&eb, ",=");
 			// Post-index case
 		} else if (ISPOSTINDEX64()) {
 #if CS_NEXT_VERSION < 6
@@ -1189,31 +2020,68 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 			abs = val >= 0 ? val : -val;
 			// ldp x4, x5, [x8], -0x10
 			// x8,[8],x4,=,x8,8,+,[8],x5,=,16,x8,+=
-			rz_strbuf_setf(&op->esil,
-				"%s,[%d],%s,=,"
-				"%s,%d,+,[%d],%s,=,"
-				"%" PFMT64d ",%s,%c=",
-				MEMBASE64(2), size, REG64(0),
-				MEMBASE64(2), size, size, REG64(1),
-				abs, MEMBASE64(2), sign);
+			eb_str(&eb, base);
+			EB_LIT(&eb, ",[");
+			eb_int(&eb, size);
+			EB_LIT(&eb, "],");
+			eb_str(&eb, r0);
+			EB_LIT(&eb, ",=,");
+			eb_str(&eb, base);
+			eb_char(&eb, ',');
+			eb_int(&eb, size);
+			EB_LIT(&eb, ",+,[");
+			eb_int(&eb, size);
+			EB_LIT(&eb, "],");
+			eb_str(&eb, r1);
+			EB_LIT(&eb, ",=,");
+			eb_s64(&eb, (st64)abs);
+			eb_char(&eb, ',');
+			eb_str(&eb, base);
+			eb_char(&eb, ',');
+			eb_char(&eb, sign);
+			eb_char(&eb, '=');
 		} else {
-			rz_strbuf_setf(&op->esil,
-				"%" PFMT64d ",%s,%c,[%d],%s,=,"
-				"%d,%" PFMT64d ",%s,%c,+,[%d],%s,=",
-				abs, MEMBASE64(2), sign, size, REG64(0),
-				size, abs, MEMBASE64(2), sign, size, REG64(1));
+			eb_s64(&eb, (st64)abs);
+			eb_char(&eb, ',');
+			eb_str(&eb, base);
+			eb_char(&eb, ',');
+			eb_char(&eb, sign);
+			EB_LIT(&eb, ",[");
+			eb_int(&eb, size);
+			EB_LIT(&eb, "],");
+			eb_str(&eb, r0);
+			EB_LIT(&eb, ",=,");
+			eb_int(&eb, size);
+			eb_char(&eb, ',');
+			eb_s64(&eb, (st64)abs);
+			eb_char(&eb, ',');
+			eb_str(&eb, base);
+			eb_char(&eb, ',');
+			eb_char(&eb, sign);
+			EB_LIT(&eb, ",+,[");
+			eb_int(&eb, size);
+			EB_LIT(&eb, "],");
+			eb_str(&eb, r1);
+			EB_LIT(&eb, ",=");
 		}
 	} break;
 	case ARM64_INS_ADRP:
-		rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,=",
-			IMM64(1), REG64(0));
+		eb_reset(&eb);
+		eb_s64(&eb, (st64)IMM64(1));
+		eb_char(&eb, ',');
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 	case ARM64_INS_MOV:
+		eb_reset(&eb);
 		if (ISREG64(1)) {
-			rz_strbuf_setf(&op->esil, "%s,%s,=", REG64(1), REG64(0));
+			eb_str(&eb, REG64(1));
 		} else {
-			rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,=", IMM64(1), REG64(0));
+			eb_s64(&eb, (st64)IMM64(1));
 		}
+		eb_char(&eb, ',');
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 	case ARM64_INS_EXTR:
 		// from VEX
@@ -1225,48 +2093,76 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 			05 | t3 = Or64(t5,t4)
 			06 | PUT(x4) = t3
 		*/
-		rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,>>,%" PFMT64d ",%s,<<,|,%s,=",
-			IMM64(3), REG64(2), IMM64(3), REG64(1), REG64(0));
+		eb_reset(&eb);
+		eb_s64(&eb, (st64)IMM64(3));
+		eb_char(&eb, ',');
+		eb_str(&eb, REG64(2));
+		EB_LIT(&eb, ",>>,");
+		eb_s64(&eb, (st64)IMM64(3));
+		eb_char(&eb, ',');
+		eb_str(&eb, REG64(1));
+		EB_LIT(&eb, ",<<,|,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 	case ARM64_INS_RBIT:
 		// this expression reverses the bits. it does. do not scroll right.
 		// Derived from VEX
+		eb_reset(&eb);
 		rz_strbuf_setf(&op->esil, "0xffffffff00000000,0x20,0xffff0000ffff0000,0x10,0xff00ff00ff00ff00,0x8,0xf0f0f0f0f0f0f0f0,0x4,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,<<,&,0x4,0xf0f0f0f0f0f0f0f0,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,&,>>,|,<<,&,0x8,0xff00ff00ff00ff00,0xf0f0f0f0f0f0f0f0,0x4,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,<<,&,0x4,0xf0f0f0f0f0f0f0f0,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,&,>>,|,&,>>,|,<<,&,0x10,0xffff0000ffff0000,0xff00ff00ff00ff00,0x8,0xf0f0f0f0f0f0f0f0,0x4,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,<<,&,0x4,0xf0f0f0f0f0f0f0f0,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,&,>>,|,<<,&,0x8,0xff00ff00ff00ff00,0xf0f0f0f0f0f0f0f0,0x4,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,<<,&,0x4,0xf0f0f0f0f0f0f0f0,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,&,>>,|,&,>>,|,&,>>,|,<<,&,0x20,0xffffffff00000000,0xffff0000ffff0000,0x10,0xff00ff00ff00ff00,0x8,0xf0f0f0f0f0f0f0f0,0x4,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,<<,&,0x4,0xf0f0f0f0f0f0f0f0,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,&,>>,|,<<,&,0x8,0xff00ff00ff00ff00,0xf0f0f0f0f0f0f0f0,0x4,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,<<,&,0x4,0xf0f0f0f0f0f0f0f0,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,&,>>,|,&,>>,|,<<,&,0x10,0xffff0000ffff0000,0xff00ff00ff00ff00,0x8,0xf0f0f0f0f0f0f0f0,0x4,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,<<,&,0x4,0xf0f0f0f0f0f0f0f0,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,&,>>,|,<<,&,0x8,0xff00ff00ff00ff00,0xf0f0f0f0f0f0f0f0,0x4,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,<<,&,0x4,0xf0f0f0f0f0f0f0f0,0xcccccccccccccccc,0x2,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,<<,&,0x2,0xcccccccccccccccc,0xaaaaaaaaaaaaaaaa,0x1,%1$s,<<,&,0x1,0xaaaaaaaaaaaaaaaa,%1$s,&,>>,|,&,>>,|,&,>>,|,&,>>,|,&,>>,|,&,>>,|,%2$s,=",
 			REG64(1), REG64(0));
+		eb.spilled = true;
 		break;
 #if CS_NEXT_VERSION < 6
 	case ARM64_INS_MVN:
 #endif
 	case ARM64_INS_MOVN:
+		eb_reset(&eb);
 		if (ISREG64(1)) {
-			rz_strbuf_setf(&op->esil, "%d,%s,-1,^,<<,%s,=", LSHIFT2_64(1), REG64(1), REG64(0));
+			eb_int(&eb, LSHIFT2_64(1));
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(1));
+			EB_LIT(&eb, ",-1,^,<<,");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 		} else {
-			rz_strbuf_setf(&op->esil, "%d,%" PFMT64d ",<<,-1,^,%s,=", LSHIFT2_64(1), IMM64(1), REG64(0));
+			eb_int(&eb, LSHIFT2_64(1));
+			eb_char(&eb, ',');
+			eb_s64(&eb, (st64)IMM64(1));
+			EB_LIT(&eb, ",<<,-1,^,");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 		}
 		break;
 	case ARM64_INS_MOVK: // movk w8, 0x1290
 	{
 		ut64 shift = LSHIFT2_64(1);
-		if (shift < 0) {
-			shift = 0;
-		} else if (shift > 48) {
+		if (shift > 48) {
 			shift = 48;
 		}
 		ut64 shifted_imm = IMM64(1) << shift;
 		ut64 mask = ~(0xffffULL << shift);
+		const char *r0 = REG64(0);
 
-		rz_strbuf_setf(&op->esil, "0x%" PFMT64x ",%s,&,%" PFMT64u ",|,%s,=",
-			mask,
-			REG64(0),
-			shifted_imm,
-			REG64(0));
+		eb_reset(&eb);
+		EB_LIT(&eb, "0x");
+		eb_x64(&eb, mask);
+		eb_char(&eb, ',');
+		eb_str(&eb, r0);
+		EB_LIT(&eb, ",&,");
+		eb_u64(&eb, shifted_imm);
+		EB_LIT(&eb, ",|,");
+		eb_str(&eb, r0);
+		EB_LIT(&eb, ",=");
 
 		break;
 	}
 	case ARM64_INS_MOVZ:
-		rz_strbuf_setf(&op->esil, "%" PFMT64u ",%s,=",
-			IMM64(1) << LSHIFT2_64(1),
-			REG64(0));
+		eb_reset(&eb);
+		eb_u64(&eb, IMM64(1) << LSHIFT2_64(1));
+		eb_char(&eb, ',');
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 	/* ASR, SXTB, SXTH and SXTW are alias for SBFM */
 	case ARM64_INS_ASR: {
@@ -1277,54 +2173,108 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 
 		if (ISREG64(2)) {
 			if (LSHIFT2_64(2)) {
-				SHIFTED_REG64_APPEND(&op->esil, 2);
-				rz_strbuf_appendf(&op->esil, ",%d,%%,%s,>>>>,%s,=", size, r1, r0);
+				SHIFTED_REG64_APPEND(&eb, 2);
+				eb_char(&eb, ',');
+				eb_int(&eb, size);
+				EB_LIT(&eb, ",%,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",>>>>,");
+				eb_str(&eb, r0);
+				EB_LIT(&eb, ",=");
 			} else {
 				const char *r2 = REG64(2);
-				rz_strbuf_setf(&op->esil, "%d,%s,%%,%s,>>>>,%s,=", size, r2, r1, r0);
+				eb_reset(&eb);
+				eb_int(&eb, size);
+				eb_char(&eb, ',');
+				eb_str(&eb, r2);
+				EB_LIT(&eb, ",%,");
+				eb_str(&eb, r1);
+				EB_LIT(&eb, ",>>>>,");
+				eb_str(&eb, r0);
+				EB_LIT(&eb, ",=");
 			}
 		} else {
 			ut64 i2 = IMM64(2);
-			rz_strbuf_setf(&op->esil, "%" PFMT64d ",%s,>>>>,%s,=", i2 % (ut64)size, r1, r0);
+			eb_reset(&eb);
+			eb_s64(&eb, (st64)(i2 % (ut64)size));
+			eb_char(&eb, ',');
+			eb_str(&eb, r1);
+			EB_LIT(&eb, ",>>>>,");
+			eb_str(&eb, r0);
+			EB_LIT(&eb, ",=");
 		}
 		break;
 	}
 	case ARM64_INS_SXTB:
+		eb_reset(&eb);
 		if (arm64_reg_width(REGID64(0)) == 32) {
-			rz_strbuf_setf(&op->esil, "0xffffffff,8,0xff,%s,&,~,&,%s,=",
-				REG64(1), REG64(0));
+			EB_LIT(&eb, "0xffffffff,8,0xff,");
+			eb_str(&eb, REG64(1));
+			EB_LIT(&eb, ",&,~,&,");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 		} else {
-			rz_strbuf_setf(&op->esil, "8,0xff,%s,&,~,%s,=",
-				REG64(1), REG64(0));
+			EB_LIT(&eb, "8,0xff,");
+			eb_str(&eb, REG64(1));
+			EB_LIT(&eb, ",&,~,");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 		}
 		break;
 	case ARM64_INS_SXTH: /* halfword */
+		eb_reset(&eb);
 		if (arm64_reg_width(REGID64(0)) == 32) {
-			rz_strbuf_setf(&op->esil, "0xffffffff,16,0xffff,%s,&,~,&,%s,=",
-				REG64(1), REG64(0));
+			EB_LIT(&eb, "0xffffffff,16,0xffff,");
+			eb_str(&eb, REG64(1));
+			EB_LIT(&eb, ",&,~,&,");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 		} else {
-			rz_strbuf_setf(&op->esil, "16,0xffff,%s,&,~,%s,=",
-				REG64(1), REG64(0));
+			EB_LIT(&eb, "16,0xffff,");
+			eb_str(&eb, REG64(1));
+			EB_LIT(&eb, ",&,~,");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 		}
 		break;
 	case ARM64_INS_SXTW: /* word */
-		rz_strbuf_setf(&op->esil, "32,0xffffffff,%s,&,~,%s,=",
-			REG64(1), REG64(0));
+		eb_reset(&eb);
+		EB_LIT(&eb, "32,0xffffffff,");
+		eb_str(&eb, REG64(1));
+		EB_LIT(&eb, ",&,~,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 	case ARM64_INS_UXTB:
-		rz_strbuf_setf(&op->esil, "%s,0xff,&,%s,=", REG64(1), REG64(0));
+		eb_reset(&eb);
+		eb_str(&eb, REG64(1));
+		EB_LIT(&eb, ",0xff,&,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 	case ARM64_INS_UMULL:
-		rz_strbuf_setf(&op->esil, "%s,%s,*,%s,=", REG64(1), REG64(2), REG64(0));
+		eb_reset(&eb);
+		eb_str(&eb, REG64(1));
+		eb_char(&eb, ',');
+		eb_str(&eb, REG64(2));
+		EB_LIT(&eb, ",*,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 	case ARM64_INS_UXTH:
-		rz_strbuf_setf(&op->esil, "%s,0xffff,&,%s,=", REG64(1), REG64(0));
+		eb_reset(&eb);
+		eb_str(&eb, REG64(1));
+		EB_LIT(&eb, ",0xffff,&,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 	case ARM64_INS_RET:
-		rz_strbuf_setf(&op->esil, "lr,pc,=");
+		eb_reset(&eb);
+		EB_LIT(&eb, "lr,pc,=");
 		break;
 	case ARM64_INS_ERET:
-		rz_strbuf_setf(&op->esil, "lr,pc,=");
+		eb_reset(&eb);
+		EB_LIT(&eb, "lr,pc,=");
 		break;
 #if CS_NEXT_VERSION < 6
 	case ARM64_INS_BFI: // bfi w8, w8, 2, 1
@@ -1333,43 +2283,87 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 			ut64 mask = rz_num_bitmask((ut8)IMM64(3));
 			ut64 shift = IMM64(2);
 			ut64 notmask = ~(mask << shift);
+			const char *r0 = REG64(0);
 			// notmask,dst,&,lsb,mask,src,&,<<,|,dst,=
-			rz_strbuf_setf(&op->esil, "%" PFMT64u ",%s,&,%" PFMT64u ",%" PFMT64u ",%s,&,<<,|,%s,=",
-				notmask, REG64(0), shift, mask, REG64(1), REG64(0));
+			eb_reset(&eb);
+			eb_u64(&eb, notmask);
+			eb_char(&eb, ',');
+			eb_str(&eb, r0);
+			EB_LIT(&eb, ",&,");
+			eb_u64(&eb, shift);
+			eb_char(&eb, ',');
+			eb_u64(&eb, mask);
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(1));
+			EB_LIT(&eb, ",&,<<,|,");
+			eb_str(&eb, r0);
+			EB_LIT(&eb, ",=");
 		}
 		break;
 	}
 	case ARM64_INS_SBFIZ:
 		if (IMM64(3) > 0 && IMM64(3) <= 64 - IMM64(2)) {
-			rz_strbuf_appendf(&op->esil, "%" PFMT64d ",%" PFMT64d ",%s,%" PFMT64u ",&,~,<<,%s,=",
-				IMM64(2), IMM64(3), REG64(1), rz_num_bitmask((ut8)IMM64(3)), REG64(0));
+			eb_s64(&eb, (st64)IMM64(2));
+			eb_char(&eb, ',');
+			eb_s64(&eb, (st64)IMM64(3));
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(1));
+			eb_char(&eb, ',');
+			eb_u64(&eb, rz_num_bitmask((ut8)IMM64(3)));
+			EB_LIT(&eb, ",&,~,<<,");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 		}
 		break;
 	case ARM64_INS_UBFIZ:
 		if (IMM64(3) > 0 && IMM64(3) <= 64 - IMM64(2)) {
-			rz_strbuf_appendf(&op->esil, "%" PFMT64d ",%s,%" PFMT64u ",&,<<,%s,=",
-				IMM64(2), REG64(1), rz_num_bitmask((ut8)IMM64(3)), REG64(0));
+			eb_s64(&eb, (st64)IMM64(2));
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(1));
+			eb_char(&eb, ',');
+			eb_u64(&eb, rz_num_bitmask((ut8)IMM64(3)));
+			EB_LIT(&eb, ",&,<<,");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 		}
 		break;
 	case ARM64_INS_SBFX:
 		if (IMM64(3) > 0 && IMM64(3) <= 64 - IMM64(2)) {
-			rz_strbuf_appendf(&op->esil, "%" PFMT64d ",%" PFMT64d ",%s,%" PFMT64d ",%" PFMT64u ",<<,&,>>,~,%s,=",
-				IMM64(3), IMM64(2), REG64(1), IMM64(2), rz_num_bitmask((ut8)IMM64(3)), REG64(0));
+			eb_s64(&eb, (st64)IMM64(3));
+			eb_char(&eb, ',');
+			eb_s64(&eb, (st64)IMM64(2));
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(1));
+			eb_char(&eb, ',');
+			eb_s64(&eb, (st64)IMM64(2));
+			eb_char(&eb, ',');
+			eb_u64(&eb, rz_num_bitmask((ut8)IMM64(3)));
+			EB_LIT(&eb, ",<<,&,>>,~,");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 		}
 		break;
 	case ARM64_INS_UBFX:
 		if (IMM64(3) > 0 && IMM64(3) <= 64 - IMM64(2)) {
-			rz_strbuf_appendf(&op->esil, "%" PFMT64d ",%s,%" PFMT64d ",%" PFMT64u ",<<,&,>>,%s,=",
-				IMM64(2), REG64(1), IMM64(2), rz_num_bitmask((ut8)IMM64(3)), REG64(0));
+			eb_s64(&eb, (st64)IMM64(2));
+			eb_char(&eb, ',');
+			eb_str(&eb, REG64(1));
+			eb_char(&eb, ',');
+			eb_s64(&eb, (st64)IMM64(2));
+			eb_char(&eb, ',');
+			eb_u64(&eb, rz_num_bitmask((ut8)IMM64(3)));
+			EB_LIT(&eb, ",<<,&,>>,");
+			eb_str(&eb, REG64(0));
+			EB_LIT(&eb, ",=");
 		}
 		break;
 #else
 	case AARCH64_INS_BFM:
-		bfm(op, handle, insn);
+		bfm(&eb, handle, insn);
 		break;
 	case AARCH64_INS_UBFM:
 	case AARCH64_INS_SBFM:
-		subfm(op, handle, insn);
+		subfm(&eb, handle, insn);
 		break;
 #endif
 	case ARM64_INS_NEG:
@@ -1377,18 +2371,25 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 	case ARM64_INS_NEGS:
 #endif
 		if (LSHIFT2_64(1)) {
-			SHIFTED_REG64_APPEND(&op->esil, 1);
+			SHIFTED_REG64_APPEND(&eb, 1);
 		} else {
-			rz_strbuf_appendf(&op->esil, "%s", REG64(1));
+			eb_str(&eb, REG64(1));
 		}
-		rz_strbuf_appendf(&op->esil, ",0,-,%s,=", REG64(0));
+		EB_LIT(&eb, ",0,-,");
+		eb_str(&eb, REG64(0));
+		EB_LIT(&eb, ",=");
 		break;
 	case ARM64_INS_SVC:
-		rz_strbuf_setf(&op->esil, "%" PFMT64u ",$", IMM64(0));
+		eb_reset(&eb);
+		eb_u64(&eb, IMM64(0));
+		EB_LIT(&eb, ",$");
 		break;
 	}
 
-	rz_strbuf_append(&op->esil, postfix);
+	if (postfix[0]) {
+		eb_str(&eb, postfix);
+	}
+	eb_finish(&eb);
 
 	return 0;
 }

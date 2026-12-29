@@ -29,19 +29,6 @@ RZ_API RzILTraceInstruction *rz_analysis_il_trace_instruction_new(ut64 addr) {
 
 	instruction_trace->addr = addr;
 
-	instruction_trace->read_mem_ops = rz_pvector_new((RzPVectorFree)free);
-	instruction_trace->read_reg_ops = rz_pvector_new((RzPVectorFree)free);
-	instruction_trace->write_mem_ops = rz_pvector_new((RzPVectorFree)free);
-	instruction_trace->write_reg_ops = rz_pvector_new((RzPVectorFree)free);
-
-	if (!(instruction_trace->read_reg_ops &&
-		    instruction_trace->read_mem_ops &&
-		    instruction_trace->write_reg_ops &&
-		    instruction_trace->write_mem_ops)) {
-		rz_analysis_il_trace_instruction_free(instruction_trace);
-		return NULL;
-	}
-
 	return instruction_trace;
 }
 
@@ -53,10 +40,18 @@ RZ_API void rz_analysis_il_trace_instruction_free(RzILTraceInstruction *instruct
 	if (!instruction) {
 		return;
 	}
-	rz_pvector_free(instruction->write_reg_ops);
-	rz_pvector_free(instruction->read_reg_ops);
-	rz_pvector_free(instruction->write_mem_ops);
-	rz_pvector_free(instruction->read_mem_ops);
+	if (instruction->write_reg_ops) {
+		rz_pvector_free(instruction->write_reg_ops);
+	}
+	if (instruction->read_reg_ops) {
+		rz_pvector_free(instruction->read_reg_ops);
+	}
+	if (instruction->write_mem_ops) {
+		rz_pvector_free(instruction->write_mem_ops);
+	}
+	if (instruction->read_mem_ops) {
+		rz_pvector_free(instruction->read_mem_ops);
+	}
 	free(instruction);
 }
 
@@ -75,21 +70,32 @@ RZ_API bool rz_analysis_il_trace_add_mem(RzILTraceInstruction *trace, RzILTraceM
 		return false;
 	}
 
-	bool ret = false;
+	RzPVector **ops = NULL;
+	RzILTraceInsOp flag = 0;
 	switch (mem->behavior) {
 	case RZ_IL_TRACE_OP_WRITE:
-		ret = !!rz_pvector_push(trace->write_mem_ops, mem);
-		trace->stats |= RZ_IL_TRACE_INS_HAS_MEM_W;
+		ops = &trace->write_mem_ops;
+		flag = RZ_IL_TRACE_INS_HAS_MEM_W;
 		break;
 	case RZ_IL_TRACE_OP_READ:
-		ret = !!rz_pvector_push(trace->read_mem_ops, mem);
-		trace->stats |= RZ_IL_TRACE_INS_HAS_MEM_R;
+		ops = &trace->read_mem_ops;
+		flag = RZ_IL_TRACE_INS_HAS_MEM_R;
 		break;
 	default:
 		rz_warn_if_reached();
-		break;
+		return false;
 	}
-	return ret;
+	if (!*ops) {
+		*ops = rz_pvector_new((RzPVectorFree)free);
+		if (!*ops) {
+			return false;
+		}
+	}
+	if (!rz_pvector_push(*ops, mem)) {
+		return false;
+	}
+	trace->stats |= flag;
+	return true;
 }
 
 /**
@@ -107,21 +113,32 @@ RZ_API bool rz_analysis_il_trace_add_reg(RzILTraceInstruction *trace, RzILTraceR
 		return false;
 	}
 
-	bool ret = false;
+	RzPVector **ops = NULL;
+	RzILTraceInsOp flag = 0;
 	switch (reg->behavior) {
 	case RZ_IL_TRACE_OP_WRITE:
-		ret = !!rz_pvector_push(trace->write_reg_ops, reg);
-		trace->stats |= RZ_IL_TRACE_INS_HAS_REG_W;
+		ops = &trace->write_reg_ops;
+		flag = RZ_IL_TRACE_INS_HAS_REG_W;
 		break;
 	case RZ_IL_TRACE_OP_READ:
-		ret = !!rz_pvector_push(trace->read_reg_ops, reg);
-		trace->stats |= RZ_IL_TRACE_INS_HAS_REG_R;
+		ops = &trace->read_reg_ops;
+		flag = RZ_IL_TRACE_INS_HAS_REG_R;
 		break;
 	default:
 		rz_warn_if_reached();
-		break;
+		return false;
 	}
-	return ret;
+	if (!*ops) {
+		*ops = rz_pvector_new((RzPVectorFree)free);
+		if (!*ops) {
+			return false;
+		}
+	}
+	if (!rz_pvector_push(*ops, reg)) {
+		return false;
+	}
+	trace->stats |= flag;
+	return true;
 }
 
 /**
@@ -147,6 +164,9 @@ RZ_API RzILTraceMemOp *rz_analysis_il_get_mem_op_trace(RzILTraceInstruction *tra
 		break;
 	default:
 		rz_warn_if_reached();
+		return NULL;
+	}
+	if (!mem_ops) {
 		return NULL;
 	}
 
@@ -186,11 +206,14 @@ RZ_API RzILTraceRegOp *rz_analysis_il_get_reg_op_trace(RzILTraceInstruction *tra
 		rz_warn_if_reached();
 		return NULL;
 	}
+	if (!reg_ops) {
+		return NULL;
+	}
 
 	void **iter;
 	rz_pvector_foreach (reg_ops, iter) {
 		reg_op = *iter;
-		if (strcmp(reg_op->reg_name, regname) == 0) {
+		if (reg_op->reg_name == regname || strcmp(reg_op->reg_name, regname) == 0) {
 			return reg_op;
 		}
 	}

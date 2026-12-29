@@ -263,7 +263,11 @@ RZ_API int sdb_unset(Sdb *s, const char *key) {
 
 /* remove from memory */
 RZ_API bool sdb_remove(Sdb *s, const char *key) {
-	return sdb_ht_delete(s->ht, key);
+	if (sdb_ht_delete(s->ht, key)) {
+		s->generation++;
+		return true;
+	}
+	return false;
 }
 
 // alias for '-key=str'.. '+key=str' concats
@@ -373,6 +377,7 @@ RZ_API int sdb_open(Sdb *s, const char *file) {
 	if (s->fd != -1) {
 		cdb_init(&s->db, s->fd);
 	}
+	s->generation++;
 	return s->fd;
 }
 
@@ -390,6 +395,7 @@ RZ_API void sdb_close(Sdb *s) {
 			free(s->dir);
 			s->dir = NULL;
 		}
+		s->generation++;
 	}
 }
 
@@ -403,6 +409,7 @@ RZ_API void sdb_reset(Sdb *s) {
 	/* empty memory hashtable */
 	sdb_ht_free(s->ht);
 	s->ht = sdb_ht_new();
+	s->generation++;
 }
 
 static char lastChar(const char *str) {
@@ -542,8 +549,10 @@ static bool sdb_set_internal(Sdb *s, const char *key, char *val, int owned) {
 				memcpy(kv->base.value, val, vlen + 1);
 				kv->base.value_len = vlen;
 			}
+			s->generation++;
 		} else {
 			sdb_ht_delete(s->ht, key);
+			s->generation++;
 		}
 		return true;
 	}
@@ -561,6 +570,7 @@ static bool sdb_set_internal(Sdb *s, const char *key, char *val, int owned) {
 	if (kv) {
 		sdb_ht_insert_kvp(s->ht, kv, true /*update*/);
 		free(kv);
+		s->generation++;
 		return true;
 	}
 	return false;
@@ -878,9 +888,11 @@ RZ_API bool sdb_unlink(Sdb *s) {
 
 RZ_API void sdb_drain(Sdb *s, Sdb *f) {
 	if (s && f) {
+		ut64 next_gen = s->generation + 1;
 		f->refs = s->refs;
 		sdb_fini(s, 1);
 		*s = *f;
+		s->generation = next_gen;
 		free(f);
 	}
 }

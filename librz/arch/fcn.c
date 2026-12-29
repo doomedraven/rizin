@@ -428,7 +428,6 @@ static bool is_delta_pointer_table(ReadAhead *ra, RzAnalysis *analysis, ut64 add
 	for (i = 0; i + 8 < JMPTBL_LEA_SEARCH_SZ; i++) {
 		ut64 at = addr + i;
 		int left = JMPTBL_LEA_SEARCH_SZ - i;
-		rz_analysis_op_init(aop);
 		int len = rz_analysis_op(analysis, aop, at, buf + i, left, RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_HINT | RZ_ANALYSIS_OP_MASK_VAL);
 		if (len < 1) {
 			len = 1;
@@ -678,14 +677,13 @@ static bool bbget_cb(RzAnalysisBlock *bb, void *user) {
 		if (buf && analysis->iob.read_at(analysis->iob.io, bb->addr, buf, bb->size)) {
 			const int last_instr_idx = bb->ninstr - 1;
 			bool in_delay_slot = false;
-			RzAnalysisOp op = { 0 };
+			RzAnalysisOp op;
 			for (int i = last_instr_idx; i >= 0; i--) {
 				const ut64 off = rz_analysis_block_get_op_offset(bb, i);
 				const ut64 at = bb->addr + off;
 				if (addr <= at || off >= bb->size) {
 					continue;
 				}
-				rz_analysis_op_init(&op);
 				int size = rz_analysis_op(analysis, &op, at, buf + off, bb->size - off, RZ_ANALYSIS_OP_MASK_BASIC);
 				if (size > 0 && op.delay) {
 					if (op.delay >= last_instr_idx - i) {
@@ -877,8 +875,7 @@ static void block_update_bp_off(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAn
 		if (sp == RZ_STACK_ADDR_INVALID) {
 			continue;
 		}
-		RzAnalysisOp op = { 0 };
-		rz_analysis_op_init(&op);
+		RzAnalysisOp op;
 		if (rz_analysis_op(analysis, &op, addr, buf + idx, block->size - idx, RZ_ANALYSIS_OP_MASK_VAL) > 0) {
 			op_get_bp_off(analysis, &op, sp, bp_reg, sp_reg, arch_destroys_dst, is_m68k, &fcn->bp_off);
 		}
@@ -2002,7 +1999,6 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 			gotoBeach(RZ_ANALYSIS_RET_ERROR)
 		}
 		rz_analysis_op_fini(&op);
-		rz_analysis_op_init(&op);
 		int op_mask = RZ_ANALYSIS_OP_MASK_VAL | RZ_ANALYSIS_OP_MASK_HINT | (is_x86 ? 0 : RZ_ANALYSIS_OP_MASK_ESIL);
 		if ((oplen = rz_analysis_op(analysis, &op, at, buf, bytes_read, op_mask)) < 1) {
 			RZ_LOG_DEBUG("Invalid instruction at 0x%" PFMT64x " with %d bits\n", at, analysis->bits);
@@ -2680,7 +2676,6 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 						bool case_table = false;
 						RzAnalysisOp prev_op;
 						analysis->iob.read_at(analysis->iob.io, op.addr - op.size, buf, sizeof(buf));
-						rz_analysis_op_init(&prev_op);
 						if (rz_analysis_op(analysis, &prev_op, op.addr - op.size, buf, sizeof(buf), RZ_ANALYSIS_OP_MASK_VAL) > 0) {
 							bool prev_op_has_dst_name = prev_op.dst && prev_op.dst->reg && prev_op.dst->reg->name;
 							bool op_has_src_name = op.src[0] && op.src[0]->reg && op.src[0]->reg->name;
@@ -2932,13 +2927,12 @@ RZ_API int rz_analysis_run_tasks(RZ_NONNULL RzVector /*<RzAnalysisTaskItem>*/ *t
 }
 
 RZ_API bool rz_analysis_check_fcn(RzAnalysis *analysis, ut8 *buf, ut16 bufsz, ut64 addr, ut64 low, ut64 high) {
-	RzAnalysisOp op = { 0 };
+	RzAnalysisOp op;
 	int i, oplen, opcnt = 0, pushcnt = 0, movcnt = 0, brcnt = 0;
 	if (rz_analysis_is_prelude(analysis, buf, bufsz)) {
 		return true;
 	}
 	for (i = 0; i < bufsz && opcnt < 10; i += oplen, opcnt++) {
-		rz_analysis_op_init(&op);
 		if ((oplen = rz_analysis_op(analysis, &op, addr + i, buf + i, bufsz - i, RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_HINT)) < 1) {
 			rz_analysis_op_fini(&op);
 			return false;
@@ -3644,7 +3638,6 @@ RZ_API ut32 rz_analysis_function_cost(RzAnalysisFunction *fcn) {
 		(void)analysis->iob.read_at(analysis->iob.io, bb->addr, (ut8 *)buf, bb->size);
 		int idx = 0;
 		for (at = bb->addr; at < end;) {
-			rz_analysis_op_init(&op);
 			(void)rz_analysis_op(analysis, &op, at, buf + idx, bb->size - idx, RZ_ANALYSIS_OP_MASK_BASIC);
 			if (op.size < 1) {
 				op.size = 1;
@@ -3777,7 +3770,6 @@ static void __analysis_fcn_check_bp_use(RzAnalysis *analysis, RzAnalysisFunction
 		(void)analysis->iob.read_at(analysis->iob.io, bb->addr, (ut8 *)buf, bb->size);
 		int idx = 0;
 		for (at = bb->addr; at < end;) {
-			rz_analysis_op_init(&op);
 			rz_analysis_op(analysis, &op, at, buf + idx, bb->size - idx, RZ_ANALYSIS_OP_MASK_VAL);
 			if (op.size < 1) {
 				op.size = 1;
@@ -3881,9 +3873,8 @@ static void update_vars_analysis(RzAnalysisFunction *fcn, RzAnalysisBlock *block
 		free(buf);
 		return;
 	}
-	RzAnalysisOp op = { 0 };
+	RzAnalysisOp op;
 	for (cur_addr = from; cur_addr < to; cur_addr += opsz, len -= opsz) {
-		rz_analysis_op_init(&op);
 		int ret = rz_analysis_op(analysis, &op, cur_addr, buf, len, RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_VAL);
 		if (ret < 1 || op.size < 1) {
 			rz_analysis_op_fini(&op);
@@ -4069,36 +4060,45 @@ RZ_API RZ_OWN RzPVector /*<RzAnalysisVar *>*/ *rz_analysis_function_args(RzAnaly
 	fcn->argnum = 0;
 	RzAnalysisVar *var;
 	void **it;
-	// Order register arguments before stack arguments without an intermediate vector
+	// Process register args before stack args to preserve "reg_arg - stack_arg" ordering
+	// without allocating and shifting an intermediate vector.
 	for (int pass = 0; pass < 2; pass++) {
 		bool want_reg = (pass == 0);
 		rz_pvector_foreach (&fcn->vars, it) {
 			var = *it;
-			if ((var->storage.type == RZ_ANALYSIS_VAR_STORAGE_REG) != want_reg) {
-				continue;
-			}
-			if (!rz_analysis_var_is_arg(var)) {
+			bool is_reg = var->storage.type == RZ_ANALYSIS_VAR_STORAGE_REG;
+			if (is_reg != want_reg) {
 				continue;
 			}
 			int argnum;
-			if (want_reg) {
+			if (is_reg) {
+				if (var->kind == RZ_ANALYSIS_VAR_KIND_VARIABLE ||
+					(var->kind == RZ_ANALYSIS_VAR_KIND_INVALID && fcn->has_debuginfo)) {
+					continue;
+				}
 				argnum = rz_analysis_var_get_argnum(var);
 				if (argnum < 0) {
-					RZ_LOG_INFO("%s : arg \"%s\" has wrong position: %d\n", fcn->name, var->name, argnum);
+					if (var->kind == RZ_ANALYSIS_VAR_KIND_FORMAL_PARAMETER) {
+						RZ_LOG_INFO("%s : arg \"%s\" has wrong position: %d\n", fcn->name, var->name, argnum);
+					}
 					continue;
 				}
 			} else {
+				if (!rz_analysis_var_is_arg(var)) {
+					continue;
+				}
 				argnum = rz_pvector_len(args);
 			}
 			// pvector api is a bit ugly here, essentially we make a (possibly sparse) array
 			// where each var is assigned at its argnum
-			if (argnum >= rz_pvector_len(args)) {
-				if (!rz_pvector_reserve(args, argnum + 1)) {
+			size_t cur_len = rz_pvector_len(args);
+			if ((size_t)argnum >= cur_len) {
+				size_t pad = (size_t)argnum + 1 - cur_len;
+				void **slot = rz_pvector_insert_range(args, cur_len, NULL, pad);
+				if (!slot) {
 					return args;
 				}
-				while (argnum >= rz_pvector_len(args)) {
-					rz_pvector_push(args, NULL);
-				}
+				memset(slot, 0, pad * sizeof(void *));
 			}
 			rz_pvector_set(args, argnum, var);
 			fcn->argnum++;
@@ -4198,11 +4198,8 @@ RZ_API RZ_OWN RzCallable *rz_analysis_function_clone_type(RzAnalysis *analysis, 
 	rz_return_val_if_fail(analysis && f, NULL);
 	// Check first if there is a match with some pre-existing RzCallable type in the database
 	char *shortname = rz_analysis_function_name_guess(analysis->typedb, f->name);
-	if (!shortname) {
-		shortname = rz_str_dup(f->name);
-	}
 	// At this point the `callable` pointer is *borrowed*
-	RzCallable *callable = rz_type_func_get(analysis->typedb, shortname);
+	RzCallable *callable = rz_type_func_get(analysis->typedb, shortname ? shortname : f->name);
 	free(shortname);
 	if (callable) {
 		// TODO: Decide what to do if there is a mismatch between type
@@ -4259,6 +4256,9 @@ RZ_API void rz_analysis_function_derive_return_type(RzAnalysisFunction *f, RzCal
  * \param callable A function type
  */
 RZ_API bool rz_analysis_function_derive_args(RzAnalysis *analysis, RzAnalysisFunction *f, RzCallable **callable) {
+	if (!analysis || !f || rz_pvector_empty(&f->vars)) {
+		return true;
+	}
 	RzPVector *args = rz_analysis_function_args(analysis, f);
 	if (!args || rz_pvector_empty(args)) {
 		rz_pvector_free(args);
