@@ -388,15 +388,16 @@ static void print_instruction_ops(RzILTraceInstruction *instruction, int idx, Rz
 
 	if (reg) {
 		RzPVector *ops = read ? instruction->read_reg_ops : instruction->write_reg_ops;
-		if (!rz_pvector_empty(ops)) {
-			rz_cons_printf(cons, "%d.reg.%s=", idx, direction);
-			rz_pvector_foreach (ops, it) {
-				RzILTraceRegOp *op = (RzILTraceRegOp *)*it;
-				first ? (first = false) : rz_cons_print(cons, ",");
-				rz_cons_printf(cons, "%s", op->reg_name);
-			}
-			rz_cons_newline(cons);
+		if (!ops || rz_pvector_empty(ops)) {
+			return;
 		}
+		rz_cons_printf(cons, "%d.reg.%s=", idx, direction);
+		rz_pvector_foreach (ops, it) {
+			RzILTraceRegOp *op = (RzILTraceRegOp *)*it;
+			first ? (first = false) : rz_cons_print(cons, ",");
+			rz_cons_printf(cons, "%s", op->reg_name);
+		}
+		rz_cons_newline(cons);
 		rz_pvector_foreach (ops, it) {
 			RzILTraceRegOp *op = (RzILTraceRegOp *)*it;
 			rz_cons_printf(cons, "%d.reg.%s.%s=%s%" PFMT64x "\n", idx, direction,
@@ -404,15 +405,16 @@ static void print_instruction_ops(RzILTraceInstruction *instruction, int idx, Rz
 		}
 	} else {
 		RzPVector *ops = read ? instruction->read_mem_ops : instruction->write_mem_ops;
-		if (!rz_pvector_empty(ops)) {
-			rz_cons_printf(cons, "%d.mem.%s=", idx, direction);
-			rz_pvector_foreach (ops, it) {
-				RzILTraceMemOp *op = (RzILTraceMemOp *)*it;
-				first ? (first = false) : rz_cons_print(cons, ",");
-				rz_cons_printf(cons, "0x%" PFMT64x, op->addr);
-			}
-			rz_cons_newline(cons);
+		if (!ops || rz_pvector_empty(ops)) {
+			return;
 		}
+		rz_cons_printf(cons, "%d.mem.%s=", idx, direction);
+		rz_pvector_foreach (ops, it) {
+			RzILTraceMemOp *op = (RzILTraceMemOp *)*it;
+			first ? (first = false) : rz_cons_print(cons, ",");
+			rz_cons_printf(cons, "0x%" PFMT64x, op->addr);
+		}
+		rz_cons_newline(cons);
 		rz_pvector_foreach (ops, it) {
 			RzILTraceMemOp *op = (RzILTraceMemOp *)*it;
 			char hexstr[sizeof(op->data_buf) * 2 + 1];

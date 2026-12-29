@@ -872,6 +872,86 @@ static bool test_x86_takeover_stack_vars(void) {
 	mu_end;
 }
 
+static bool test_rz_analysis_function_args_and_used_var(void) {
+	RzAnalysis *analysis = rz_analysis_new(NULL);
+	mu_assert_notnull(analysis, "analysis");
+	rz_analysis_use(analysis, "x86");
+	rz_analysis_set_bits(analysis, 64);
+	mu_assert_true(rz_analysis_cc_set(analysis, "rax testcc(rdi, rsi, rdx, stack)"), "set testcc");
+
+	RzAnalysisFunction *fcn = rz_analysis_create_function(analysis, "fcn_args", 0x1000, RZ_ANALYSIS_FCN_TYPE_FCN);
+	mu_assert_notnull(fcn, "fcn");
+	fcn->cc = rz_str_constpool_get(&analysis->constpool, "testcc");
+
+	RzAnalysisBlock *bb = rz_analysis_create_block(analysis, 0x1000, 0x40);
+	mu_assert_notnull(bb, "block");
+	rz_analysis_function_add_block(fcn, bb);
+	rz_analysis_block_unref(bb);
+
+	// Empty function returns no args and resets fcn->argnum
+	RzPVector *args = rz_analysis_function_args(analysis, fcn);
+	mu_assert_notnull(args, "empty args");
+	mu_assert_eq(rz_pvector_len(args), 0, "empty args len");
+	mu_assert_eq(fcn->argnum, 0, "empty argnum");
+	rz_pvector_free(args);
+
+	RzAnalysisVarStorage stor;
+	// Add stack local, stack arg, out-of-order register args (rdx=2, rdi=0), and non-arg reg (rax)
+	rz_analysis_var_storage_init_stack(&stor, -0x10);
+	RzAnalysisVar *v_local = set_var_str(fcn, &stor, "int64_t", 8, "local_10h");
+	mu_assert_notnull(v_local, "local var");
+	rz_analysis_var_storage_init_stack(&stor, 0x10);
+	RzAnalysisVar *v_stack_arg = set_var_str(fcn, &stor, "int64_t", 8, "arg_10h");
+	mu_assert_notnull(v_stack_arg, "stack arg");
+	rz_analysis_var_storage_init_reg(&stor, "rdx");
+	RzAnalysisVar *v_arg2 = set_var_str(fcn, &stor, "int64_t", 8, "arg2");
+	mu_assert_notnull(v_arg2, "reg arg2");
+	rz_analysis_var_storage_init_reg(&stor, "rax");
+	RzAnalysisVar *v_nonarg = set_var_str(fcn, &stor, "int64_t", 8, "nonarg");
+	mu_assert_notnull(v_nonarg, "non-arg reg");
+	rz_analysis_var_storage_init_reg(&stor, "rdi");
+	RzAnalysisVar *v_arg0 = set_var_str(fcn, &stor, "int64_t", 8, "arg0");
+	mu_assert_notnull(v_arg0, "reg arg0");
+
+	mu_assert_eq(rz_analysis_var_get_argnum(v_arg0), 0, "rdi argnum");
+	mu_assert_eq(rz_analysis_var_get_argnum(v_arg2), 2, "rdx argnum");
+	mu_assert_eq(rz_analysis_var_get_argnum(v_nonarg), -1, "rax not arg");
+	mu_assert_eq(rz_analysis_var_get_argnum(v_local), -1, "stack var argnum");
+
+	// Reg args are placed at their CC slot indices before stack args (with sparse NULL slots).
+	rz_analysis_var_storage_init_reg(&stor, "rsi");
+	RzAnalysisVar *v_arg1 = set_var_str(fcn, &stor, "int64_t", 8, "arg1");
+	mu_assert_notnull(v_arg1, "reg arg1");
+	args = rz_analysis_function_args(analysis, fcn);
+	mu_assert_notnull(args, "args");
+	mu_assert_eq(rz_pvector_len(args), 4, "3 reg args + 1 stack arg");
+	mu_assert_ptreq(rz_pvector_at(args, 0), v_arg0, "slot 0 is rdi");
+	mu_assert_ptreq(rz_pvector_at(args, 1), v_arg1, "slot 1 is rsi");
+	mu_assert_ptreq(rz_pvector_at(args, 2), v_arg2, "slot 2 is rdx");
+	mu_assert_ptreq(rz_pvector_at(args, 3), v_stack_arg, "slot 3 is stack arg");
+	rz_pvector_free(args);
+
+	// Verify sparse padding when a non-zero initial fcn->argnum leaves NULL gaps
+	args = rz_analysis_function_args(analysis, fcn);
+	mu_assert_notnull(args, "args second call");
+	mu_assert_eq(rz_pvector_len(args), 8, "sparse gap padded cleanly");
+	mu_assert_ptreq(rz_pvector_at(args, 0), v_arg0, "slot 0 preserved");
+	mu_assert_ptreq(rz_pvector_at(args, 1), v_arg1, "slot 1 preserved");
+	mu_assert_ptreq(rz_pvector_at(args, 2), v_arg2, "slot 2 preserved");
+	mu_assert_null(rz_pvector_at(args, 3), "sparse gap is NULL");
+	mu_assert_ptreq(rz_pvector_at(args, 7), v_stack_arg, "stack arg placed at fcn->argnum");
+	rz_pvector_free(args);
+
+	// Verify rz_analysis_get_used_function_var finds accessed var without list allocation
+	mu_assert_null(rz_analysis_get_used_function_var(analysis, 0x1010), "no var used yet");
+	rz_analysis_var_set_access(v_local, "rbp", 0x1010, RZ_ANALYSIS_VAR_ACCESS_TYPE_READ, -0x10);
+	mu_assert_ptreq(rz_analysis_get_used_function_var(analysis, 0x1010), v_local, "used var at 0x1010");
+	mu_assert_null(rz_analysis_get_used_function_var(analysis, 0x1020), "no var at 0x1020");
+
+	rz_analysis_free(analysis);
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_extract_vars_stack_pointer);
 	mu_run_test(test_arm_frame_pointer_vars);
@@ -886,6 +966,7 @@ int all_tests() {
 	mu_run_test(test_stack_access_width_and_sp);
 	mu_run_test(test_stack_access_unknown_or_indexed);
 	mu_run_test(test_rz_analysis_var_is_arg);
+	mu_run_test(test_rz_analysis_function_args_and_used_var);
 	return tests_passed != tests_run;
 }
 

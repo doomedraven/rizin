@@ -81,6 +81,7 @@ typedef struct sdb_t {
 	int ns_lock; // TODO: merge into options?
 	RzList /*<SdbNs *>*/ *ns;
 	ut32 depth;
+	ut64 generation; ///< Monotonic counter bumped on every key/value or backing-file mutation
 } Sdb;
 
 typedef struct sdb_ns_t {

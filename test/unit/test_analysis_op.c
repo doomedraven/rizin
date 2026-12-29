@@ -897,6 +897,175 @@ static bool test_8051_short_buffer_bounds(void) {
 	mu_end;
 }
 
+static bool test_analysis_op_reuse_and_hint_fastpath(void) {
+	RzAnalysis *analysis = rz_analysis_new(NULL);
+	mu_assert_notnull(analysis, "analysis");
+	SWITCH_TO_ARCH_BITS("arm", 64);
+
+	// Decode directly into an uninitialized stack RzAnalysisOp (tested under
+	// -ftrivial-auto-var-init=pattern) and reuse across inline (<32B) and
+	// heap-backed (>32B) ESIL expressions.
+	const ut8 add_insn[4] = { 0x01, 0x04, 0x00, 0x91 }; // add x1, x0, 1
+	const ut8 clz_insn[4] = { 0x00, 0x10, 0xc0, 0xda }; // clz x0, x0
+	const ut8 ret_insn[4] = { 0xc0, 0x03, 0x5f, 0xd6 }; // ret
+	RzAnalysisOp op;
+
+	// 1. Short inline ESIL + MASK_HINT with empty addr_hints table
+	int sz = rz_analysis_op(analysis, &op, 0x1000, add_insn, sizeof(add_insn), RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_HINT);
+	mu_assert_eq(sz, 4, "add size");
+	mu_assert_eq(op.addr, 0x1000, "add addr");
+	mu_assert_null(op.esil.ptr, "short ESIL stays inline");
+	mu_assert_streq(rz_strbuf_get(&op.esil), "1,x0,+,x1,=", "add esil");
+	rz_analysis_op_fini(&op);
+
+	// 2. Reuse for long heap-allocated ESIL (>32B)
+	sz = rz_analysis_op(analysis, &op, 0x1004, clz_insn, sizeof(clz_insn), RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_HINT);
+	mu_assert_eq(sz, 4, "clz size");
+	mu_assert_notnull(op.esil.ptr, "long ESIL spills to heap");
+	mu_assert_true(rz_strbuf_length(&op.esil) > 200, "clz esil len");
+	rz_analysis_op_fini(&op);
+	mu_assert_null(op.esil.ptr, "fini frees heap ESIL");
+
+	// 3. Reuse with non-matching addr hint and matching addr hint
+	rz_analysis_hint_set_val(analysis, 0x2000, 0x1234);
+	sz = rz_analysis_op(analysis, &op, 0x1008, ret_insn, sizeof(ret_insn), RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_HINT);
+	mu_assert_eq(sz, 4, "ret size");
+	mu_assert_eq(op.val, UT64_MAX, "unrelated addr hint must not apply");
+	mu_assert_streq(rz_strbuf_get(&op.esil), "lr,pc,=", "ret esil");
+	rz_analysis_op_fini(&op);
+
+	rz_analysis_hint_set_val(analysis, 0x1008, 0xdeadbeef);
+	rz_analysis_hint_set_esil(analysis, 0x1008, "0,x0,=");
+	sz = rz_analysis_op(analysis, &op, 0x1008, ret_insn, sizeof(ret_insn), RZ_ANALYSIS_OP_MASK_ESIL | RZ_ANALYSIS_OP_MASK_HINT);
+	mu_assert_eq(sz, 4, "hinted ret size");
+	mu_assert_eq(op.val, 0xdeadbeef, "matching addr hint val applied");
+	mu_assert_streq(rz_strbuf_get(&op.esil), "0,x0,=", "matching addr hint esil applied");
+	rz_analysis_op_fini(&op);
+
+	// 4. Heap-allocated RzAnalysisOp free path
+	RzAnalysisOp *hop = rz_analysis_op_new();
+	mu_assert_notnull(hop, "op_new");
+	mu_assert_eq(rz_analysis_op(analysis, hop, 0x100c, clz_insn, sizeof(clz_insn), RZ_ANALYSIS_OP_MASK_ALL), 4, "heap op decode");
+	rz_analysis_op_free(hop);
+
+	rz_analysis_free(analysis);
+	mu_end;
+}
+
+static bool test_arm64_esil_formatting(void) {
+	RzAnalysis *analysis = rz_analysis_new(NULL);
+	mu_assert_notnull(analysis, "analysis");
+	SWITCH_TO_ARCH_BITS("arm", 64);
+
+	static const struct {
+		ut8 bytes[4];
+		const char *esil;
+	} cases[] = {
+		{ { 0x01, 0x04, 0x00, 0x91 }, "1,x0,+,x1,=" }, // add x1, x0, 1
+		{ { 0x01, 0x04, 0x00, 0xd1 }, "1,x0,-,x1,=" }, // sub x1, x0, 1
+		{ { 0xe0, 0x03, 0x1f, 0xaa }, "xzr,xzr,|,x0,=" }, // mov x0, xzr
+		{ { 0x01, 0x08, 0x02, 0x8b }, "2,x2,<<,x0,+,x1,=" }, // add x1, x0, x2, lsl 2
+		{ { 0x01, 0x14, 0x02, 0xeb }, "5,x2,<<,x0,==,$z,zf,:=,63,$s,nf,:=,64,$b,!,cf,:=,63,$o,vf,:=" }, // subs x1, x0, x2, lsl 5
+		{ { 0x01, 0x00, 0x02, 0xea }, "x2,x0,&,$z,zf,:=,63,$s,nf,:=,64,$b,!,cf,:=,63,$o,vf,:=" }, // ands x1, x0, x2
+		{ { 0x01, 0x04, 0x40, 0xf9 }, "8,x0,+,DUP,tmp,=,[8],x1,=" }, // ldr x1, [x0, 8]
+		{ { 0x01, 0x0c, 0x41, 0xf8 }, "16,x0,+,DUP,tmp,=,tmp,x0,=,[8],x1,=" }, // ldr x1, [x0, 0x10]!
+		{ { 0x41, 0x68, 0x63, 0xf8 }, "x2,x3,+,[8],x1,=" }, // ldr x1, [x2, x3]
+		{ { 0xfd, 0x7b, 0xbf, 0xa9 }, "16,sp,-=,fp,sp,=[8],lr,sp,8,+,=[8]" }, // stp fp, lr, [sp, -0x10]!
+		{ { 0xfd, 0x7b, 0xc1, 0xa8 }, "sp,[8],fp,=,sp,8,+,[8],lr,=,16,sp,+=" }, // ldp fp, lr, [sp], 0x10
+		{ { 0x20, 0x00, 0x00, 0x54 }, "zf,?{,4,pc,=,}" }, // b.eq 4
+		{ { 0x40, 0x00, 0x00, 0xb4 }, "x0,!,?{,8,pc,=,}" }, // cbz x0, 8
+		{ { 0x60, 0x00, 0x00, 0xb5 }, "x0,?{,12,pc,=,}" }, // cbnz x0, 0xc
+		{ { 0x80, 0x00, 0x08, 0x36 }, "1,1,<<,w0,&,!,?{,16,pc,=,}" }, // tbz w0, 1, 0x10
+		{ { 0xa0, 0x00, 0x08, 0x37 }, "1,1,<<,w0,&,?{,20,pc,=,}" }, // tbnz w0, 1, 0x14
+		{ { 0x20, 0x04, 0x82, 0x9a }, "zf,?{,x1,}{,1,x2,+,},x0,=" }, // csinc x0, x1, x2, eq
+		{ { 0x20, 0x14, 0x82, 0x9a }, "zf,!,?{,x1,}{,1,x2,+,},x0,=" }, // csinc x0, x1, x2, ne
+		{ { 0x00, 0x32, 0x80, 0xd2 }, "400,x0,=" }, // mov x0, 0x190
+		{ { 0x00, 0x32, 0xa0, 0xf2 }, "0xffffffff0000ffff,x0,&,26214400,|,x0,=" }, // movk x0, 0x190, lsl 16
+		{ { 0x00, 0x32, 0x80, 0x92 }, "0,400,<<,-1,^,x0,=" }, // mov x0, -0x191
+		{ { 0x00, 0x10, 0xc0, 0xda }, "x0,tmp,=,0,tmp,0xffffffff00000000,&,!,?{,32,tmp,<<=,32,+,},tmp,0xffff000000000000,&,!,?{,16,tmp,<<=,16,+,},tmp,0xff00000000000000,&,!,?{,8,tmp,<<=,8,+,},tmp,0xf000000000000000,&,!,?{,4,tmp,<<=,4,+,},tmp,0xc000000000000000,&,!,?{,2,tmp,<<=,2,+,},tmp,0x8000000000000000,&,!,?{,1,+,},x0,!,?{,64,x0,=,}{,x0,=,}" }, // clz x0, x0
+		{ { 0x00, 0x0c, 0xc0, 0xda }, "56,0xff,x0,&,<<,tmp,=,48,0xff,8,x0,>>,&,<<,tmp,|=,40,0xff,16,x0,>>,&,<<,tmp,|=,32,0xff,24,x0,>>,&,<<,tmp,|=,24,0xff,32,x0,>>,&,<<,tmp,|=,16,0xff,40,x0,>>,&,<<,tmp,|=,8,0xff,48,x0,>>,&,<<,tmp,|=,0xff,56,x0,>>,&,tmp,|=,tmp,x0,=" }, // rev x0, x0
+		{ { 0x00, 0x08, 0xc0, 0xda }, "24,0x000000ff000000ff,x0,&,<<,tmp,=,16,0x000000ff000000ff,8,x0,>>,&,<<,tmp,|=,8,0x000000ff000000ff,16,x0,>>,&,<<,tmp,|=,0x000000ff000000ff,24,x0,>>,&,tmp,|=,tmp,x0,=" }, // rev32 x0, x0
+		{ { 0x00, 0x04, 0xc0, 0xda }, "8,0xff00ff00ff00ff00,x0,&,>>,tmp,=,8,0x00ff00ff00ff00ff,x0,&,<<,tmp,|=,tmp,x0,=" }, // rev16 x0, x0
+		{ { 0x01, 0x00, 0x00, 0xd4 }, "0,$" }, // svc 0
+		{ { 0xc0, 0x03, 0x5f, 0xd6 }, "lr,pc,=" }, // ret
+		{ { 0x01, 0x00, 0x00, 0x94 }, "pc,lr,=,4,pc,=" }, // bl 4
+		{ { 0x00, 0x00, 0x3f, 0xd6 }, "pc,lr,=,x0,pc,=" }, // blr x0
+		{ { 0x20, 0x08, 0xc2, 0x9a }, "x2,x1,/,x0,=" }, // udiv x0, x1, x2
+		{ { 0x20, 0x24, 0xc2, 0x9a }, "64,x2,%,x1,>>,x0,=" }, // lsr x0, x1, x2
+		{ { 0x20, 0x28, 0xc2, 0x9a }, "64,x2,%,x1,>>>>,x0,=" }, // asr x0, x1, x2
+		{ { 0x20, 0x2c, 0xc2, 0x9a }, "x2,x1,>>>,x0,=" }, // ror x0, x1, x2
+		{ { 0x01, 0x00, 0x22, 0x8a }, "x2,0xffffffffffffffff,^,x0,&,x1,=" }, // bic x1, x0, x2
+		{ { 0x01, 0x00, 0x02, 0xcb }, "x2,x0,-,x1,=" }, // sub x1, x0, x2
+		{ { 0x01, 0x00, 0x02, 0x4b }, "w2,w0,-,w1,=" }, // sub w1, w0, w2
+	};
+
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(cases); i++) {
+		RzAnalysisOp op;
+		int sz = rz_analysis_op(analysis, &op, 0, cases[i].bytes, sizeof(cases[i].bytes), RZ_ANALYSIS_OP_MASK_ESIL);
+		mu_assert_eq(sz, 4, "arm64 op size");
+		mu_assert_streq(rz_strbuf_get(&op.esil), cases[i].esil, "arm64 esil");
+		rz_analysis_op_fini(&op);
+	}
+
+	// Verify RBIT >512B stack-buffer spill path produces the full expression.
+	const ut8 rbit_insn[4] = { 0x00, 0x00, 0xc0, 0xda }; // rbit x0, x0
+	RzAnalysisOp rbit_op;
+	mu_assert_eq(rz_analysis_op(analysis, &rbit_op, 0, rbit_insn, sizeof(rbit_insn), RZ_ANALYSIS_OP_MASK_ESIL), 4, "rbit size");
+	const char *rbit_esil = rz_strbuf_get(&rbit_op.esil);
+	mu_assert_true(rz_str_startswith(rbit_esil, "0xffffffff00000000,0x20,"), "rbit esil prefix");
+	mu_assert_true(rz_str_endswith(rbit_esil, ",x0,="), "rbit esil suffix");
+	mu_assert_true(strlen(rbit_esil) > 2000, "rbit esil spills past inline stack buffer");
+	rz_analysis_op_fini(&rbit_op);
+
+	rz_analysis_free(analysis);
+	mu_end;
+}
+
+static bool test_il_trace_lazy_vectors(void) {
+	RzILTraceInstruction *ins = rz_analysis_il_trace_instruction_new(0x1000);
+	mu_assert_notnull(ins, "trace instruction");
+	mu_assert_eq(ins->addr, 0x1000, "trace addr");
+	mu_assert_null(ins->write_reg_ops, "lazy write_reg_ops");
+	mu_assert_null(ins->read_reg_ops, "lazy read_reg_ops");
+	mu_assert_null(ins->write_mem_ops, "lazy write_mem_ops");
+	mu_assert_null(ins->read_mem_ops, "lazy read_mem_ops");
+	mu_assert_false(rz_analysis_il_reg_trace_contains(ins, "rax", RZ_IL_TRACE_OP_READ), "empty reg read contains");
+	mu_assert_false(rz_analysis_il_reg_trace_contains(ins, "rax", RZ_IL_TRACE_OP_WRITE), "empty reg write contains");
+	mu_assert_false(rz_analysis_il_mem_trace_contains(ins, 0x2000, RZ_IL_TRACE_OP_READ), "empty mem read contains");
+	mu_assert_false(rz_analysis_il_mem_trace_contains(ins, 0x2000, RZ_IL_TRACE_OP_WRITE), "empty mem write contains");
+	rz_analysis_il_trace_instruction_free(ins);
+
+	ins = rz_analysis_il_trace_instruction_new(0x1004);
+	mu_assert_notnull(ins, "trace instruction 2");
+	RzILTraceRegOp *rread = RZ_NEW0(RzILTraceRegOp);
+	rread->reg_name = "rdi";
+	rread->behavior = RZ_IL_TRACE_OP_READ;
+	rread->value = 0x42;
+	mu_assert_true(rz_analysis_il_trace_add_reg(ins, rread), "add reg read");
+	mu_assert_notnull(ins->read_reg_ops, "read_reg_ops allocated on first add");
+	mu_assert_null(ins->write_reg_ops, "write_reg_ops remains NULL");
+	mu_assert_eq(ins->stats, RZ_IL_TRACE_INS_HAS_REG_R, "reg read stat");
+
+	// Duplicate reg read is rejected without owning the rejected op.
+	RzILTraceRegOp dup_reg = { .reg_name = "rdi", .behavior = RZ_IL_TRACE_OP_READ, .value = 0x99 };
+	mu_assert_false(rz_analysis_il_trace_add_reg(ins, &dup_reg), "duplicate reg read rejected");
+	char rdi_copy[] = "rdi";
+	RzILTraceRegOp *found_reg = rz_analysis_il_get_reg_op_trace(ins, rdi_copy, RZ_IL_TRACE_OP_READ);
+	mu_assert_ptreq(found_reg, rread, "value-equal reg lookup matches");
+
+	RzILTraceMemOp *mwrite = RZ_NEW0(RzILTraceMemOp);
+	mwrite->addr = 0x3000;
+	mwrite->behavior = RZ_IL_TRACE_OP_WRITE;
+	mwrite->data_len = 4;
+	mu_assert_true(rz_analysis_il_trace_add_mem(ins, mwrite), "add mem write");
+	mu_assert_notnull(ins->write_mem_ops, "write_mem_ops allocated on first add");
+	mu_assert_null(ins->read_mem_ops, "read_mem_ops remains NULL");
+	mu_assert_eq(ins->stats, RZ_IL_TRACE_INS_HAS_REG_R | RZ_IL_TRACE_INS_HAS_MEM_W, "stats updated");
+	mu_assert_ptreq(rz_analysis_il_get_mem_op_trace(ins, 0x3000, RZ_IL_TRACE_OP_WRITE), mwrite, "mem lookup matches");
+	rz_analysis_il_trace_instruction_free(ins);
+	mu_end;
+}
+
 static bool test_analysis_optype_names(void) {
 	const struct {
 		int type;
@@ -915,6 +1084,9 @@ static bool test_analysis_optype_names(void) {
 
 int all_tests() {
 	mu_run_test(test_analysis_optype_names);
+	mu_run_test(test_analysis_op_reuse_and_hint_fastpath);
+	mu_run_test(test_arm64_esil_formatting);
+	mu_run_test(test_il_trace_lazy_vectors);
 	mu_run_test(test_analysis_read_cache);
 	mu_run_test(test_dalvik_switch_offsets);
 	mu_run_test(test_dalvik_switch_payload_bounds);

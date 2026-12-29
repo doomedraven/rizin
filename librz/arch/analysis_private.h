@@ -24,6 +24,31 @@ typedef struct analysis_le_addr_pair_s {
 	char *reg_name;
 } AnalysisLeAddrPair;
 
+#define RZ_ANALYSIS_CC_CACHE_SIZE 8
+
+typedef struct rz_analysis_cc_cache_entry_t {
+	const char *name; ///< Pooled calling convention name
+	bool exists;
+	int maxargs;
+	const char *args[RZ_ANALYSIS_CC_MAXARG];
+	const char *argn;
+	const char *ret;
+	const char *self;
+	const char *error;
+} RzAnalysisCcCacheEntry;
+
+typedef struct rz_analysis_cc_cache_t {
+	Sdb *sdb; ///< Sdb instance this cache was populated from
+	ut64 generation; ///< Sdb generation at last sync
+	const char *default_cc;
+	const char *default_syscc;
+	bool has_default_cc;
+	bool has_default_syscc;
+	size_t count;
+	size_t next_evict;
+	RzAnalysisCcCacheEntry entries[RZ_ANALYSIS_CC_CACHE_SIZE];
+} RzAnalysisCcCache;
+
 struct rz_analysis_t {
 	void *core;
 	ut8 ptr_alignment_I;
@@ -72,6 +97,7 @@ struct rz_analysis_t {
 	RzSpaces meta_spaces;
 	RzTypeDB *typedb; // Types management
 	Sdb *sdb_cc; // calling conventions
+	RzAnalysisCcCache cc_cache; ///< Generation-coherent cache for sdb_cc lookups
 	Sdb *sdb_classes;
 	Sdb *sdb_classes_attrs;
 	RzAnalysisCallbacks cb;
@@ -121,5 +147,6 @@ static inline bool analysis_is_x86_32_or_64(const RzAnalysis *a) {
 
 RZ_IPI RZ_OWN RzAnalysisSwitchOp *rz_analysis_hppa_switch(RZ_NONNULL RzAnalysis *analysis, ut64 addr, ut32 bv);
 RZ_IPI bool rz_analysis_xrefs_set_raw(RzAnalysis *analysis, ut64 from, ut64 to, RzAnalysisXRefType type);
+RZ_IPI int rz_analysis_cc_arg_index(RZ_NONNULL RzAnalysis *analysis, RZ_NULLABLE const char *cc, RZ_NULLABLE const char *regname);
 
 #endif // RZ_ANALYSIS_PRIVATE_H

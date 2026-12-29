@@ -394,6 +394,12 @@ RZ_API void rz_analysis_hint_free(RzAnalysisHint *h) {
 }
 
 RZ_API RZ_NULLABLE RZ_BORROW const char *rz_analysis_hint_arch_at(RzAnalysis *analysis, ut64 addr, RZ_NULLABLE ut64 *hint_addr) {
+	if (!analysis->arch_hints) {
+		if (hint_addr) {
+			*hint_addr = UT64_MAX;
+		}
+		return NULL;
+	}
 	RBNode *node = rz_rbtree_upper_bound(analysis->arch_hints, &addr, ranged_hint_record_cmp, NULL);
 	if (!node) {
 		if (hint_addr) {
@@ -409,6 +415,12 @@ RZ_API RZ_NULLABLE RZ_BORROW const char *rz_analysis_hint_arch_at(RzAnalysis *an
 }
 
 RZ_API int rz_analysis_hint_bits_at(RzAnalysis *analysis, ut64 addr, RZ_NULLABLE ut64 *hint_addr) {
+	if (!analysis->bits_hints) {
+		if (hint_addr) {
+			*hint_addr = UT64_MAX;
+		}
+		return 0;
+	}
 	RBNode *node = rz_rbtree_upper_bound(analysis->bits_hints, &addr, ranged_hint_record_cmp, NULL);
 	if (!node) {
 		if (hint_addr) {
@@ -522,6 +534,13 @@ static void hint_merge(RzAnalysisHint *hint, RzAnalysisAddrHintRecord *record) {
 }
 
 RZ_API RzAnalysisHint *rz_analysis_hint_get(RzAnalysis *a, ut64 addr) {
+	const RzVector *records = ht_up_size(a->addr_hints) > 0 ? rz_analysis_addr_hints_at(a, addr) : NULL;
+	const char *arch = a->arch_hints ? rz_analysis_hint_arch_at(a, addr, NULL) : NULL;
+	int bits = a->bits_hints ? rz_analysis_hint_bits_at(a, addr, NULL) : 0;
+	if ((!records || rz_vector_empty(records)) && !arch && !bits) {
+		// no hints found
+		return NULL;
+	}
 	RzAnalysisHint *hint = RZ_NEW0(RzAnalysisHint);
 	if (!hint) {
 		return NULL;
@@ -532,20 +551,13 @@ RZ_API RzAnalysisHint *rz_analysis_hint_get(RzAnalysis *a, ut64 addr) {
 	hint->ret = UT64_MAX;
 	hint->val = UT64_MAX;
 	hint->stackframe = UT64_MAX;
-	const RzVector *records = rz_analysis_addr_hints_at(a, addr);
 	if (records) {
 		RzAnalysisAddrHintRecord *record;
 		rz_vector_foreach (records, record) {
 			hint_merge(hint, record);
 		}
 	}
-	const char *arch = rz_analysis_hint_arch_at(a, addr, NULL);
 	hint->arch = rz_str_dup(arch);
-	hint->bits = rz_analysis_hint_bits_at(a, addr, NULL);
-	if ((!records || rz_vector_empty(records)) && !hint->arch && !hint->bits) {
-		// no hints found
-		free(hint);
-		return NULL;
-	}
+	hint->bits = bits;
 	return hint;
 }

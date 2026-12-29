@@ -114,12 +114,75 @@ bool test_rz_analysis_cc_del() {
 	mu_end;
 }
 
+bool test_rz_analysis_cc_cache_coherence() {
+	RzAnalysis *analysis = ref_analysis();
+	Sdb *sdb_cc = rz_analysis_get_sdb_cc(analysis);
+
+	// Populate cache and verify repeated hits
+	mu_assert_true(rz_analysis_cc_exist(analysis, "sectarian"), "cc exists");
+	mu_assert_eq(rz_analysis_cc_max_arg(analysis, "sectarian"), 2, "maxargs");
+	mu_assert_streq(rz_analysis_cc_ret(analysis, "sectarian"), "rax", "ret");
+	mu_assert_streq(rz_analysis_cc_arg(analysis, "sectarian", 0), "rdx", "arg0");
+	mu_assert_streq(rz_analysis_cc_arg(analysis, "sectarian", 1), "rcx", "arg1");
+	mu_assert_streq(rz_analysis_cc_arg(analysis, "sectarian", 2), "stack", "argn fallback");
+	mu_assert_streq(rz_analysis_cc_arg(analysis, "sectarian", ST32_MAX), "stack", "ST32_MAX argn");
+
+	// Direct Sdb mutations must invalidate cache via generation bump
+	sdb_set(sdb_cc, "cc.sectarian.ret", "rbx");
+	mu_assert_streq(rz_analysis_cc_ret(analysis, "sectarian"), "rbx", "direct sdb_set updates ret");
+
+	rz_analysis_cc_set_self(analysis, "sectarian", "rsi");
+	rz_analysis_cc_set_error(analysis, "sectarian", "rdi");
+	mu_assert_streq(rz_analysis_cc_self(analysis, "sectarian"), "rsi", "cached self updated");
+	mu_assert_streq(rz_analysis_cc_error(analysis, "sectarian"), "rdi", "cached error updated");
+
+	// Default cc and syscc cache coherence
+	mu_assert_null(rz_analysis_cc_default(analysis), "default cc initially null");
+	rz_analysis_set_cc_default(analysis, "sectarian");
+	mu_assert_streq(rz_analysis_cc_default(analysis), "sectarian", "default cc updated");
+	rz_analysis_set_syscc_default(analysis, "sectarian");
+	mu_assert_streq(rz_analysis_syscc_default(analysis), "sectarian", "default syscc updated");
+
+	// Overflow cache capacity (> RZ_ANALYSIS_CC_CACHE_SIZE = 8) to exercise eviction
+	for (int i = 0; i < 12; i++) {
+		char expr[64];
+		char name[32];
+		rz_strf(name, "cc_%d", i);
+		rz_strf(expr, "rax %s(rdi, rsi)", name);
+		mu_assert_true(rz_analysis_cc_set(analysis, expr), "set extra cc");
+		mu_assert_true(rz_analysis_cc_exist(analysis, name), "extra cc exists");
+		mu_assert_streq(rz_analysis_cc_arg(analysis, name, 1), "rsi", "extra cc arg1");
+	}
+	// Evicted original entry reloads accurately
+	mu_assert_streq(rz_analysis_cc_ret(analysis, "sectarian"), "rbx", "evicted entry reloads");
+
+	// sdb_drain into sdb_cc must preserve monotonic invalidation
+	Sdb *replacement = sdb_new0();
+	sdb_set(replacement, "fresh", "cc");
+	sdb_set(replacement, "cc.fresh.ret", "r0");
+	sdb_set(replacement, "cc.fresh.arg0", "r1");
+	sdb_set(replacement, "cc.fresh.maxargs", "1");
+	sdb_drain(sdb_cc, replacement);
+	mu_assert_false(rz_analysis_cc_exist(analysis, "sectarian"), "old cc gone after drain");
+	mu_assert_true(rz_analysis_cc_exist(analysis, "fresh"), "new cc visible after drain");
+	mu_assert_streq(rz_analysis_cc_ret(analysis, "fresh"), "r0", "drained ret");
+	mu_assert_streq(rz_analysis_cc_arg(analysis, "fresh", 0), "r1", "drained arg0");
+
+	// sdb_reset invalidates cache
+	sdb_reset(sdb_cc);
+	mu_assert_false(rz_analysis_cc_exist(analysis, "fresh"), "cc gone after sdb_reset");
+
+	rz_analysis_free(analysis);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_rz_analysis_cc_set);
 	mu_run_test(test_rz_analysis_cc_set_self_err);
 	mu_run_test(test_rz_analysis_cc_get);
 	mu_run_test(test_rz_analysis_cc_get_self_err);
 	mu_run_test(test_rz_analysis_cc_del);
+	mu_run_test(test_rz_analysis_cc_cache_coherence);
 	return tests_passed != tests_run;
 }
 
