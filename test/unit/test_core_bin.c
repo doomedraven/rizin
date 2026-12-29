@@ -2510,6 +2510,164 @@ static bool test_vtable_plt_code_and_rebased_sections(void) {
 	mu_end;
 }
 
+static bool test_rust_rtti_chunked_and_rebased(void) {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "rz_core_new");
+	rz_bin_plugin_add(core->bin, &mock_plugin);
+
+	const ut64 raw_text = 0x10000;
+	const ut64 raw_rodata = 0x11000;
+	const ut64 rodata_sz = 0x12000;
+	const ut64 shift = 0x10000;
+	const ut64 map_base = raw_text + shift;
+	const ut64 map_sz = 0x14000;
+
+	RzCoreFile *f = rz_core_file_open(core, "malloc://0x14000", RZ_PERM_RW, 0);
+	mu_assert_notnull(f, "open malloc://0x14000");
+	mu_assert_true(rz_core_bin_load(core, NULL, 0), "load mock bin");
+	rz_analysis_set_bits(core->analysis, 64);
+	rz_analysis_set_big_endian(core->analysis, false);
+
+	RzIOMap *map = rz_io_map_add(core->io, f->fd, RZ_PERM_RW, 0, map_base, map_sz);
+	mu_assert_notnull(map, "map rebased memory");
+	RzBinObject *obj = rz_bin_cur_object(core->bin);
+	mu_assert_notnull(obj, "cur bin object");
+	mu_assert_notnull(obj->sections, "bin sections");
+	obj->baddr_shift = shift;
+
+	RzBinSection *s_text = RZ_NEW0(RzBinSection);
+	RzBinSection *s_ro = RZ_NEW0(RzBinSection);
+	mu_assert_notnull(s_text, "alloc .text");
+	mu_assert_notnull(s_ro, "alloc .rodata");
+	s_text->name = rz_str_dup(".text");
+	s_text->vaddr = raw_text;
+	s_text->size = 0x1000;
+	s_text->vsize = 0x1000;
+	s_text->perm = RZ_PERM_RX;
+	s_ro->name = rz_str_dup(".rodata");
+	s_ro->vaddr = raw_rodata;
+	s_ro->size = rodata_sz;
+	s_ro->vsize = rodata_sz;
+	s_ro->perm = RZ_PERM_R;
+	rz_pvector_push(obj->sections, s_text);
+	rz_pvector_push(obj->sections, s_ro);
+
+	// Place a named trait vtable straddling the 64 KiB chunk boundary in rebased .rodata
+	const ut64 rebased_rodata = raw_rodata + shift;
+	const ut64 vt_addr = rebased_rodata + 0xfff8;
+	const ut64 fn_drop = raw_text + shift + 0x20;
+	const ut64 fn_speak_raw = raw_text + 0x40;
+	const ut64 fn_speak = fn_speak_raw + shift;
+	ut8 raw[32];
+	rz_write_le64(raw + 0, fn_drop);
+	rz_write_le64(raw + 8, 16);
+	rz_write_le64(raw + 16, 8);
+	rz_write_le64(raw + 24, fn_speak);
+	mu_assert_true(rz_io_write_at(core->io, vt_addr, raw, sizeof(raw)), "write chunk-boundary vtable");
+
+	if (!obj->symbols) {
+		obj->symbols = rz_pvector_new((RzPVectorFree)rz_bin_symbol_free);
+	}
+	RzBinSymbol *sym = rz_bin_symbol_new("_ZN11RebasedType5speakE", fn_speak_raw, fn_speak_raw);
+	mu_assert_notnull(sym, "alloc symbol");
+	sym->dname = rz_str_dup("<RebasedType as MyTrait>::speak::h0123456789abcdef");
+	rz_pvector_push(obj->symbols, sym);
+
+	rz_analysis_rtti_rust(core->analysis);
+	mu_assert_true(rz_analysis_class_exists(core->analysis, "impl_RebasedType_as_MyTrait"),
+		"rebased chunk-boundary named Rust vtable recovered");
+	RzVector *vts = rz_analysis_class_vtable_get_all(core->analysis, "impl_RebasedType_as_MyTrait");
+	mu_assert_notnull(vts, "recovered vtables");
+	mu_assert_eq(rz_vector_len(vts), 1, "one vtable recovered");
+	mu_assert_eq(((RzAnalysisVTable *)rz_vector_index_ptr(vts, 0))->addr, vt_addr, "vtable addr matches rebased chunk boundary");
+	rz_vector_free(vts);
+
+	// Exercise overlapping executable section fallback with a second vtable
+	RzBinSection *s_overlap = RZ_NEW0(RzBinSection);
+	mu_assert_notnull(s_overlap, "alloc overlap section");
+	s_overlap->name = rz_str_dup(".text.overlap");
+	s_overlap->vaddr = raw_text + 0x10;
+	s_overlap->size = 0x100;
+	s_overlap->vsize = 0x100;
+	s_overlap->perm = RZ_PERM_RX;
+	rz_pvector_push(obj->sections, s_overlap);
+
+	const ut64 vt2_addr = rebased_rodata + 0x40;
+	const ut64 fn_overlap_raw = raw_text + 0x60;
+	const ut64 fn_overlap = fn_overlap_raw + shift;
+	rz_write_le64(raw + 0, fn_drop);
+	rz_write_le64(raw + 8, 16);
+	rz_write_le64(raw + 16, 8);
+	rz_write_le64(raw + 24, fn_overlap);
+	mu_assert_true(rz_io_write_at(core->io, vt2_addr, raw, sizeof(raw)), "write overlap vtable");
+	RzBinSymbol *sym2 = rz_bin_symbol_new("_ZN11OverlapType5speakE", fn_overlap_raw, fn_overlap_raw);
+	mu_assert_notnull(sym2, "alloc overlap symbol");
+	sym2->dname = rz_str_dup("<OverlapType as MyTrait>::speak::h0123456789abcdef");
+	rz_pvector_push(obj->symbols, sym2);
+
+	rz_analysis_rtti_rust(core->analysis);
+	mu_assert_true(rz_analysis_class_exists(core->analysis, "impl_OverlapType_as_MyTrait"),
+		"overlap fallback recovered named Rust vtable");
+
+	rz_core_free(core);
+	mu_end;
+}
+
+static bool test_rust_rtti_anon_chunked_and_rebased(void) {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "rz_core_new");
+	rz_bin_plugin_add(core->bin, &mock_plugin);
+
+	const ut64 raw_text = 0x10000;
+	const ut64 raw_rodata = 0x11000;
+	const ut64 rodata_sz = 0x12000;
+	const ut64 shift = 0x20000;
+	const ut64 map_base = raw_text + shift;
+	const ut64 map_sz = 0x14000;
+
+	RzCoreFile *f = rz_core_file_open(core, "malloc://0x14000", RZ_PERM_RW, 0);
+	mu_assert_notnull(f, "open malloc://0x14000");
+	mu_assert_true(rz_core_bin_load(core, NULL, 0), "load mock bin");
+	rz_analysis_set_bits(core->analysis, 64);
+	rz_analysis_set_big_endian(core->analysis, false);
+
+	RzIOMap *map = rz_io_map_add(core->io, f->fd, RZ_PERM_RW, 0, map_base, map_sz);
+	mu_assert_notnull(map, "map rebased anon memory");
+	RzBinObject *obj = rz_bin_cur_object(core->bin);
+	mu_assert_notnull(obj, "cur bin object");
+	mu_assert_notnull(obj->sections, "bin sections");
+	obj->baddr_shift = shift;
+
+	rz_pvector_push(obj->sections, make_mock_vsection(".text", raw_text, 0x1000, RZ_PERM_RX));
+	rz_pvector_push(obj->sections, make_mock_vsection(".rodata", raw_rodata, rodata_sz, RZ_PERM_R));
+
+	// Place an anonymous trait vtable straddling the 64 KiB chunk boundary in rebased .rodata
+	const ut64 rebased_rodata = raw_rodata + shift;
+	const ut64 vt_addr = rebased_rodata + 0xfff8;
+	const ut64 fn_drop = raw_text + shift + 0x20;
+	const ut64 fn_m0 = raw_text + shift + 0x40;
+	ut8 raw[32];
+	rz_write_le64(raw + 0, fn_drop);
+	rz_write_le64(raw + 8, 16);
+	rz_write_le64(raw + 16, 8);
+	rz_write_le64(raw + 24, fn_m0);
+	mu_assert_true(rz_io_write_at(core->io, vt_addr, raw, sizeof(raw)), "write anon chunk-boundary vtable");
+
+	rz_analysis_rtti_rust(core->analysis);
+	char cls[64];
+	rz_strf(cls, "impl_anon_0x%" PFMT64x "_as_trait_0x%" PFMT64x, vt_addr, vt_addr);
+	mu_assert_true(rz_analysis_class_exists(core->analysis, cls),
+		"rebased chunk-boundary anonymous Rust vtable recovered");
+	RzVector *vts = rz_analysis_class_vtable_get_all(core->analysis, cls);
+	mu_assert_notnull(vts, "anon vtable present");
+	mu_assert_eq(rz_vector_len(vts), 1, "one anon vtable");
+	mu_assert_eq(((RzAnalysisVTable *)rz_vector_index_ptr(vts, 0))->size, 0x20, "anon vtable size");
+	rz_vector_free(vts);
+
+	rz_core_free(core);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_map);
 	mu_run_test(test_cfile_close);
@@ -2539,6 +2697,8 @@ bool all_tests() {
 	mu_run_test(test_bin_function_ranges_print);
 	mu_run_test(test_core_arch_bits_section_cache);
 	mu_run_test(test_vtable_plt_code_and_rebased_sections);
+	mu_run_test(test_rust_rtti_chunked_and_rebased);
+	mu_run_test(test_rust_rtti_anon_chunked_and_rebased);
 	return tests_passed != tests_run;
 }
 
