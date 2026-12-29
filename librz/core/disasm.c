@@ -1779,22 +1779,58 @@ static int handleMidFlags(RzCore *core, RzDisasmState *ds, bool print) {
 	return 0;
 }
 
+static int bb_addr_cmp(const void *incoming, const RBNode *in_tree, void *user) {
+	ut64 incoming_addr = *(const ut64 *)incoming;
+	const RzAnalysisBlock *in_tree_block = container_of(in_tree, const RzAnalysisBlock, _rb);
+	if (incoming_addr < in_tree_block->addr) {
+		return -1;
+	}
+	if (incoming_addr > in_tree_block->addr) {
+		return 1;
+	}
+	return 0;
+}
+
 static int handleMidBB(RzCore *core, RzDisasmState *ds) {
-	int i;
 	ds->hasMidbb = false;
-	rz_return_val_if_fail(core->analysis, 0);
+	rz_return_val_if_fail(core && core->analysis, 0);
+	if (ds->oplen <= 1 || ds->at == UT64_MAX) {
+		return 0;
+	}
+	RBTree *bb_tree = rz_analysis_get_bb_tree(core->analysis);
+	if (!bb_tree || !*bb_tree) {
+		return 0;
+	}
 	// Unfortunately, can't just check the addr of the last insn byte since
 	// a bb (and fcn) can be as small as 1 byte, and advancing i based on
-	// bb->size is unsound if basic blocks can nest or overlap
-	for (i = 1; i < ds->oplen; i++) {
-		RzAnalysisFunction *fcn = rz_analysis_get_fcn_in(core->analysis, ds->at + i, 0);
-		if (fcn) {
-			RzAnalysisBlock *bb = rz_analysis_fcn_bbget_in(core->analysis, fcn, ds->at + i);
-			if (bb && bb->addr > ds->at) {
-				ds->hasMidbb = true;
-				return bb->addr - ds->at;
-			}
+	// bb->size is unsound if basic blocks can nest or overlap.
+	// Query the address-ordered bb_tree starting at ds->at + 1 instead of
+	// scanning every interior byte linearly.
+	ut64 search_start = ds->at + 1;
+	RBNode *node = rz_rbtree_lower_bound(*bb_tree, &search_start, bb_addr_cmp, NULL);
+	if (!node) {
+		return 0;
+	}
+	RzAnalysisBlock *bb = container_of(node, RzAnalysisBlock, _rb);
+	if (bb->addr == UT64_MAX || bb->addr - ds->at >= (ut64)ds->oplen) {
+		return 0;
+	}
+	if (bb->size && !rz_list_empty(bb->fcns)) {
+		ds->hasMidbb = true;
+		return (int)(bb->addr - ds->at);
+	}
+	// Skip zero-sized or orphan blocks (not belonging to any function) within (ds->at, ds->at + ds->oplen)
+	search_start = bb->addr + 1;
+	RBIter it = rz_rbtree_lower_bound_forward(*bb_tree, &search_start, bb_addr_cmp, NULL);
+	rz_rbtree_iter_while(it, bb, RzAnalysisBlock, _rb) {
+		if (bb->addr == UT64_MAX || bb->addr - ds->at >= (ut64)ds->oplen) {
+			break;
 		}
+		if (!bb->size || rz_list_empty(bb->fcns)) {
+			continue;
+		}
+		ds->hasMidbb = true;
+		return (int)(bb->addr - ds->at);
 	}
 	return 0;
 }
@@ -5883,17 +5919,6 @@ RZ_API int rz_core_print_disasm(RZ_NONNULL RzCore *core, ut64 addr, RZ_NONNULL u
 		core->print->resetbg = (ds->asm_highlight == UT64_MAX);
 		ds_start_line_highlight(ds);
 		ds_print_offset(ds);
-		////
-		RzAnalysisFunction *fcn = ds->fcn;
-		if (fcn) {
-			RzAnalysisBlock *bb = rz_analysis_fcn_bbget_in(core->analysis, fcn, ds->at);
-			if (!bb) {
-				fcn = rz_analysis_get_function_at(core->analysis, ds->at);
-				if (fcn) {
-					rz_analysis_fcn_bbget_in(core->analysis, fcn, ds->at);
-				}
-			}
-		}
 		int mi_type;
 		bool mi_found = ds_print_meta_infos(ds, bytes, available, &mi_type);
 		if (ds->asm_hint_pos == 0) {
