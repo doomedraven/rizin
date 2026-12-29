@@ -110,6 +110,10 @@ static RzEgg *rz_core_egg_setup(RzCore *core) {
 
 static RzCmdStatus rz_core_egg_compile_file(RzCore *core, const char *file) {
 	rz_return_val_if_fail(file, false);
+	if (core->no_shell && rz_str_endswith(file, ".c")) {
+		RZ_LOG_ERROR("core: compiling C egg files is disabled when cfg.shell=false\n");
+		return RZ_CMD_STATUS_ERROR;
+	}
 	RzEgg *egg = rz_core_egg_setup(core);
 	if (!egg) {
 		return RZ_CMD_STATUS_ERROR;
@@ -538,6 +542,14 @@ RZ_IPI RzCmdStatus rz_egg_export_runnable_handler(RzCore *core, int argc, const 
 	cfg.regs = (const RzEggExportReg *)regs.a;
 	cfg.n_regs = rz_vector_len(&regs);
 	ut64 entry_addr = cfg.has_entry ? cfg.entry_addr : cfg.chunks[0].addr;
+
+	if (cfg.compile && core->no_shell) {
+		RZ_LOG_ERROR("core: gx compile=true is disabled when cfg.shell=false\n");
+		free_export_chunks(&chunks);
+		rz_vector_fini(&regs);
+		rz_pvector_free(reg_names);
+		return RZ_CMD_STATUS_ERROR;
+	}
 
 	RzEggExportResult *res = rz_egg_export_runnable(&cfg);
 	free_export_chunks(&chunks);

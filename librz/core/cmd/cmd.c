@@ -3354,6 +3354,9 @@ DEFINE_HANDLE_TS_FCN(statements) {
 		cmd_timeout_begin(core, &timeout_state);
 		RzCmdStatus cmd_res = handle_ts_stmt(state, command);
 		cmd_timeout_end(core, &timeout_state, &cmd_res);
+		if (core->last_cmd_timed_out && state->pending_json_args) {
+			state->pending_json_status = RZ_CMD_STATUS_ERROR;
+		}
 		bool had_partial_line = false;
 		if (state->split_lines) {
 			int len = rz_cons_get_buffer_len(core->cons);

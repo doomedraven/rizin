@@ -2673,6 +2673,8 @@ static void analysis_function_ranges(RzCore *core, RzBinFile *bf, int depth) {
 
 	/* Pass 1: analyze each binary-provided range within its bounds at depth 1
 	 * so per-range limits cannot leak into callees or overshoot into neighbors. */
+	RzVector /*<ut64>*/ seeded_addrs;
+	rz_vector_init(&seeded_addrs, sizeof(ut64), NULL, NULL);
 	const RzInterval *fr;
 	rz_vector_foreach (ranges, fr) {
 		if (rz_interrupt_is_breaked(core->intr)) {
@@ -2695,7 +2697,19 @@ static void analysis_function_ranges(RzCore *core, RzBinFile *bf, int depth) {
 			}
 			rz_analysis_set_limits(core->analysis, addr, end);
 		}
+		size_t prev_fcns = rz_list_length(core->analysis->fcns);
 		rz_core_analysis_fcn(core, addr, -1, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+		RzAnalysisFunction *seeded = rz_analysis_get_function_at(core->analysis, addr);
+		if (!seeded && rz_list_length(core->analysis->fcns) > prev_fcns) {
+			RzAnalysisFunction *tail = rz_list_last_val(core->analysis->fcns);
+			if (tail && tail->addr >= addr && (end == UT64_MAX || tail->addr < end)) {
+				seeded = tail;
+			}
+		}
+		if (seeded) {
+			ut64 seeded_addr = seeded->addr;
+			rz_vector_push(&seeded_addrs, &seeded_addr);
+		}
 		if (end != UT64_MAX) {
 			if (had_limits) {
 				rz_analysis_set_limits(core->analysis, prev_from, prev_to);
@@ -2707,11 +2721,12 @@ static void analysis_function_ranges(RzCore *core, RzBinFile *bf, int depth) {
 
 	/* Pass 2: after restoring limits, follow outgoing call/jump xrefs from
 	 * range-seeded functions into targets not covered by function_ranges. */
-	rz_vector_foreach (ranges, fr) {
+	const ut64 *seeded_it;
+	rz_vector_foreach (&seeded_addrs, seeded_it) {
 		if (rz_interrupt_is_breaked(core->intr)) {
 			break;
 		}
-		ut64 addr = resolve_function_range_addr(o, fr, range_is_vaddr, want_va);
+		ut64 addr = *seeded_it;
 		if (addr == UT64_MAX || rz_analysis_is_beyond_limits(core->analysis, addr)) {
 			continue;
 		}
@@ -2739,6 +2754,7 @@ static void analysis_function_ranges(RzCore *core, RzBinFile *bf, int depth) {
 		}
 		rz_list_free(xrefs);
 	}
+	rz_vector_fini(&seeded_addrs);
 	rz_config_set_bool(core->config, "analysis.hasnext", prev_hasnext);
 }
 
@@ -5711,7 +5727,7 @@ RZ_API bool rz_analysis_add_device_peripheral_map(RzBinObject *o, RzAnalysis *an
 }
 
 static bool fcn_is_flirt_library(RZ_NONNULL const RzAnalysisFunction *fcn) {
-	return fcn->name && rz_str_startswith(fcn->name, "flirt.");
+	return fcn->is_lib || (fcn->name && rz_str_startswith(fcn->name, "flirt."));
 }
 
 RZ_IPI bool rz_core_analysis_types_propagation(RzCore *core) {

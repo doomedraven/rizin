@@ -251,7 +251,6 @@ static bool test_xtr_open_buf_preserves_prev_cur_and_falls_back(void) {
 	mu_end;
 }
 
-
 static const ut8 mock_xtr_magic[8] = { 'M', 'X', 'T', 'R', 0x01, 0x02, 0x03, 0x04 };
 
 static bool mock_check_buffer(RzBuffer *b) {
