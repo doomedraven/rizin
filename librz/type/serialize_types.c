@@ -33,7 +33,31 @@ static char *get_type_data(Sdb *sdb, const char *type, const char *sname) {
 	return members;
 }
 
-static TypeFormatPair *get_enum_type(RzTypeDB *typedb, Sdb *sdb, const char *sname) {
+static RZ_OWN RzType *parse_base_type_string_cached(RZ_NONNULL RzTypeParser *parser, RZ_NULLABLE HtSP /*<RzType *>*/ *cache, RZ_NULLABLE const char *str) {
+	if (!str) {
+		return NULL;
+	}
+	if (cache) {
+		bool found = false;
+		RzType *cached = ht_sp_find(cache, str, &found);
+		if (found) {
+			return cached ? rz_type_clone_shallow(cached) : NULL;
+		}
+	}
+	char *error_msg = NULL;
+	RzType *ttype = rz_type_parse_string_single(parser, str, &error_msg);
+	if (!ttype || error_msg) {
+		free(error_msg);
+		rz_type_free(ttype);
+		ttype = NULL;
+	}
+	if (cache && ht_sp_insert(cache, str, ttype)) {
+		return ttype ? rz_type_clone_shallow(ttype) : NULL;
+	}
+	return ttype;
+}
+
+static TypeFormatPair *get_enum_type(RzTypeDB *typedb, Sdb *sdb, const char *sname, RZ_NULLABLE HtSP /*<RzType *>*/ *type_cache) {
 	rz_return_val_if_fail(typedb && sdb && RZ_STR_ISNOTEMPTY(sname), NULL);
 
 	RzBaseType *base_type = rz_type_base_type_new(RZ_BASE_TYPE_KIND_ENUM);
@@ -86,10 +110,8 @@ static TypeFormatPair *get_enum_type(RzTypeDB *typedb, Sdb *sdb, const char *sna
 	char *underlying = sdb_get(sdb, rz_strbuf_initf(&utkey, "enum.%s.@type", sname));
 	rz_strbuf_fini(&utkey);
 	if (underlying) {
-		char *error_msg = NULL;
-		RzType *ut = rz_type_parse_string_single(typedb->parser, underlying, &error_msg);
+		RzType *ut = parse_base_type_string_cached(typedb->parser, type_cache, underlying);
 		free(underlying);
-		free(error_msg);
 		if (ut) {
 			base_type->type = ut;
 		}
@@ -111,7 +133,7 @@ error:
 	return NULL;
 }
 
-static TypeFormatPair *get_struct_type(RzTypeDB *typedb, Sdb *sdb, const char *sname) {
+static TypeFormatPair *get_struct_type(RzTypeDB *typedb, Sdb *sdb, const char *sname, RZ_NULLABLE HtSP /*<RzType *>*/ *type_cache) {
 	rz_return_val_if_fail(typedb && sdb && RZ_STR_ISNOTEMPTY(sname), NULL);
 
 	RzBaseType *base_type = rz_type_base_type_new(RZ_BASE_TYPE_KIND_STRUCT);
@@ -146,10 +168,8 @@ static TypeFormatPair *get_struct_type(RzTypeDB *typedb, Sdb *sdb, const char *s
 				goto error;
 			}
 			// Parse type as a C string
-			char *error_msg = NULL;
-			RzType *ttype = rz_type_parse_string_single(typedb->parser, type, &error_msg);
-			if (!ttype || error_msg) {
-				free(error_msg);
+			RzType *ttype = parse_base_type_string_cached(typedb->parser, type_cache, type);
+			if (!ttype) {
 				free(values);
 				goto error;
 			}
@@ -194,7 +214,7 @@ error:
 	return NULL;
 }
 
-static TypeFormatPair *get_union_type(RzTypeDB *typedb, Sdb *sdb, const char *sname) {
+static TypeFormatPair *get_union_type(RzTypeDB *typedb, Sdb *sdb, const char *sname, RZ_NULLABLE HtSP /*<RzType *>*/ *type_cache) {
 	rz_return_val_if_fail(typedb && sdb && RZ_STR_ISNOTEMPTY(sname), NULL);
 
 	RzBaseType *base_type = rz_type_base_type_new(RZ_BASE_TYPE_KIND_UNION);
@@ -225,10 +245,8 @@ static TypeFormatPair *get_union_type(RzTypeDB *typedb, Sdb *sdb, const char *sn
 			}
 			char *member_rest = NULL; // "offset,bitsize" tail after the type
 			char *value = sdb_anext(values, &member_rest);
-			char *error_msg = NULL;
-			RzType *ttype = rz_type_parse_string_single(typedb->parser, value, &error_msg);
-			if (!ttype || error_msg) {
-				RZ_FREE(error_msg);
+			RzType *ttype = parse_base_type_string_cached(typedb->parser, type_cache, value);
+			if (!ttype) {
 				free(values);
 				goto error;
 			}
@@ -273,7 +291,7 @@ error:
 	return NULL;
 }
 
-static TypeFormatPair *get_typedef_type(RzTypeDB *typedb, Sdb *sdb, const char *sname) {
+static TypeFormatPair *get_typedef_type(RzTypeDB *typedb, Sdb *sdb, const char *sname, RZ_NULLABLE HtSP /*<RzType *>*/ *type_cache) {
 	rz_return_val_if_fail(typedb && sdb && RZ_STR_ISNOTEMPTY(sname), NULL);
 
 	RzBaseType *base_type = rz_type_base_type_new(RZ_BASE_TYPE_KIND_TYPEDEF);
@@ -283,10 +301,8 @@ static TypeFormatPair *get_typedef_type(RzTypeDB *typedb, Sdb *sdb, const char *
 
 	base_type->name = rz_str_dup(sname);
 	char *type = get_type_data(sdb, "typedef", sname);
-	char *error_msg = NULL;
-	RzType *ttype = rz_type_parse_string_single(typedb->parser, type, &error_msg);
-	if (!ttype || error_msg) {
-		RZ_FREE(error_msg);
+	RzType *ttype = parse_base_type_string_cached(typedb->parser, type_cache, type);
+	if (!ttype) {
 		goto error;
 	}
 	free(type);
@@ -355,19 +371,20 @@ error:
 
 bool sdb_load_base_types(RzTypeDB *typedb, Sdb *sdb) {
 	rz_return_val_if_fail(typedb && sdb, false);
+	HtSP /*<RzType *>*/ *type_cache = ht_sp_new(HT_STR_DUP, NULL, (HtSPFreeValue)rz_type_free);
 	void **iter;
 	RzPVector *items = sdb_get_items(sdb, false);
 	rz_pvector_foreach (items, iter) {
 		SdbKv *kv = *iter;
 		TypeFormatPair *tpair = NULL;
 		if (!strcmp(sdbkv_value(kv), "struct")) {
-			tpair = get_struct_type(typedb, sdb, sdbkv_key(kv));
+			tpair = get_struct_type(typedb, sdb, sdbkv_key(kv), type_cache);
 		} else if (!strcmp(sdbkv_value(kv), "enum")) {
-			tpair = get_enum_type(typedb, sdb, sdbkv_key(kv));
+			tpair = get_enum_type(typedb, sdb, sdbkv_key(kv), type_cache);
 		} else if (!strcmp(sdbkv_value(kv), "union")) {
-			tpair = get_union_type(typedb, sdb, sdbkv_key(kv));
+			tpair = get_union_type(typedb, sdb, sdbkv_key(kv), type_cache);
 		} else if (!strcmp(sdbkv_value(kv), "typedef")) {
-			tpair = get_typedef_type(typedb, sdb, sdbkv_key(kv));
+			tpair = get_typedef_type(typedb, sdb, sdbkv_key(kv), type_cache);
 		} else if (!strcmp(sdbkv_value(kv), "type")) {
 			tpair = get_atomic_type(typedb, sdb, sdbkv_key(kv));
 		}
@@ -387,6 +404,7 @@ bool sdb_load_base_types(RzTypeDB *typedb, Sdb *sdb) {
 		}
 		free(tpair);
 	}
+	ht_sp_free(type_cache);
 	rz_pvector_free(items);
 	return true;
 }

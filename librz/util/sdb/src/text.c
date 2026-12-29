@@ -290,72 +290,6 @@ RZ_API bool sdb_text_save(Sdb *s, const char *file, bool sort) {
 	return r;
 }
 
-typedef enum {
-	STATE_NEWLINE,
-	STATE_PATH,
-	STATE_KEY,
-	STATE_VALUE
-} LoadState;
-
-typedef struct {
-	bool eof;
-	char *buf;
-	size_t bufsz;
-	Sdb *root_db;
-	Sdb *cur_db; // current namespace, changes when encountering a path line
-	size_t pos; // current processing position in the buffer
-	size_t line_begin;
-	size_t token_begin; // beginning of the currently processed token in the buffer
-	size_t shift; // amount to shift chars to the left (from unescaping)
-	RzList /*<void *>*/ *path;
-	LoadState state;
-	bool unescape; // whether the prev char was a backslash, i.e. the current one is escaped
-} LoadCtx;
-
-// to be called at the end of a line.
-// save all the data processed from the line into the database.
-// assumes that the ctx->buf is allocated until ctx->buf[ctx->pos] inclusive!
-static void load_process_line(LoadCtx *ctx) {
-	ctx->unescape = false;
-	// finish up the line
-	ctx->buf[ctx->pos - ctx->shift] = '\0';
-	switch (ctx->state) {
-	case STATE_PATH: {
-		rz_list_append(ctx->path, (void *)ctx->token_begin);
-		RzListIter *it;
-		void *token_off_tmp;
-		ctx->cur_db = ctx->root_db;
-		rz_list_foreach (ctx->path, it, token_off_tmp) {
-			size_t token_off = (size_t)token_off_tmp;
-			if (!ctx->buf[token_off]) {
-				continue;
-			}
-			ctx->cur_db = sdb_ns(ctx->cur_db, ctx->buf + token_off, 1);
-			if (!ctx->cur_db) {
-				ctx->cur_db = ctx->root_db;
-				break;
-			}
-		}
-		rz_list_purge(ctx->path);
-		break;
-	}
-	case STATE_VALUE: {
-		const char *k = ctx->buf + ctx->line_begin;
-		const char *v = ctx->buf + ctx->token_begin;
-		if (!*k || !*v) {
-			break;
-		}
-		sdb_set(ctx->cur_db, k, v);
-		break;
-	}
-	default:
-		break;
-	}
-	// prepare for next line
-	ctx->shift = 0;
-	ctx->state = STATE_NEWLINE;
-}
-
 static inline char unescape_raw_char(char c) {
 	switch (c) {
 	case 'n':
@@ -369,121 +303,187 @@ static inline char unescape_raw_char(char c) {
 	}
 }
 
-static void load_process_single_char(LoadCtx *ctx) {
-	char c = ctx->buf[ctx->pos];
-	if (c == '\n' || c == '\r') {
-		load_process_line(ctx);
-		ctx->pos++;
+static inline void load_set_kv(Sdb *db, const char *k, char *v) {
+	if (!*k || !*v) {
+		return;
+	}
+	if (db->fd == -1 && db->db.fd == -1 && !db->db.map) {
+		ht_ss_update(db->ht, k, v);
+	} else {
+		sdb_set(db, k, v);
+	}
+}
+
+// Process a namespace path line starting with '/' in-place and return the active Sdb.
+// Assumes line[0..len] is writable (at least len + 1 bytes).
+static Sdb *load_process_path_line(Sdb *root_db, char *line, size_t len) {
+	Sdb *cur_db = root_db;
+	size_t token_start = 1;
+	size_t w = 1;
+	bool unescape = false;
+	for (size_t i = 1; i < len; i++) {
+		char c = line[i];
+		if (unescape) {
+			line[w++] = unescape_raw_char(c);
+			unescape = false;
+		} else if (c == '\\') {
+			unescape = true;
+		} else if (c == '/') {
+			line[w] = '\0';
+			if (line[token_start]) {
+				cur_db = sdb_ns(cur_db, line + token_start, 1);
+				if (!cur_db) {
+					return root_db;
+				}
+			}
+			token_start = i + 1;
+			w = i + 1;
+		} else {
+			line[w++] = c;
+		}
+	}
+	line[w] = '\0';
+	if (line[token_start]) {
+		cur_db = sdb_ns(cur_db, line + token_start, 1);
+		if (!cur_db) {
+			return root_db;
+		}
+	}
+	return cur_db;
+}
+
+// Process a k=v line in-place and store it into cur_db.
+// Assumes line[0..len] is writable (at least len + 1 bytes).
+static void load_process_kv_line(Sdb *cur_db, char *line, size_t len) {
+	char *bs = memchr(line, '\\', len);
+	if (!bs) {
+		char *eq = memchr(line, '=', len);
+		if (!eq) {
+			return;
+		}
+		*eq = '\0';
+		line[len] = '\0';
+		load_set_kv(cur_db, line, eq + 1);
 		return;
 	}
 
-	if (ctx->state == STATE_NEWLINE) {
-		ctx->line_begin = ctx->pos;
-		// at the start of a line, decide whether it's a path or a k=v
-		// by whether there is a leading slash.
-		if (c == '/') {
-			ctx->state = STATE_PATH;
-			ctx->token_begin = ctx->pos + 1;
-			ctx->pos++;
-			c = ctx->buf[ctx->pos];
+	size_t bs_off = (size_t)(bs - line);
+	char *eq = bs_off ? memchr(line, '=', bs_off) : NULL;
+	char *val_start = NULL;
+	size_t i = bs_off;
+	size_t w = bs_off;
+	bool unescape = false;
+
+	if (eq) {
+		// Key has no escapes; unescape value starting from the first backslash
+		*eq = '\0';
+		if (!*line) {
 			return;
 		}
-		ctx->state = STATE_KEY;
+		val_start = eq + 1;
+	} else {
+		// Key contains at least one escape; unescape key up to the first unescaped '='
+		for (; i < len; i++) {
+			char c = line[i];
+			if (unescape) {
+				line[w++] = unescape_raw_char(c);
+				unescape = false;
+			} else if (c == '\\') {
+				unescape = true;
+			} else if (c == '=') {
+				line[w] = '\0';
+				val_start = line + i + 1;
+				i++;
+				w = i;
+				break;
+			} else {
+				line[w++] = c;
+			}
+		}
+		if (!val_start || !*line) {
+			return;
+		}
+		char *val_bs = i < len ? memchr(line + i, '\\', len - i) : NULL;
+		if (!val_bs) {
+			line[len] = '\0';
+			load_set_kv(cur_db, line, val_start);
+			return;
+		}
+		i = (size_t)(val_bs - line);
+		w = i;
 	}
 
-	if (ctx->unescape) {
-		ctx->buf[ctx->pos - ctx->shift] = unescape_raw_char(c);
-		ctx->unescape = false;
-	} else if (c == '\\') {
-		// got a backslash, the next char, unescape in the next iteration or die!
-		ctx->shift++;
-		ctx->unescape = true;
-	} else if (ctx->state == STATE_PATH && c == '/') {
-		// new path token
-		ctx->buf[ctx->pos - ctx->shift] = '\0';
-		rz_list_append(ctx->path, (void *)ctx->token_begin);
-		ctx->token_begin = ctx->pos + 1;
-		ctx->shift = 0;
-	} else if (ctx->state == STATE_KEY && c == '=') {
-		// switch from key to value mode
-		ctx->buf[ctx->pos - ctx->shift] = '\0';
-		ctx->token_begin = ctx->pos + 1;
-		ctx->shift = 0;
-		ctx->state = STATE_VALUE;
-	} else if (ctx->shift) {
-		// just some char, shift it back if necessary
-		ctx->buf[ctx->pos - ctx->shift] = c;
+	for (; i < len; i++) {
+		char c = line[i];
+		if (unescape) {
+			line[w++] = unescape_raw_char(c);
+			unescape = false;
+		} else if (c == '\\') {
+			unescape = true;
+		} else {
+			line[w++] = c;
+		}
 	}
-	ctx->pos++;
-}
-
-static bool load_process_final_line(LoadCtx *ctx) {
-	// load_process_line needs ctx.buf[ctx.pos] to be allocated!
-	// so we need room for one additional byte after the buffer.
-	size_t linesz = ctx->bufsz - ctx->line_begin;
-	char *linebuf = malloc(linesz + 1);
-	if (!linebuf) {
-		return false;
-	}
-	memcpy(linebuf, ctx->buf + ctx->line_begin, linesz);
-	ctx->buf = linebuf;
-	// shift everything by the size we skipped
-	ctx->bufsz -= ctx->line_begin;
-	ctx->pos = linesz;
-	ctx->token_begin -= ctx->line_begin;
-	RzListIter *it;
-	void *token_off_tmp;
-	rz_list_foreach (ctx->path, it, token_off_tmp) {
-		it->val = (void *)((size_t)token_off_tmp - ctx->line_begin);
-	}
-	ctx->line_begin = 0;
-	load_process_line(ctx);
-	free(linebuf);
-	ctx->buf = NULL;
-	return true;
-}
-
-static void load_ctx_fini(LoadCtx *ctx) {
-	rz_list_free(ctx->path);
-}
-
-static bool load_ctx_init(LoadCtx *ctx, Sdb *s, char *buf, size_t sz) {
-	ctx->eof = false;
-	ctx->buf = buf;
-	ctx->bufsz = sz;
-	ctx->root_db = s;
-	ctx->cur_db = s;
-	ctx->pos = 0;
-	ctx->line_begin = 0;
-	ctx->token_begin = 0;
-	ctx->shift = 0;
-	ctx->path = rz_list_new();
-	ctx->state = STATE_NEWLINE;
-	ctx->unescape = false;
-	if (!ctx->buf || !ctx->path) {
-		load_ctx_fini(ctx);
-		return false;
-	}
-	return true;
+	line[w] = '\0';
+	load_set_kv(cur_db, line, val_start);
 }
 
 RZ_API bool sdb_text_load_buf(Sdb *s, char *buf, size_t sz) {
 	if (!sz) {
 		return true;
 	}
-	LoadCtx ctx;
-	if (!load_ctx_init(&ctx, s, buf, sz)) {
+	if (!s || !buf) {
 		return false;
 	}
-	bool ret = true;
-	while (ctx.pos < ctx.bufsz) {
-		load_process_single_char(&ctx);
+	Sdb *cur_db = s;
+	char *cur = buf;
+	char *end = buf + sz;
+	char *next_nl = cur;
+	bool nl_exhausted = false;
+
+	while (cur < end) {
+		if (!nl_exhausted && cur >= next_nl) {
+			next_nl = memchr(cur, '\n', (size_t)(end - cur));
+			if (!next_nl) {
+				nl_exhausted = true;
+				next_nl = end;
+			}
+		}
+		char *limit = next_nl;
+		char *cr = memchr(cur, '\r', (size_t)(limit - cur));
+		char *line_end = cr ? cr : limit;
+		size_t len = (size_t)(line_end - cur);
+
+		if (!len) {
+			cur = line_end + 1;
+			continue;
+		}
+
+		if (line_end == end) {
+			// Final line without trailing newline needs room for one additional NUL byte
+			char *linebuf = malloc(len + 1);
+			if (!linebuf) {
+				return false;
+			}
+			memcpy(linebuf, cur, len);
+			linebuf[len] = '\0';
+			if (linebuf[0] == '/') {
+				cur_db = load_process_path_line(s, linebuf, len);
+			} else {
+				load_process_kv_line(cur_db, linebuf, len);
+			}
+			free(linebuf);
+			break;
+		}
+
+		if (cur[0] == '/') {
+			cur_db = load_process_path_line(s, cur, len);
+		} else {
+			load_process_kv_line(cur_db, cur, len);
+		}
+		cur = line_end + 1;
 	}
-	if (ctx.line_begin < ctx.bufsz && ctx.state != STATE_NEWLINE) {
-		load_process_final_line(&ctx);
-	}
-	load_ctx_fini(&ctx);
-	return ret;
+	return true;
 }
 
 RZ_API bool sdb_text_load(Sdb *s, const char *file) {

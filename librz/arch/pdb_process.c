@@ -9,23 +9,29 @@
 #include "analysis_private.h"
 #include "../bin/pdb/pdb.h"
 
-static RzType *pdb_type_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type, char *name);
-static RzType *modifier_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type);
-static RzType *pointer_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type, char *name);
-static RzType *procedure_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type, char *name);
-static RzType *array_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type);
-static void arglist_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *arglist, RzPVector /*<RzCallableArg *>*/ *vec);
-static RzType *mfunction_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type_info, char *name);
-static RzType *onemethod_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type_info);
-static RzType *member_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type_info, char *name, ut64 *bitfield_width);
-static RzType *nest_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *t);
-static RzType *union_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type);
-static RzTypeUnionMember *union_member_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type_info);
-static RzType *class_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type);
-static RzTypeStructMember *class_member_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *t);
-static RzType *enum_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type);
+typedef struct {
+	const RzTypeDB *typedb;
+	RzPdbTpiStream *stream;
+	HtSP /*<RzType *>*/ *simple_type_cache;
+} PdbTypeParseCtx;
+
+static RzType *pdb_type_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type, char *name);
+static RzType *modifier_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type);
+static RzType *pointer_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type, char *name);
+static RzType *procedure_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type, char *name);
+static RzType *array_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type);
+static void arglist_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *arglist, RzPVector /*<RzCallableArg *>*/ *vec);
+static RzType *mfunction_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type_info, char *name);
+static RzType *onemethod_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type_info);
+static RzType *member_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type_info, char *name, ut64 *bitfield_width);
+static RzType *nest_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *t);
+static RzType *union_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type);
+static RzTypeUnionMember *union_member_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type_info);
+static RzType *class_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type);
+static RzTypeStructMember *class_member_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *t);
+static RzType *enum_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type);
 static RzTypeEnumCase *enumerate_parse(RzPdbTpiType *type);
-static RzType *pdb_simple_type_parse(const RzTypeDB *typedb, const RzPdbTpiType *type);
+static RzType *pdb_simple_type_parse(PdbTypeParseCtx *ctx, const RzPdbTpiType *type);
 
 static bool is_parsable_type(const RzPdbTpiType *t) {
 	const RzPDBTpiKind k = t->kind;
@@ -47,27 +53,40 @@ static char *create_type_name_from_offset(ut64 offset) {
 	return str;
 }
 
-static RzType *pdb_simple_type_parse(const RzTypeDB *typedb, const RzPdbTpiType *type) {
+static RzType *pdb_simple_type_parse(PdbTypeParseCtx *ctx, const RzPdbTpiType *type) {
 	rz_warn_if_fail(type->kind == TpiKind_SIMPLE_TYPE);
 	const Tpi_LF_SimpleType *simple_type = type->data;
+	if (!simple_type || !simple_type->type) {
+		return NULL;
+	}
+	if (ctx->simple_type_cache) {
+		bool found = false;
+		RzType *cached = ht_sp_find(ctx->simple_type_cache, simple_type->type, &found);
+		if (found) {
+			return cached ? rz_type_clone_shallow(cached) : NULL;
+		}
+	}
 	char *error_msg = NULL;
-	RzType *typ = rz_type_parse_string_single(typedb->parser, simple_type->type, &error_msg);
+	RzType *typ = rz_type_parse_string_single(ctx->typedb->parser, simple_type->type, &error_msg);
 	if (error_msg) {
 		RZ_LOG_ERROR("%s : Error parsing complex type member \"%s\" type:\n%s\n",
 			__FUNCTION__, simple_type->type, error_msg);
 		RZ_FREE(error_msg);
 	}
+	if (ctx->simple_type_cache && ht_sp_insert(ctx->simple_type_cache, simple_type->type, typ)) {
+		return typ ? rz_type_clone_shallow(typ) : NULL;
+	}
 	return typ;
 }
 
-static RzType *array_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type) {
-	rz_return_val_if_fail(type && stream && typedb, NULL);
+static RzType *array_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type) {
+	rz_return_val_if_fail(type && ctx->stream && ctx->typedb, NULL);
 	Tpi_LF_Array *lf_array = type->data;
-	RzPdbTpiType *element = rz_bin_pdb_get_type_by_index(stream, lf_array->element_type);
+	RzPdbTpiType *element = rz_bin_pdb_get_type_by_index(ctx->stream, lf_array->element_type);
 	if (!element) {
 		return NULL;
 	}
-	RzType *element_type = pdb_type_parse(typedb, stream, element, NULL);
+	RzType *element_type = pdb_type_parse(ctx, element, NULL);
 	if (!element_type) {
 		return NULL;
 	}
@@ -81,12 +100,12 @@ static RzType *array_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdb
 	return typ;
 }
 
-static RzType *modifier_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type) {
-	rz_return_val_if_fail(type && stream && typedb, NULL);
+static RzType *modifier_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type) {
+	rz_return_val_if_fail(type && ctx->stream && ctx->typedb, NULL);
 	Tpi_LF_Modifier *lf_modifier = type->data;
-	RzPdbTpiType *m_utype = rz_bin_pdb_get_type_by_index(stream, lf_modifier->modified_type);
+	RzPdbTpiType *m_utype = rz_bin_pdb_get_type_by_index(ctx->stream, lf_modifier->modified_type);
 	if (m_utype) {
-		RzType *typ = pdb_type_parse(typedb, stream, m_utype, NULL);
+		RzType *typ = pdb_type_parse(ctx, m_utype, NULL);
 		if (typ && lf_modifier->umodifier.const_) {
 			switch (typ->kind) {
 			case RZ_TYPE_KIND_IDENTIFIER:
@@ -105,17 +124,17 @@ static RzType *modifier_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, Rz
 }
 
 static RzType *pointer_parse(
-	const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type, char *name) {
-	rz_return_val_if_fail(type && typedb, NULL);
+	PdbTypeParseCtx *ctx, RzPdbTpiType *type, char *name) {
+	rz_return_val_if_fail(type && ctx->typedb, NULL);
 	Tpi_LF_Pointer *lf_pointer = type->data;
 	RzType *typ = RZ_NEW0(RzType);
 	if (!typ) {
 		goto error;
 	}
 	typ->kind = RZ_TYPE_KIND_POINTER;
-	RzPdbTpiType *p_utype = rz_bin_pdb_get_type_by_index(stream, lf_pointer->utype);
+	RzPdbTpiType *p_utype = rz_bin_pdb_get_type_by_index(ctx->stream, lf_pointer->utype);
 	if (p_utype) {
-		RzType *tmp = pdb_type_parse(typedb, stream, p_utype, name);
+		RzType *tmp = pdb_type_parse(ctx, p_utype, name);
 		if (!tmp) {
 			goto error;
 		}
@@ -127,16 +146,16 @@ error:
 	return NULL;
 }
 
-static void arglist_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *arglist, RzPVector /*<RzCallableArg *>*/ *vec) {
-	rz_return_if_fail(arglist && typedb && vec);
+static void arglist_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *arglist, RzPVector /*<RzCallableArg *>*/ *vec) {
+	rz_return_if_fail(arglist && ctx->typedb && vec);
 	Tpi_LF_Arglist *lf_arglist = arglist->data;
 	ut32 *ptr_types = lf_arglist->arg_type;
 	for (int i = 0; i < lf_arglist->count; i++) {
-		RzPdbTpiType *stype = rz_bin_pdb_get_type_by_index(stream, *ptr_types++);
+		RzPdbTpiType *stype = rz_bin_pdb_get_type_by_index(ctx->stream, *ptr_types++);
 		if (!stype) {
 			continue;
 		}
-		RzType *type = pdb_type_parse(typedb, stream, stype, NULL);
+		RzType *type = pdb_type_parse(ctx, stype, NULL);
 		if (!type) {
 			continue;
 		}
@@ -148,7 +167,9 @@ static void arglist_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbT
 }
 
 static RzType *procedure_parse(
-	const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type, char *name) {
+	PdbTypeParseCtx *ctx, RzPdbTpiType *type, char *name) {
+	const RzTypeDB *typedb = ctx->typedb;
+	RzPdbTpiStream *stream = ctx->stream;
 	rz_return_val_if_fail(type && stream && typedb, NULL);
 	Tpi_LF_Procedure *lf_procedure = type->data;
 	RzType *typ = RZ_NEW0(RzType);
@@ -170,7 +191,7 @@ static RzType *procedure_parse(
 	// parse return type
 	RzPdbTpiType *ret_type = rz_bin_pdb_get_type_by_index(stream, lf_procedure->return_type);
 	if (ret_type) {
-		typ->callable->ret = pdb_type_parse(typedb, stream, ret_type, name);
+		typ->callable->ret = pdb_type_parse(ctx, ret_type, name);
 		if (!typ->callable->ret) {
 			typ->callable->noret = true;
 		}
@@ -183,7 +204,7 @@ static RzType *procedure_parse(
 	}
 	RzPdbTpiType *arglist = rz_bin_pdb_get_type_by_index(stream, lf_procedure->arg_list);
 	if (arglist) {
-		arglist_parse(typedb, stream, arglist, typ->callable->args);
+		arglist_parse(ctx, arglist, typ->callable->args);
 	}
 	if (!rz_type_func_save((RzTypeDB *)typedb, callable)) {
 		// A callable with this name is already registered. PDB type graphs
@@ -203,7 +224,9 @@ static RzType *procedure_parse(
 	return typ;
 }
 
-static RzType *mfunction_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type_info, char *name) {
+static RzType *mfunction_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type_info, char *name) {
+	const RzTypeDB *typedb = ctx->typedb;
+	RzPdbTpiStream *stream = ctx->stream;
 	rz_return_val_if_fail(type_info && stream && typedb, NULL);
 	Tpi_LF_MFcuntion *lf_mfunction = type_info->data;
 	RzType *type = RZ_NEW0(RzType);
@@ -220,7 +243,7 @@ static RzType *mfunction_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, R
 	// parse return type
 	RzPdbTpiType *ret_type = rz_bin_pdb_get_type_by_index(stream, lf_mfunction->return_type);
 	if (ret_type) {
-		type->callable->ret = pdb_type_parse(typedb, stream, ret_type, name);
+		type->callable->ret = pdb_type_parse(ctx, ret_type, name);
 		if (!type->callable->ret) {
 			type->callable->noret = true;
 		}
@@ -233,7 +256,7 @@ static RzType *mfunction_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, R
 	}
 	RzPdbTpiType *arglist = rz_bin_pdb_get_type_by_index(stream, lf_mfunction->arglist);
 	if (arglist) {
-		arglist_parse(typedb, stream, arglist, type->callable->args);
+		arglist_parse(ctx, arglist, type->callable->args);
 	}
 	if (!rz_type_func_save((RzTypeDB *)typedb, callable)) {
 		// See procedure_parse(): rz_type_func_save() does not take ownership when
@@ -251,25 +274,25 @@ static RzType *mfunction_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, R
 }
 
 static RzType *onemethod_parse(
-	const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type_info) {
-	rz_return_val_if_fail(type_info && typedb, NULL);
+	PdbTypeParseCtx *ctx, RzPdbTpiType *type_info) {
+	rz_return_val_if_fail(type_info && ctx->typedb, NULL);
 	Tpi_LF_OneMethod *lf_onemethod = type_info->data;
 	char *name = rz_bin_pdb_get_type_name(type_info);
-	RzPdbTpiType *utype = rz_bin_pdb_get_type_by_index(stream, lf_onemethod->index);
+	RzPdbTpiType *utype = rz_bin_pdb_get_type_by_index(ctx->stream, lf_onemethod->index);
 	if (!utype) {
 		return NULL;
 	}
 	if (utype->kind == TpiKind_MFUNCTION) {
-		return mfunction_parse(typedb, stream, utype, name);
+		return mfunction_parse(ctx, utype, name);
 	}
 	return NULL;
 }
 
-static RzType *member_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type_info, char *name, ut64 *bitfield_width) {
-	rz_return_val_if_fail(type_info && typedb, NULL);
+static RzType *member_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type_info, char *name, ut64 *bitfield_width) {
+	rz_return_val_if_fail(type_info && ctx->typedb, NULL);
 	Tpi_LF_Member *lf_member = type_info->data;
 
-	RzPdbTpiType *utype = rz_bin_pdb_get_type_by_index(stream, lf_member->field_type);
+	RzPdbTpiType *utype = rz_bin_pdb_get_type_by_index(ctx->stream, lf_member->field_type);
 	if (!utype) {
 		return NULL;
 	}
@@ -284,23 +307,23 @@ static RzType *member_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPd
 		if (bitfield_width) {
 			*bitfield_width = lf_bitfield->length;
 		}
-		RzPdbTpiType *base = rz_bin_pdb_get_type_by_index(stream, lf_bitfield->base_type);
+		RzPdbTpiType *base = rz_bin_pdb_get_type_by_index(ctx->stream, lf_bitfield->base_type);
 		if (!base) {
 			return NULL;
 		}
-		return pdb_type_parse(typedb, stream, base, name);
+		return pdb_type_parse(ctx, base, name);
 	}
-	return pdb_type_parse(typedb, stream, utype, name);
+	return pdb_type_parse(ctx, utype, name);
 }
 
-static RzType *static_member_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type_info, char *name) {
-	rz_return_val_if_fail(type_info && typedb, NULL);
+static RzType *static_member_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type_info, char *name) {
+	rz_return_val_if_fail(type_info && ctx->typedb, NULL);
 	Tpi_LF_StaticMember *lf_stmember = type_info->data;
-	RzPdbTpiType *utype = rz_bin_pdb_get_type_by_index(stream, lf_stmember->field_type);
+	RzPdbTpiType *utype = rz_bin_pdb_get_type_by_index(ctx->stream, lf_stmember->field_type);
 	if (!utype) {
 		return NULL;
 	}
-	return pdb_type_parse(typedb, stream, utype, name);
+	return pdb_type_parse(ctx, utype, name);
 }
 
 static RzType *type_new_identify(const char *name, RzTypeIdentifierKind k) {
@@ -328,35 +351,34 @@ static RzTypeIdentifierKind iKind_from_bKind(RzBaseTypeKind k) {
 	return RZ_TYPE_IDENTIFIER_KIND_UNSPECIFIED;
 }
 
-static RzType *nest_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type_info) {
-	rz_return_val_if_fail(type_info && stream && typedb, NULL);
+static RzType *nest_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type_info) {
+	rz_return_val_if_fail(type_info && ctx->stream && ctx->typedb, NULL);
 	Tpi_LF_NestType *lf_nest = type_info->data;
-	RzPdbTpiType *utpi = rz_bin_pdb_get_type_by_index(stream, lf_nest->index);
+	RzPdbTpiType *utpi = rz_bin_pdb_get_type_by_index(ctx->stream, lf_nest->index);
 	if (!utpi) {
 		return NULL;
 	}
 	const char *uname = rz_bin_pdb_get_type_name(utpi);
 	if (uname) {
-		const RzBaseType *bt = rz_type_db_get_base_type(typedb, uname);
+		const RzBaseType *bt = rz_type_db_get_base_type(ctx->typedb, uname);
 		if (bt) {
 			return type_new_identify(bt->name, iKind_from_bKind(bt->kind));
 		}
 	}
 	// pdb_type_parse() already returns an owned type, so return it directly
 	// instead of cloning and leaking the original.
-	return pdb_type_parse(typedb, stream, utpi, NULL);
+	return pdb_type_parse(ctx, utpi, NULL);
 }
 
 /**
  * \brief Parses struct member
  *
- * \param typedb Types DB instance
- * \param stream TPI Stream
+ * \param ctx PDB type parsing context
  * \param t Current RzPdbTpiType (member)
  * \return RzTypeStructMember* parsed member, NULL if fail
  */
 static RzTypeStructMember *class_member_parse(
-	const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *t) {
+	PdbTypeParseCtx *ctx, RzPdbTpiType *t) {
 	rz_return_val_if_fail(t, NULL);
 	char *name = NULL;
 	ut64 offset = 0;
@@ -365,23 +387,23 @@ static RzTypeStructMember *class_member_parse(
 	switch (t->kind) {
 	case TpiKind_ONEMETHOD: {
 		name = rz_bin_pdb_get_type_name(t);
-		type = onemethod_parse(typedb, stream, t);
+		type = onemethod_parse(ctx, t);
 		break;
 	}
 	case TpiKind_MEMBER: {
 		offset = rz_bin_pdb_get_type_val(t);
 		name = rz_bin_pdb_get_type_name(t);
-		type = member_parse(typedb, stream, t, name, &bitfield_width);
+		type = member_parse(ctx, t, name, &bitfield_width);
 		break;
 	}
 	case TpiKind_STMEMBER: {
 		name = rz_bin_pdb_get_type_name(t);
-		type = static_member_parse(typedb, stream, t, name);
+		type = static_member_parse(ctx, t, name);
 		break;
 	}
 	case TpiKind_NESTTYPE: {
 		name = rz_bin_pdb_get_type_name(t);
-		type = nest_parse(typedb, stream, t);
+		type = nest_parse(ctx, t);
 		break;
 	}
 	case TpiKind_VBCLASS:
@@ -466,11 +488,12 @@ static RzType *create_rztype(RzPdbTpiType *type, RzTypeIdentifierKind kind, cons
 /**
  * \brief Parses structures into BaseType and saves them into hashtable
  *
- * \param t RzTypeDB instance
- * \param stream TPI Stream
+ * \param ctx PDB type parsing context
  * \param type Current type
  */
-static RzType *class_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type) {
+static RzType *class_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type) {
+	const RzTypeDB *typedb = ctx->typedb;
+	RzPdbTpiStream *stream = ctx->stream;
 	rz_return_val_if_fail(typedb && stream && type, NULL);
 
 	RzBaseType *base_type = NULL;
@@ -520,7 +543,7 @@ foreach_members:
 	rz_pvector_foreach (members, it) {
 		RzPdbTpiType *member_info = *it;
 		PDB_PROCESS_LF_INDEX;
-		RzTypeStructMember *struct_member = class_member_parse(typedb, stream, member_info);
+		RzTypeStructMember *struct_member = class_member_parse(ctx, member_info);
 		if (!struct_member) {
 			continue; // skip the failure
 		}
@@ -544,13 +567,12 @@ foreach_members:
 /**
  * \brief Parses union member
  *
- * \param typedb Types DB instance
- * \param stream TPI Stream
+ * \param ctx PDB type parsing context
  * \param type_info Current RzPdbTpiType (member)
  * \return RzTypeUnionMember* parsed member, NULL if fail
  */
-static RzTypeUnionMember *union_member_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type_info) {
-	rz_return_val_if_fail(type_info && stream && typedb, NULL);
+static RzTypeUnionMember *union_member_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type_info) {
+	rz_return_val_if_fail(type_info && ctx->stream && ctx->typedb, NULL);
 	char *name = NULL;
 	ut64 offset = 0;
 	ut64 bitfield_width = 0;
@@ -558,18 +580,18 @@ static RzTypeUnionMember *union_member_parse(const RzTypeDB *typedb, RzPdbTpiStr
 	switch (type_info->kind) {
 	case TpiKind_ONEMETHOD: {
 		name = rz_bin_pdb_get_type_name(type_info);
-		type = onemethod_parse(typedb, stream, type_info);
+		type = onemethod_parse(ctx, type_info);
 		break;
 	}
 	case TpiKind_MEMBER: {
 		offset = rz_bin_pdb_get_type_val(type_info);
 		name = rz_bin_pdb_get_type_name(type_info);
-		type = member_parse(typedb, stream, type_info, name, &bitfield_width);
+		type = member_parse(ctx, type_info, name, &bitfield_width);
 		break;
 	}
 	case TpiKind_NESTTYPE: {
 		name = rz_bin_pdb_get_type_name(type_info);
-		type = nest_parse(typedb, stream, type_info);
+		type = nest_parse(ctx, type_info);
 		break;
 	}
 	default:
@@ -598,11 +620,12 @@ cleanup:
 
 /**
  * \brief Parses union into BaseType and saves it into hashtable
- * \param typedb Types DB instance
- * \param stream TPI Stream
- * \param type_info Current RzPdbTpiType (enum case)
+ * \param ctx PDB type parsing context
+ * \param type Current RzPdbTpiType
  */
-static RzType *union_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type) {
+static RzType *union_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type) {
+	const RzTypeDB *typedb = ctx->typedb;
+	RzPdbTpiStream *stream = ctx->stream;
 	rz_return_val_if_fail(typedb && stream && type, NULL);
 
 	RzBaseType *base_type = NULL;
@@ -652,7 +675,7 @@ foreach_members:
 	rz_pvector_foreach (members, it) {
 		RzPdbTpiType *member_info = *it;
 		PDB_PROCESS_LF_INDEX;
-		RzTypeUnionMember *union_member = union_member_parse(typedb, stream, member_info);
+		RzTypeUnionMember *union_member = union_member_parse(ctx, member_info);
 		if (!union_member) {
 			continue; // skip the failure
 		}
@@ -697,11 +720,12 @@ cleanup:
 /**
  * \brief Parses enum into BaseType and saves it into SDB
  *
- * \param t RzTypeDB instance
- * \param stream TPI Stream
+ * \param ctx PDB type parsing context
  * \param type Current type
  */
-static RzType *enum_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type) {
+static RzType *enum_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type) {
+	const RzTypeDB *typedb = ctx->typedb;
+	RzPdbTpiStream *stream = ctx->stream;
 	rz_return_val_if_fail(typedb && type, NULL);
 	Tpi_LF_Enum *lf_enum = type->data;
 	// assert all member functions we need info from
@@ -734,7 +758,7 @@ static RzType *enum_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbT
 			rz_type_base_type_free(base_type);
 			return NULL;
 		}
-		RzType *btype = pdb_type_parse(typedb, stream, utype, NULL);
+		RzType *btype = pdb_type_parse(ctx, utype, NULL);
 		if (!btype) {
 			rz_type_base_type_free(base_type);
 			return NULL;
@@ -777,26 +801,26 @@ foreach_members:
 	return base_type->type ? rz_type_clone(base_type->type) : NULL;
 }
 
-static RzType *pdb_type_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type, char *name) {
+static RzType *pdb_type_parse(PdbTypeParseCtx *ctx, RzPdbTpiType *type, char *name) {
 	switch (type->kind) {
 	case TpiKind_SIMPLE_TYPE:
-		return pdb_simple_type_parse(typedb, type);
+		return pdb_simple_type_parse(ctx, type);
 	case TpiKind_CLASS:
-		return class_parse(typedb, stream, type);
+		return class_parse(ctx, type);
 	case TpiKind_UNION:
-		return union_parse(typedb, stream, type);
+		return union_parse(ctx, type);
 	case TpiKind_ENUM:
-		return enum_parse(typedb, stream, type);
+		return enum_parse(ctx, type);
 	case TpiKind_MODIFIER:
-		return modifier_parse(typedb, stream, type);
+		return modifier_parse(ctx, type);
 	case TpiKind_ARRAY:
-		return array_parse(typedb, stream, type);
+		return array_parse(ctx, type);
 	case TpiKind_POINTER:
-		return pointer_parse(typedb, stream, type, name);
+		return pointer_parse(ctx, type, name);
 	case TpiKind_PROCEDURE:
-		return procedure_parse(typedb, stream, type, name);
+		return procedure_parse(ctx, type, name);
 	case TpiKind_MFUNCTION:
-		return mfunction_parse(typedb, stream, type, name);
+		return mfunction_parse(ctx, type, name);
 	case TpiKind_BITFIELD:
 	case TpiKind_BCLASS:
 	case TpiKind_FILEDLIST:
@@ -833,7 +857,12 @@ static RzType *pdb_type_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, Rz
  */
 RZ_API RzType *rz_type_db_pdb_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type) {
 	rz_return_val_if_fail(typedb && type, NULL);
-	return pdb_type_parse(typedb, stream, type, NULL);
+	PdbTypeParseCtx ctx = {
+		.typedb = typedb,
+		.stream = stream,
+		.simple_type_cache = NULL,
+	};
+	return pdb_type_parse(&ctx, type, NULL);
 }
 
 /**
@@ -854,6 +883,12 @@ RZ_API void rz_type_db_pdb_load(const RzTypeDB *typedb, const RzPdb *pdb) {
 		return;
 	}
 
+	PdbTypeParseCtx ctx = {
+		.typedb = typedb,
+		.stream = stream,
+		.simple_type_cache = ht_sp_new(HT_STR_DUP, NULL, (HtSPFreeValue)rz_type_free),
+	};
+
 	RBIter it;
 	RzPdbTpiType *type;
 	rz_rbtree_foreach (stream->types, it, type, RzPdbTpiType, rb) {
@@ -862,7 +897,8 @@ RZ_API void rz_type_db_pdb_load(const RzTypeDB *typedb, const RzPdb *pdb) {
 			// The base type itself is saved into the typedb during parsing, so
 			// this returned clone is not needed here and must be freed, otherwise
 			// one type tree leaks for every parsable type in the PDB.
-			rz_type_free(rz_type_db_pdb_parse(typedb, stream, type));
+			rz_type_free(pdb_type_parse(&ctx, type, NULL));
 		}
 	}
+	ht_sp_free(ctx.simple_type_cache);
 }

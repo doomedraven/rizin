@@ -2291,6 +2291,7 @@ typedef struct {
 	RzSerializeAnalysisVarParser var_parser;
 	RzKeyParser *storage_parser;
 	RzKeyParser *piece_parser;
+	HtSP /*<RzType *>*/ *type_cache; ///< Optional cache mapping C type string to parsed RzType (NULL value caches parse failure)
 } RzSerializeAnalysisFunctionLoadCtx;
 
 RZ_API void rz_serialize_analysis_case_op_save(RZ_NONNULL PJ *j, RZ_NONNULL RzAnalysisCaseOp *op);

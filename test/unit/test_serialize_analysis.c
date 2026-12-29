@@ -1528,17 +1528,256 @@ bool test_analysis_load() {
 	mu_end;
 }
 
+static int check_bb_rbtree_node(const RBNode *node, bool *has_prev, ut64 *prev_addr, bool *ok) {
+	if (!node) {
+		return 1;
+	}
+	const RzAnalysisBlock *block = container_of(node, const RzAnalysisBlock, _rb);
+	if (node->red) {
+		if ((node->child[0] && node->child[0]->red) || (node->child[1] && node->child[1]->red)) {
+			*ok = false;
+			return -1;
+		}
+	}
+	int left_bh = check_bb_rbtree_node(node->child[0], has_prev, prev_addr, ok);
+	if (!*ok) {
+		return -1;
+	}
+	if (*has_prev && block->addr <= *prev_addr) {
+		*ok = false;
+		return -1;
+	}
+	*has_prev = true;
+	*prev_addr = block->addr;
+	int right_bh = check_bb_rbtree_node(node->child[1], has_prev, prev_addr, ok);
+	if (!*ok || left_bh != right_bh) {
+		*ok = false;
+		return -1;
+	}
+	ut64 expected_max_end = block->addr + block->size;
+	if (node->child[0]) {
+		ut64 child_end = container_of(node->child[0], const RzAnalysisBlock, _rb)->_max_end;
+		if (child_end > expected_max_end) {
+			expected_max_end = child_end;
+		}
+	}
+	if (node->child[1]) {
+		ut64 child_end = container_of(node->child[1], const RzAnalysisBlock, _rb)->_max_end;
+		if (child_end > expected_max_end) {
+			expected_max_end = child_end;
+		}
+	}
+	if (block->_max_end != expected_max_end) {
+		*ok = false;
+		return -1;
+	}
+	return left_bh + (node->red ? 0 : 1);
+}
+
+bool test_analysis_blocks_bulk_load_invariants() {
+	static const size_t counts[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 31, 32, 63, 64, 127, 128, 255 };
+	for (size_t ci = 0; ci < RZ_ARRAY_SIZE(counts); ci++) {
+		size_t n = counts[ci];
+		Sdb *db = sdb_new0();
+		for (size_t i = 0; i < n; i++) {
+			char key[32];
+			char val[128];
+			ut64 addr = 0x1000 + (ut64)i * 0x20;
+			// Vary sizes including overlapping intervals to exercise _max_end propagation
+			ut64 size = (i % 7 == 0) ? 0x100 : 0x10;
+			rz_strf(key, "0x%" PFMT64x, addr);
+			rz_strf(val, "{\"size\":%" PFMT64u ",\"ninstr\":2,\"op_pos\":[4]}", size);
+			sdb_set(db, key, val);
+		}
+
+		RzAnalysis *analysis = rz_analysis_new(NULL);
+		bool succ = rz_serialize_analysis_blocks_load(db, analysis, NULL);
+		sdb_free(db);
+		mu_assert_true(succ, "bulk blocks load succeeded");
+
+		if (n == 0) {
+			mu_assert_null(analysis->bb_tree, "empty load leaves NULL bb_tree");
+		} else {
+			mu_assert_notnull(analysis->bb_tree, "non-empty bb_tree");
+			mu_assert_false(analysis->bb_tree->red, "RB-tree root must be black");
+			bool has_prev = false;
+			ut64 prev_addr = 0;
+			bool ok = true;
+			int bh = check_bb_rbtree_node(analysis->bb_tree, &has_prev, &prev_addr, &ok);
+			mu_assert_true(ok && bh > 0, "RB-tree and _max_end invariants hold");
+
+			// Verify lookup, interval query, and subsequent insert/delete on bulk-built tree
+			RzAnalysisBlock *first = rz_analysis_get_block_at(analysis, 0x1000);
+			mu_assert_notnull(first, "lookup first bulk-loaded block");
+			mu_assert_eq(first->op_pos_size, 1, "op_pos_size preserved without default alloc");
+			mu_assert_eq(first->op_pos[0], 4, "op_pos[0] preserved");
+
+			RzList *in_blocks = rz_analysis_get_blocks_in(analysis, 0x1050);
+			mu_assert_notnull(in_blocks, "interval query on bulk-built tree");
+			mu_assert_true(rz_list_length(in_blocks) >= 1, "overlapping block found via _max_end");
+			rz_list_free(in_blocks);
+
+			RzAnalysisBlock *extra = rz_analysis_create_block(analysis, 0x90000, 0x10);
+			mu_assert_notnull(extra, "insert into bulk-built RB-tree succeeds");
+			rz_analysis_block_unref(extra);
+			mu_assert_null(rz_analysis_get_block_at(analysis, 0x90000), "delete from bulk-built RB-tree succeeds");
+
+			has_prev = false;
+			prev_addr = 0;
+			ok = true;
+			bh = check_bb_rbtree_node(analysis->bb_tree, &has_prev, &prev_addr, &ok);
+			mu_assert_true(ok && bh > 0, "RB-tree invariants hold after post-load insert+delete");
+		}
+		assert_block_invariants(analysis);
+		rz_analysis_free(analysis);
+	}
+
+	// Duplicate block addresses encoded with distinct string spellings must fail cleanly with no leaks
+	{
+		Sdb *db = sdb_new0();
+		sdb_set(db, "0x10", "{\"size\":16}");
+		sdb_set(db, "16", "{\"size\":32}");
+		RzAnalysis *analysis = rz_analysis_new(NULL);
+		bool succ = rz_serialize_analysis_blocks_load(db, analysis, NULL);
+		mu_assert_false(succ, "reject duplicate block addresses in bulk load");
+		mu_assert_null(analysis->bb_tree, "failed bulk load leaves bb_tree empty");
+		sdb_free(db);
+		rz_analysis_free(analysis);
+	}
+
+	// Non-empty bb_tree fallback path still works cleanly
+	{
+		Sdb *db = sdb_new0();
+		sdb_set(db, "0x200", "{\"size\":16}");
+		RzAnalysis *analysis = rz_analysis_new(NULL);
+		mu_assert_notnull(rz_analysis_create_block(analysis, 0x100, 16), "pre-existing block");
+		bool succ = rz_serialize_analysis_blocks_load(db, analysis, NULL);
+		mu_assert_true(succ, "fallback load into non-empty bb_tree succeeds");
+		mu_assert_notnull(rz_analysis_get_block_at(analysis, 0x100), "pre-existing block kept");
+		mu_assert_notnull(rz_analysis_get_block_at(analysis, 0x200), "fallback loaded block present");
+		assert_block_invariants(analysis);
+		sdb_free(db);
+		rz_analysis_free(analysis);
+	}
+	mu_end;
+}
+
+bool test_analysis_var_load_type_cache() {
+	RzAnalysis *analysis = rz_analysis_new(NULL);
+	rz_analysis_use(analysis, "x86");
+	rz_analysis_set_bits(analysis, 64);
+	rz_type_db_init(analysis->typedb, TEST_BUILD_TYPES_DIR, "x86", 64, "linux");
+
+	char *errmsg = NULL;
+	mu_assert_eq(rz_type_parse_string(analysis->typedb, "struct cached_s { int a; }; typedef struct cached_s *cached_ptr_t; typedef void (*cached_fp_t)(int a);", &errmsg), 0, "register custom struct and typedef");
+	free(errmsg);
+
+	Sdb *db = sdb_new0();
+	sdb_set(db, "0x1000",
+		"{\"name\":\"fcn_a\",\"bits\":64,\"type\":1,\"stack\":0,\"maxstack\":0,\"ninstr\":0,\"bp_frame\":true,\"bbs\":[],"
+		"\"vars\":["
+		"{\"name\":\"v_i64_1\",\"type\":\"int64_t\",\"storage\":{\"type\":\"stack\",\"stack\":-8}},"
+		"{\"name\":\"v_i64_2\",\"type\":\"int64_t\",\"storage\":{\"type\":\"stack\",\"stack\":-16}},"
+		"{\"name\":\"v_cstr_1\",\"type\":\"const char *\",\"storage\":{\"type\":\"stack\",\"stack\":-24}},"
+		"{\"name\":\"v_td_1\",\"type\":\"cached_ptr_t\",\"storage\":{\"type\":\"stack\",\"stack\":-32}},"
+		"{\"name\":\"v_arr_1\",\"type\":\"int [4]\",\"storage\":{\"type\":\"stack\",\"stack\":-48}},"
+		"{\"name\":\"v_fp_1\",\"type\":\"cached_fp_t\",\"storage\":{\"type\":\"stack\",\"stack\":-56}},"
+		"{\"name\":\"v_bad_1\",\"type\":\"struct )\",\"storage\":{\"type\":\"stack\",\"stack\":-64}},"
+		"{\"name\":\"v_bad_2\",\"type\":\"struct )\",\"storage\":{\"type\":\"stack\",\"stack\":-72}}"
+		"]}");
+	sdb_set(db, "0x2000",
+		"{\"name\":\"fcn_b\",\"bits\":64,\"type\":1,\"stack\":0,\"maxstack\":0,\"ninstr\":0,\"bp_frame\":true,\"bbs\":[],"
+		"\"vars\":["
+		"{\"name\":\"v_i64_3\",\"type\":\"int64_t\",\"storage\":{\"type\":\"reg\",\"reg\":\"rdi\"}},"
+		"{\"name\":\"v_cstr_2\",\"type\":\"const char *\",\"storage\":{\"type\":\"reg\",\"reg\":\"rsi\"}},"
+		"{\"name\":\"v_td_2\",\"type\":\"cached_ptr_t\",\"storage\":{\"type\":\"reg\",\"reg\":\"rdx\"}},"
+		"{\"name\":\"v_arr_2\",\"type\":\"int [4]\",\"storage\":{\"type\":\"stack\",\"stack\":-32}},"
+		"{\"name\":\"v_fp_2\",\"type\":\"cached_fp_t\",\"storage\":{\"type\":\"reg\",\"reg\":\"rcx\"}},"
+		"{\"name\":\"v_bad_3\",\"type\":\"struct )\",\"storage\":{\"type\":\"stack\",\"stack\":-8}}"
+		"]}");
+
+	bool succ = rz_serialize_analysis_functions_load(db, analysis, NULL);
+	sdb_free(db);
+	mu_assert_true(succ, "functions load with repeated and invalid var types succeeds");
+
+	RzAnalysisFunction *fa = rz_analysis_get_function_at(analysis, 0x1000);
+	RzAnalysisFunction *fb = rz_analysis_get_function_at(analysis, 0x2000);
+	mu_assert_notnull(fa, "fcn_a loaded");
+	mu_assert_notnull(fb, "fcn_b loaded");
+	mu_assert_eq(rz_pvector_len(&fa->vars), 6, "fcn_a loaded 6 valid vars and skipped 2 invalid");
+	mu_assert_eq(rz_pvector_len(&fb->vars), 5, "fcn_b loaded 5 valid vars and skipped 1 invalid");
+
+	RzAnalysisVar *va_i64 = rz_analysis_function_get_var_byname(fa, "v_i64_2");
+	RzAnalysisVar *vb_i64 = rz_analysis_function_get_var_byname(fb, "v_i64_3");
+	mu_assert_notnull(va_i64, "v_i64_2");
+	mu_assert_notnull(vb_i64, "v_i64_3");
+	mu_assert_true(rz_types_equal(va_i64->type, vb_i64->type), "cached int64_t parity");
+	mu_assert_ptrneq(va_i64->type, vb_i64->type, "each var owns distinct RzType");
+
+	RzAnalysisVar *va_cstr = rz_analysis_function_get_var_byname(fa, "v_cstr_1");
+	RzAnalysisVar *vb_cstr = rz_analysis_function_get_var_byname(fb, "v_cstr_2");
+	mu_assert_notnull(va_cstr, "v_cstr_1");
+	mu_assert_notnull(vb_cstr, "v_cstr_2");
+	mu_assert_eq(vb_cstr->type->kind, RZ_TYPE_KIND_POINTER, "cached const char * pointer");
+	mu_assert_true(vb_cstr->type->pointer.type->identifier.is_const, "cached const qualifier preserved");
+	mu_assert_true(rz_types_equal(va_cstr->type, vb_cstr->type), "cached const char * parity");
+
+	RzAnalysisVar *va_td = rz_analysis_function_get_var_byname(fa, "v_td_1");
+	RzAnalysisVar *vb_td = rz_analysis_function_get_var_byname(fb, "v_td_2");
+	mu_assert_notnull(va_td, "v_td_1");
+	mu_assert_notnull(vb_td, "v_td_2");
+	mu_assert_true(rz_types_equal(va_td->type, vb_td->type), "cached typedef parity");
+
+	RzAnalysisVar *va_arr = rz_analysis_function_get_var_byname(fa, "v_arr_1");
+	RzAnalysisVar *vb_arr = rz_analysis_function_get_var_byname(fb, "v_arr_2");
+	mu_assert_notnull(va_arr, "v_arr_1");
+	mu_assert_notnull(vb_arr, "v_arr_2");
+	mu_assert_eq(vb_arr->type->kind, RZ_TYPE_KIND_ARRAY, "cached array kind");
+	mu_assert_eq(vb_arr->type->array.count, 4, "cached array count");
+	mu_assert_true(rz_types_equal(va_arr->type, vb_arr->type), "cached array parity");
+
+	RzAnalysisVar *va_fp = rz_analysis_function_get_var_byname(fa, "v_fp_1");
+	RzAnalysisVar *vb_fp = rz_analysis_function_get_var_byname(fb, "v_fp_2");
+	mu_assert_notnull(va_fp, "v_fp_1");
+	mu_assert_notnull(vb_fp, "v_fp_2");
+	mu_assert_eq(va_fp->type->kind, RZ_TYPE_KIND_IDENTIFIER, "cached func ptr typedef kind");
+	mu_assert_streq(vb_fp->type->identifier.name, "cached_fp_t", "cached func ptr typedef name");
+	mu_assert_true(rz_types_equal(va_fp->type, vb_fp->type), "cached function pointer typedef parity");
+
+	// Direct rz_serialize_analysis_var_load with ctx.type_cache == NULL remains compatible
+	RzSerializeAnalysisFunctionLoadCtx uncached_ctx = {
+		.analysis = analysis,
+		.var_parser = rz_serialize_analysis_var_parser_new(),
+		.storage_parser = rz_serialize_analysis_var_storage_parser_new(),
+		.type_cache = NULL,
+	};
+	char *var_json_str = strdup("{\"name\":\"v_uncached\",\"type\":\"uint64_t\",\"storage\":{\"type\":\"stack\",\"stack\":-64}}");
+	RzJson *var_json = rz_json_parse(var_json_str);
+	RzAnalysisVar *v_uncached = rz_serialize_analysis_var_load(&uncached_ctx, fb, var_json);
+	rz_json_free(var_json);
+	free(var_json_str);
+	rz_serialize_analysis_var_parser_free(uncached_ctx.var_parser);
+	rz_key_parser_free(uncached_ctx.storage_parser);
+	mu_assert_notnull(v_uncached, "direct var load with NULL type_cache succeeds");
+	mu_assert_true(rz_type_atomic_str_eq(analysis->typedb, v_uncached->type, "uint64_t"), "uncached var type");
+
+	rz_analysis_free(analysis);
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_analysis_switch_op_save);
 	mu_run_test(test_analysis_switch_op_load);
 	mu_run_test(test_analysis_block_save);
 	mu_run_test(test_analysis_block_load);
+	mu_run_test(test_analysis_blocks_bulk_load_invariants);
 	mu_run_test(test_analysis_function_save);
 	mu_run_test(test_analysis_function_load);
 	mu_run_test(test_analysis_function_noreturn_save);
 	mu_run_test(test_analysis_function_noreturn_load);
 	mu_run_test(test_analysis_var_save);
 	mu_run_test(test_analysis_var_load);
+	mu_run_test(test_analysis_var_load_type_cache);
 	mu_run_test(test_analysis_xrefs_save);
 	mu_run_test(test_analysis_xrefs_load);
 	mu_run_test(test_analysis_xrefs_load_unmapped_io);

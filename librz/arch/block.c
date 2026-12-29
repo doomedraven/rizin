@@ -42,7 +42,7 @@ RZ_API void rz_analysis_block_ref(RzAnalysisBlock *bb) {
 
 #define DFLT_NINSTR 3
 
-static RzAnalysisBlock *block_new(RzAnalysis *a, ut64 addr, ut64 size) {
+static RzAnalysisBlock *block_new(RzAnalysis *a, ut64 addr, ut64 size, bool alloc_default_op_pos) {
 	RzAnalysisBlock *block = RZ_NEW0(RzAnalysisBlock);
 	if (!block) {
 		return NULL;
@@ -53,8 +53,10 @@ static RzAnalysisBlock *block_new(RzAnalysis *a, ut64 addr, ut64 size) {
 	block->ref = 1;
 	block->jump = UT64_MAX;
 	block->fail = UT64_MAX;
-	block->op_pos = RZ_NEWS0(ut16, DFLT_NINSTR);
-	block->op_pos_size = DFLT_NINSTR;
+	if (alloc_default_op_pos) {
+		block->op_pos = RZ_NEWS0(ut16, DFLT_NINSTR);
+		block->op_pos_size = DFLT_NINSTR;
+	}
 	block->sp_entry = ST32_MAX;
 	rz_vector_init(&block->sp_delta, sizeof(st16), NULL, NULL);
 	block->cmpval = UT64_MAX;
@@ -77,6 +79,99 @@ static void block_free(RzAnalysisBlock *block) {
 	rz_vector_fini(&block->sp_delta);
 	free(block->parent_reg_arena);
 	free(block);
+}
+
+/**
+ * \brief Allocate an RzAnalysisBlock without inserting it into \p analysis->bb_tree.
+ * \param analysis Owning RzAnalysis instance.
+ * \param addr Start address of the block.
+ * \param size Size of the block in bytes.
+ * \param alloc_default_op_pos Whether to preallocate the default op_pos array.
+ * \return Newly allocated block (ref=1), or NULL on allocation failure.
+ */
+RZ_IPI RZ_OWN RzAnalysisBlock *rz_analysis_block_new_raw(RZ_NONNULL RzAnalysis *analysis, ut64 addr, ut64 size, bool alloc_default_op_pos) {
+	rz_return_val_if_fail(analysis, NULL);
+	return block_new(analysis, addr, size, alloc_default_op_pos);
+}
+
+/**
+ * \brief Free an RzAnalysisBlock that has not been inserted into \p analysis->bb_tree.
+ */
+RZ_IPI void rz_analysis_block_free_raw(RZ_NULLABLE RzAnalysisBlock *block) {
+	block_free(block);
+}
+
+static int bb_ptr_addr_cmp(const void *a, const void *b) {
+	const RzAnalysisBlock *ba = *(const RzAnalysisBlock *const *)a;
+	const RzAnalysisBlock *bb = *(const RzAnalysisBlock *const *)b;
+	if (ba->addr < bb->addr) {
+		return -1;
+	}
+	if (ba->addr > bb->addr) {
+		return 1;
+	}
+	return 0;
+}
+
+static RBNode *build_bb_rbtree(RzAnalysisBlock **blocks, size_t lo, size_t hi, size_t depth, size_t max_depth) {
+	if (lo >= hi) {
+		return NULL;
+	}
+	size_t mid = lo + (hi - lo) / 2;
+	RzAnalysisBlock *block = blocks[mid];
+	RBNode *node = &block->_rb;
+	node->child[0] = build_bb_rbtree(blocks, lo, mid, depth + 1, max_depth);
+	node->child[1] = build_bb_rbtree(blocks, mid + 1, hi, depth + 1, max_depth);
+	// Color only the deepest partial leaf layer red (never the root) so every
+	// root-to-NULL path has equal black-height and no two red nodes are adjacent.
+	node->red = (depth == max_depth && depth > 0);
+	ut64 max_end = block->addr + block->size;
+	if (node->child[0]) {
+		ut64 child_end = unwrap(node->child[0])->_max_end;
+		if (child_end > max_end) {
+			max_end = child_end;
+		}
+	}
+	if (node->child[1]) {
+		ut64 child_end = unwrap(node->child[1])->_max_end;
+		if (child_end > max_end) {
+			max_end = child_end;
+		}
+	}
+	block->_max_end = max_end;
+	return node;
+}
+
+/**
+ * \brief Bulk-insert \p count raw basic blocks into an empty \p analysis->bb_tree.
+ *
+ * Sorts \p blocks by address, rejects duplicates, and constructs a balanced
+ * augmented RB-tree in O(N) after sorting with a single bottom-up _max_end pass.
+ *
+ * \param analysis Target RzAnalysis whose bb_tree must be empty.
+ * \param blocks Array of raw blocks (sorted in-place on entry).
+ * \param count Number of elements in \p blocks.
+ * \return true on success (ownership transferred to bb_tree), false on duplicate address.
+ */
+RZ_IPI bool rz_analysis_blocks_bulk_insert(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisBlock **blocks, size_t count) {
+	rz_return_val_if_fail(analysis && !analysis->bb_tree && (!count || blocks), false);
+	if (!count) {
+		return true;
+	}
+	if (count > 1) {
+		qsort(blocks, count, sizeof(*blocks), bb_ptr_addr_cmp);
+		for (size_t i = 1; i < count; i++) {
+			if (blocks[i]->addr == blocks[i - 1]->addr) {
+				return false;
+			}
+		}
+	}
+	size_t max_depth = 0;
+	for (size_t n = count; n > 1; n >>= 1) {
+		max_depth++;
+	}
+	analysis->bb_tree = build_bb_rbtree(blocks, 0, count, 0, max_depth);
+	return true;
 }
 
 void __block_free_rb(RBNode *node, void *user) {
@@ -172,7 +267,7 @@ RZ_API RzAnalysisBlock *rz_analysis_create_block(RzAnalysis *analysis, ut64 addr
 	if (rz_analysis_get_block_at(analysis, addr)) {
 		return NULL;
 	}
-	RzAnalysisBlock *block = block_new(analysis, addr, size);
+	RzAnalysisBlock *block = block_new(analysis, addr, size, true);
 	if (!block) {
 		return NULL;
 	}
@@ -263,7 +358,7 @@ RZ_API RzAnalysisBlock *rz_analysis_block_split(RzAnalysisBlock *bbi, ut64 addr)
 	}
 
 	// create the second block
-	RzAnalysisBlock *bb = block_new(analysis, addr, bbi->addr + bbi->size - addr);
+	RzAnalysisBlock *bb = block_new(analysis, addr, bbi->addr + bbi->size - addr, true);
 	if (!bb) {
 		return NULL;
 	}
@@ -707,16 +802,22 @@ RZ_API void rz_analysis_block_update_hash(RzAnalysisBlock *block) {
 	if (!block->analysis->iob.read_at) {
 		return;
 	}
-	ut8 *buf = malloc(block->size);
-	if (!buf) {
-		return;
+	ut8 stack_buf[256];
+	ut8 *buf = stack_buf;
+	ut8 *heap_buf = NULL;
+	if (block->size > sizeof(stack_buf)) {
+		heap_buf = malloc(block->size);
+		if (!heap_buf) {
+			return;
+		}
+		buf = heap_buf;
 	}
 	if (!block->analysis->iob.read_at(block->analysis->iob.io, block->addr, buf, block->size)) {
-		free(buf);
+		free(heap_buf);
 		return;
 	}
 	block->bbhash = rz_hash_xxhash(buf, block->size);
-	free(buf);
+	free(heap_buf);
 }
 
 typedef struct {

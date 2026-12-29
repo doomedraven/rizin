@@ -80,21 +80,37 @@ void c_parser_state_free_keep_ht(CParserState *state) {
 }
 
 void c_parser_state_reset_keep_ht(CParserState *state) {
-	rz_strbuf_free(state->debug);
-	rz_strbuf_free(state->warnings);
-	rz_strbuf_free(state->errors);
-	// Initializing error/warning/debug messages buffers
-	state->errors = rz_strbuf_new("");
-	state->warnings = rz_strbuf_new("");
-	state->debug = rz_strbuf_new("");
+	// Reset error/warning/debug messages buffers in-place to avoid heap churn on every parse
+	rz_strbuf_fini(state->debug);
+	rz_strbuf_init(state->debug);
+	rz_strbuf_fini(state->warnings);
+	rz_strbuf_init(state->warnings);
+	rz_strbuf_fini(state->errors);
+	rz_strbuf_init(state->errors);
 	return;
 }
 
 struct rz_type_parser_t {
 	CParserState *state;
 	RzTypeDB *typedb; ///< Owner of the hashtables in state, its pending loads are applied before parsing
+	TSParser *ts_parser; ///< Reusable tree-sitter C parser instance (lazily initialized)
 	bool owns_hts; ///< True when parser created its own types/callables hash tables
 };
+
+static TSParser *parser_get_ts_parser(RZ_NONNULL RzTypeParser *parser) {
+	if (!parser->ts_parser) {
+		TSParser *tsparser = ts_parser_new();
+		if (!tsparser) {
+			return NULL;
+		}
+		if (!ts_parser_set_language(tsparser, tree_sitter_c())) {
+			ts_parser_delete(tsparser);
+			return NULL;
+		}
+		parser->ts_parser = tsparser;
+	}
+	return parser->ts_parser;
+}
 
 /**
  * \brief Sets the RzTypeDB whose hashtables the parser uses
@@ -156,6 +172,9 @@ RZ_API RZ_OWN RzTypeParser *rz_type_parser_init(HtSP *types, HtSP *callables) {
  * \brief Frees the instance of the C type parser without destroying external hashtables
  */
 RZ_API void rz_type_parser_free(RZ_NONNULL RzTypeParser *parser) {
+	if (parser->ts_parser) {
+		ts_parser_delete(parser->ts_parser);
+	}
 	if (parser->owns_hts) {
 		c_parser_state_free(parser->state);
 	} else {
@@ -169,17 +188,44 @@ RZ_API void rz_type_parser_free(RZ_NONNULL RzTypeParser *parser) {
  * \brief Frees the instance of the C type parser and destroy the hashtables
  */
 RZ_API void rz_type_parser_free_purge(RZ_NONNULL RzTypeParser *parser) {
+	if (parser->ts_parser) {
+		ts_parser_delete(parser->ts_parser);
+	}
 	c_parser_state_free(parser->state);
 	free(parser);
 }
 
-static int type_parse_string(CParserState *state, const char *code, char **error_msg) {
-	// Create a parser.
-	TSParser *parser = ts_parser_new();
-	// Set the parser's language (C in this case)
-	ts_parser_set_language(parser, tree_sitter_c());
+static int type_parse_string(CParserState *state, RZ_NULLABLE TSParser *reusable_ts_parser, const char *code, char **error_msg) {
+	TSParser *parser = reusable_ts_parser;
+	bool owns_parser = false;
+	if (!parser) {
+		// Create a parser.
+		parser = ts_parser_new();
+		if (!parser) {
+			return -1;
+		}
+		// Set the parser's language (C in this case)
+		if (!ts_parser_set_language(parser, tree_sitter_c())) {
+			ts_parser_delete(parser);
+			return -1;
+		}
+		owns_parser = true;
+	}
 
-	TSTree *tree = ts_parser_parse_string(parser, NULL, code, strlen(code));
+	size_t code_len = strlen(code);
+	if (code_len > UINT32_MAX) {
+		if (owns_parser) {
+			ts_parser_delete(parser);
+		}
+		return -1;
+	}
+	TSTree *tree = ts_parser_parse_string(parser, NULL, code, (uint32_t)code_len);
+	if (!tree) {
+		if (owns_parser) {
+			ts_parser_delete(parser);
+		}
+		return -1;
+	}
 
 	// Get the root node of the syntax tree.
 	TSNode root_node = ts_tree_root_node(tree);
@@ -187,7 +233,9 @@ static int type_parse_string(CParserState *state, const char *code, char **error
 	if (!root_node_child_count) {
 		parser_warning(state, "Root node is empty!\n");
 		ts_tree_delete(tree);
-		ts_parser_delete(parser);
+		if (owns_parser) {
+			ts_parser_delete(parser);
+		}
 		return 0;
 	}
 
@@ -248,7 +296,9 @@ static int type_parse_string(CParserState *state, const char *code, char **error
 	// After everything parsed, we should preserve the base type database
 	// And the state of the parser - anonymous structs, forward declarations, etc
 	ts_tree_delete(tree);
-	ts_parser_delete(parser);
+	if (owns_parser) {
+		ts_parser_delete(parser);
+	}
 	return result;
 }
 
@@ -261,7 +311,7 @@ static int type_parse_string(CParserState *state, const char *code, char **error
  */
 RZ_API int rz_type_parse_string_stateless(RzTypeParser *parser, const char *code, char **error_msg) {
 	parser_load_pending(parser);
-	return type_parse_string(parser->state, code, error_msg);
+	return type_parse_string(parser->state, parser_get_ts_parser(parser), code, error_msg);
 }
 
 /**
@@ -323,7 +373,8 @@ RZ_API int rz_type_parse_string(RzTypeDB *typedb, const char *code, char **error
 		return -1;
 	}
 	state->verbose = verbose;
-	int ret = type_parse_string(state, code, error_msg);
+	TSParser *tsparser = typedb->parser ? parser_get_ts_parser(typedb->parser) : NULL;
+	int ret = type_parse_string(state, tsparser, code, error_msg);
 	c_parser_state_free_keep_ht(state);
 	return ret;
 }
@@ -353,10 +404,10 @@ RZ_API RZ_OWN RzType *rz_type_parse_string_single(RzTypeParser *parser, const ch
 	if (error_msg) {
 		*error_msg = NULL;
 	}
-	// Create a parser.
-	TSParser *tsparser = ts_parser_new();
-	// Set the parser's language (C in this case)
-	ts_parser_set_language(tsparser, tree_sitter_c());
+	TSParser *tsparser = parser_get_ts_parser(parser);
+	if (!tsparser) {
+		return NULL;
+	}
 
 	// Note, that the original C grammar doesn't have support for alternate roots,
 	// see:
@@ -365,9 +416,31 @@ RZ_API RZ_OWN RzType *rz_type_parse_string_single(RzTypeParser *parser, const ch
 	// Thus, we use our own patched C grammar that has an additional rule
 	// for type descriptor, but we use the `__TYPE_EXPRESSION` prefix for every
 	// such type descriptor expression.
-	char *patched_code = rz_str_newf("__TYPE_EXPRESSION %s", code);
+	static const char prefix[] = "__TYPE_EXPRESSION ";
+	const size_t prefix_len = sizeof(prefix) - 1;
+	size_t code_len = strlen(code);
+	if (code_len > UINT32_MAX - prefix_len) {
+		return NULL;
+	}
+	size_t patched_len = prefix_len + code_len;
+	char stack_buf[256];
+	char *patched_code = stack_buf;
+	char *heap_code = NULL;
+	if (patched_len >= sizeof(stack_buf)) {
+		heap_code = malloc(patched_len + 1);
+		if (!heap_code) {
+			return NULL;
+		}
+		patched_code = heap_code;
+	}
+	memcpy(patched_code, prefix, prefix_len);
+	memcpy(patched_code + prefix_len, code, code_len + 1);
 
-	TSTree *tree = ts_parser_parse_string(tsparser, NULL, patched_code, strlen(patched_code));
+	TSTree *tree = ts_parser_parse_string(tsparser, NULL, patched_code, (uint32_t)patched_len);
+	if (!tree) {
+		free(heap_code);
+		return NULL;
+	}
 
 	// Get the root node of the syntax tree.
 	TSNode root_node = ts_tree_root_node(tree);
@@ -375,8 +448,7 @@ RZ_API RZ_OWN RzType *rz_type_parse_string_single(RzTypeParser *parser, const ch
 	if (!root_node_child_count) {
 		parser_warning(parser->state, "Root node is empty!\n");
 		ts_tree_delete(tree);
-		ts_parser_delete(tsparser);
-		free(patched_code);
+		free(heap_code);
 		return NULL;
 	}
 
@@ -435,8 +507,7 @@ RZ_API RZ_OWN RzType *rz_type_parse_string_single(RzTypeParser *parser, const ch
 	// Also we don't free the parser state, just reset the buffers for new use
 	c_parser_state_reset_keep_ht(parser->state);
 	ts_tree_delete(tree);
-	ts_parser_delete(tsparser);
-	free(patched_code);
+	free(heap_code);
 	RzType *ret = tpair ? tpair->type : NULL;
 	free(tpair);
 	return ret;
@@ -454,12 +525,19 @@ RZ_API RZ_OWN RzType *rz_type_parse_string_declaration_single(RzTypeParser *pars
 	if (error_msg) {
 		*error_msg = NULL;
 	}
-	// Create a parser.
-	TSParser *tsparser = ts_parser_new();
-	// Set the parser's language (C in this case)
-	ts_parser_set_language(tsparser, tree_sitter_c());
+	TSParser *tsparser = parser_get_ts_parser(parser);
+	if (!tsparser) {
+		return NULL;
+	}
 
-	TSTree *tree = ts_parser_parse_string(tsparser, NULL, code, strlen(code));
+	size_t code_len = strlen(code);
+	if (code_len > UINT32_MAX) {
+		return NULL;
+	}
+	TSTree *tree = ts_parser_parse_string(tsparser, NULL, code, (uint32_t)code_len);
+	if (!tree) {
+		return NULL;
+	}
 
 	// Get the root node of the syntax tree.
 	TSNode root_node = ts_tree_root_node(tree);
@@ -467,7 +545,6 @@ RZ_API RZ_OWN RzType *rz_type_parse_string_declaration_single(RzTypeParser *pars
 	if (!root_node_child_count) {
 		parser_warning(parser->state, "Root node is empty!\n");
 		ts_tree_delete(tree);
-		ts_parser_delete(tsparser);
 		return NULL;
 	}
 
@@ -527,7 +604,6 @@ RZ_API RZ_OWN RzType *rz_type_parse_string_declaration_single(RzTypeParser *pars
 	// Also we don't free the parser state, just reset the buffers for new use
 	c_parser_state_reset_keep_ht(parser->state);
 	ts_tree_delete(tree);
-	ts_parser_delete(tsparser);
 	if (result) {
 		if (tpair) {
 			rz_type_free(tpair->type);
