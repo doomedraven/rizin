@@ -31,36 +31,16 @@ RZ_API void rz_core_task_scheduler_fini(RzCoreTaskScheduler *tasks) {
 	rz_th_lock_free(tasks->lock);
 }
 
-#if HAVE_PTHREAD
-#define TASK_SIGSET_T sigset_t
-static void tasks_lock_block_signals(sigset_t *old_sigset) {
-	sigset_t block_sigset;
-	sigemptyset(&block_sigset);
-	sigaddset(&block_sigset, SIGWINCH);
-	rz_signal_sigmask(SIG_BLOCK, &block_sigset, old_sigset);
-}
-
-static void tasks_lock_block_signals_reset(sigset_t *old_sigset) {
-	rz_signal_sigmask(SIG_SETMASK, old_sigset, NULL);
-}
-#else
-#define TASK_SIGSET_T void *
-static void tasks_lock_block_signals(TASK_SIGSET_T *old_sigset) {
-	(void)old_sigset;
-}
-static void tasks_lock_block_signals_reset(TASK_SIGSET_T *old_sigset) {
-	(void)old_sigset;
-}
-#endif
-
-static void tasks_lock_enter(RzCoreTaskScheduler *scheduler, TASK_SIGSET_T *old_sigset) {
-	tasks_lock_block_signals(old_sigset);
+// Signal handlers in Rizin (SIGWINCH in librz/cons/cons.c and SIGINT in
+// librz/util/interrupt.c) only set volatile sig_atomic_t flags and never
+// re-enter the task scheduler, so scheduler->lock does not need per-lock
+// pthread_sigmask() blocking around enter/leave.
+static inline void tasks_lock_enter(RzCoreTaskScheduler *scheduler) {
 	rz_th_lock_enter(scheduler->lock);
 }
 
-static void tasks_lock_leave(RzCoreTaskScheduler *scheduler, TASK_SIGSET_T *old_sigset) {
+static inline void tasks_lock_leave(RzCoreTaskScheduler *scheduler) {
 	rz_th_lock_leave(scheduler->lock);
-	tasks_lock_block_signals_reset(old_sigset);
 }
 
 typedef struct oneshot_t {
@@ -72,14 +52,13 @@ RZ_API int rz_core_task_running_tasks_count(RzCoreTaskScheduler *scheduler) {
 	RzListIter *iter;
 	RzCoreTask *task;
 	int count = 0;
-	TASK_SIGSET_T old_sigset;
-	tasks_lock_enter(scheduler, &old_sigset);
+	tasks_lock_enter(scheduler);
 	rz_list_foreach (scheduler->tasks, iter, task) {
 		if (task != scheduler->main_task && task->state != RZ_CORE_TASK_STATE_DONE) {
 			count++;
 		}
 	}
-	tasks_lock_leave(scheduler, &old_sigset);
+	tasks_lock_leave(scheduler);
 	return count;
 }
 
@@ -115,8 +94,7 @@ RZ_API RzCoreTaskJoinErr rz_core_task_join(RzCoreTaskScheduler *scheduler, RzCor
 		}
 		rz_core_task_decref(task);
 	} else {
-		TASK_SIGSET_T old_sigset;
-		tasks_lock_enter(scheduler, &old_sigset);
+		tasks_lock_enter(scheduler);
 		RzList *tasks = rz_list_clone(scheduler->tasks);
 		RzListIter *iter;
 		RzCoreTask *task;
@@ -126,7 +104,7 @@ RZ_API RzCoreTaskJoinErr rz_core_task_join(RzCoreTaskScheduler *scheduler, RzCor
 			}
 			rz_core_task_incref(task);
 		}
-		tasks_lock_leave(scheduler, &old_sigset);
+		tasks_lock_leave(scheduler);
 
 		rz_list_foreach (tasks, iter, task) {
 			if (current == task) {
@@ -198,30 +176,31 @@ RZ_API void rz_core_task_incref(RzCoreTask *task) {
 	if (!task) {
 		return;
 	}
-	TASK_SIGSET_T old_sigset;
-	tasks_lock_enter(task->sched, &old_sigset);
+	tasks_lock_enter(task->sched);
 	task->refcount++;
-	tasks_lock_leave(task->sched, &old_sigset);
+	tasks_lock_leave(task->sched);
 }
 
 RZ_API void rz_core_task_decref(RzCoreTask *task) {
 	if (!task) {
 		return;
 	}
-	TASK_SIGSET_T old_sigset;
 	RzCoreTaskScheduler *sched = task->sched;
-	tasks_lock_enter(sched, &old_sigset);
+	tasks_lock_enter(sched);
 	task->refcount--;
 	if (task->refcount <= 0) {
 		task_free(task);
 	}
-	tasks_lock_leave(sched, &old_sigset);
+	tasks_lock_leave(sched);
 }
 
 /**
  * Delete all done, transient, non-current jobs that have not been deleted yet.
  */
 static void cleanup_transient(RzCoreTaskScheduler *sched, RzCoreTask *exclude) {
+	if (rz_list_length(sched->tasks) <= 1 && rz_list_first_val(sched->tasks) == exclude) {
+		return;
+	}
 	RzCoreTask *ltask;
 	RzListIter *iter;
 	RzListIter *iter_tmp;
@@ -239,14 +218,14 @@ RZ_API void rz_core_task_schedule(RzCoreTask *current, RzTaskState next_state) {
 	RzCoreTaskScheduler *sched = current->sched;
 	bool stop = next_state != RZ_CORE_TASK_STATE_RUNNING;
 
+	tasks_lock_enter(sched);
+
 	if (sched->oneshot_running || (!stop && sched->tasks_running == 1 && sched->oneshots_enqueued == 0)) {
+		tasks_lock_leave(sched);
 		return;
 	}
 
 	sched->current_task = NULL;
-
-	TASK_SIGSET_T old_sigset;
-	tasks_lock_enter(sched, &old_sigset);
 
 	current->state = next_state;
 
@@ -258,23 +237,25 @@ RZ_API void rz_core_task_schedule(RzCoreTask *current, RzTaskState next_state) {
 
 	// oneshots always have priority.
 	// if there are any queued, run them immediately.
-	OneShot *oneshot;
-	while ((oneshot = rz_list_pop_head(sched->oneshot_queue))) {
-		sched->oneshots_enqueued--;
-		sched->oneshot_running = true;
-		oneshot->func(oneshot->user);
-		sched->oneshot_running = false;
-		free(oneshot);
+	if (!rz_list_empty(sched->oneshot_queue)) {
+		OneShot *oneshot;
+		while ((oneshot = rz_list_pop_head(sched->oneshot_queue))) {
+			sched->oneshots_enqueued--;
+			sched->oneshot_running = true;
+			oneshot->func(oneshot->user);
+			sched->oneshot_running = false;
+			free(oneshot);
+		}
 	}
 
-	RzCoreTask *next = rz_list_pop_head(sched->tasks_queue);
+	RzCoreTask *next = rz_list_empty(sched->tasks_queue) ? NULL : rz_list_pop_head(sched->tasks_queue);
 
 	if (next && !stop) {
 		rz_list_append(sched->tasks_queue, current);
 		rz_th_lock_enter(current->dispatch_lock);
 	}
 
-	tasks_lock_leave(sched, &old_sigset);
+	tasks_lock_leave(sched);
 
 	if (next) {
 		rz_th_lock_enter(next->dispatch_lock);
@@ -288,9 +269,9 @@ RZ_API void rz_core_task_schedule(RzCoreTask *current, RzTaskState next_state) {
 			current->dispatched = false;
 			rz_th_lock_leave(current->dispatch_lock);
 
-			tasks_lock_enter(sched, &old_sigset);
+			tasks_lock_enter(sched);
 			cleanup_transient(sched, current);
-			tasks_lock_leave(sched, &old_sigset);
+			tasks_lock_leave(sched);
 		}
 	}
 
@@ -305,8 +286,12 @@ RZ_API void rz_core_task_schedule(RzCoreTask *current, RzTaskState next_state) {
 static void task_wakeup(RzCoreTask *current) {
 	RzCoreTaskScheduler *sched = current->sched;
 
-	TASK_SIGSET_T old_sigset;
-	tasks_lock_enter(sched, &old_sigset);
+	tasks_lock_enter(sched);
+
+	if (sched->oneshot_running) {
+		tasks_lock_leave(sched);
+		return;
+	}
 
 	sched->tasks_running++;
 	current->state = RZ_CORE_TASK_STATE_RUNNING;
@@ -314,24 +299,21 @@ static void task_wakeup(RzCoreTask *current) {
 	// check if there are other tasks running
 	bool single = sched->tasks_running == 1 || sched->tasks_running == 0;
 
-	rz_th_lock_enter(current->dispatch_lock);
-
-	// if we are not the only task, we must wait until another task signals us.
-
 	if (!single) {
+		rz_th_lock_enter(current->dispatch_lock);
+		// if we are not the only task, we must wait until another task signals us.
 		rz_list_append(sched->tasks_queue, current);
 	}
 
-	tasks_lock_leave(sched, &old_sigset);
+	tasks_lock_leave(sched);
 
 	if (!single) {
 		while (!current->dispatched) {
 			rz_th_cond_wait(current->dispatch_cond, current->dispatch_lock);
 		}
 		current->dispatched = false;
+		rz_th_lock_leave(current->dispatch_lock);
 	}
-
-	rz_th_lock_leave(current->dispatch_lock);
 
 	sched->current_task = current;
 
@@ -364,9 +346,8 @@ static void *task_run_thread(RzCoreTask *task) {
 
 	task->runner(sched, task->runner_user);
 
-	TASK_SIGSET_T old_sigset;
 nonstart:
-	tasks_lock_enter(sched, &old_sigset);
+	tasks_lock_enter(sched);
 
 	task_end(task);
 
@@ -374,7 +355,7 @@ nonstart:
 		rz_th_sem_post(task->running_sem);
 	}
 
-	tasks_lock_leave(sched, &old_sigset);
+	tasks_lock_leave(sched);
 	return NULL;
 }
 
@@ -382,22 +363,20 @@ RZ_API void rz_core_task_enqueue(RzCoreTaskScheduler *scheduler, RzCoreTask *tas
 	if (!scheduler || !task) {
 		return;
 	}
-	TASK_SIGSET_T old_sigset;
-	tasks_lock_enter(scheduler, &old_sigset);
+	tasks_lock_enter(scheduler);
 	if (!task->running_sem) {
 		task->running_sem = rz_th_sem_new(0);
 	}
 	rz_list_append(scheduler->tasks, task);
 	task->thread = rz_th_new((RzThreadFunction)task_run_thread, task);
-	tasks_lock_leave(scheduler, &old_sigset);
+	tasks_lock_leave(scheduler);
 }
 
 RZ_API void rz_core_task_enqueue_oneshot(RzCoreTaskScheduler *scheduler, RzCoreTaskOneShot func, void *user) {
 	if (!scheduler || !func) {
 		return;
 	}
-	TASK_SIGSET_T old_sigset;
-	tasks_lock_enter(scheduler, &old_sigset);
+	tasks_lock_enter(scheduler);
 	if (scheduler->tasks_running == 0) {
 		// nothing is running right now and no other task can be scheduled
 		// while core->tasks_lock is locked => just run it
@@ -413,7 +392,7 @@ RZ_API void rz_core_task_enqueue_oneshot(RzCoreTaskScheduler *scheduler, RzCoreT
 			scheduler->oneshots_enqueued++;
 		}
 	}
-	tasks_lock_leave(scheduler, &old_sigset);
+	tasks_lock_leave(scheduler);
 }
 
 RZ_API int rz_core_task_run_sync(RzCoreTaskScheduler *scheduler, RzCoreTask *task) {
@@ -424,11 +403,10 @@ RZ_API int rz_core_task_run_sync(RzCoreTaskScheduler *scheduler, RzCoreTask *tas
 /* begin running stuff synchronously on the main task */
 RZ_API void rz_core_task_sync_begin(RzCoreTaskScheduler *scheduler) {
 	RzCoreTask *task = scheduler->main_task;
-	TASK_SIGSET_T old_sigset;
-	tasks_lock_enter(scheduler, &old_sigset);
+	tasks_lock_enter(scheduler);
 	task->thread = NULL;
 	task->state = RZ_CORE_TASK_STATE_BEFORE_START;
-	tasks_lock_leave(scheduler, &old_sigset);
+	tasks_lock_leave(scheduler);
 	task_wakeup(task);
 }
 
@@ -463,13 +441,12 @@ static RzCoreTask *task_get(RzCoreTaskScheduler *scheduler, int id) {
 }
 
 RZ_API RzCoreTask *rz_core_task_get_incref(RzCoreTaskScheduler *scheduler, int id) {
-	TASK_SIGSET_T old_sigset;
-	tasks_lock_enter(scheduler, &old_sigset);
+	tasks_lock_enter(scheduler);
 	RzCoreTask *task = task_get(scheduler, id);
 	if (task) {
 		rz_core_task_incref(task);
 	}
-	tasks_lock_leave(scheduler, &old_sigset);
+	tasks_lock_leave(scheduler);
 	return task;
 }
 
@@ -485,20 +462,18 @@ static void task_break(RzCoreTask *task) {
 }
 
 RZ_API void rz_core_task_break(RzCoreTaskScheduler *scheduler, int id) {
-	TASK_SIGSET_T old_sigset;
-	tasks_lock_enter(scheduler, &old_sigset);
+	tasks_lock_enter(scheduler);
 	RzCoreTask *task = task_get(scheduler, id);
 	if (!task || task->state == RZ_CORE_TASK_STATE_DONE) {
-		tasks_lock_leave(scheduler, &old_sigset);
+		tasks_lock_leave(scheduler);
 		return;
 	}
 	task_break(task);
-	tasks_lock_leave(scheduler, &old_sigset);
+	tasks_lock_leave(scheduler);
 }
 
 RZ_API void rz_core_task_break_all(RzCoreTaskScheduler *scheduler) {
-	TASK_SIGSET_T old_sigset;
-	tasks_lock_enter(scheduler, &old_sigset);
+	tasks_lock_enter(scheduler);
 	RzCoreTask *task;
 	RzListIter *iter;
 	rz_list_foreach (scheduler->tasks, iter, task) {
@@ -506,15 +481,14 @@ RZ_API void rz_core_task_break_all(RzCoreTaskScheduler *scheduler) {
 			task_break(task);
 		}
 	}
-	tasks_lock_leave(scheduler, &old_sigset);
+	tasks_lock_leave(scheduler);
 }
 
 RZ_API int rz_core_task_del(RzCoreTaskScheduler *scheduler, int id) {
 	RzCoreTask *task;
 	RzListIter *iter;
 	bool ret = false;
-	TASK_SIGSET_T old_sigset;
-	tasks_lock_enter(scheduler, &old_sigset);
+	tasks_lock_enter(scheduler);
 	rz_list_foreach (scheduler->tasks, iter, task) {
 		if (task->id == id) {
 			if (task == scheduler->main_task) {
@@ -529,7 +503,7 @@ RZ_API int rz_core_task_del(RzCoreTaskScheduler *scheduler, int id) {
 			break;
 		}
 	}
-	tasks_lock_leave(scheduler, &old_sigset);
+	tasks_lock_leave(scheduler);
 	return ret;
 }
 
@@ -835,8 +809,7 @@ RZ_IPI void rz_core_tasks_print(RzCore *core, RzOutputMode mode) {
 		j = pj_new();
 		pj_a(j);
 	}
-	TASK_SIGSET_T old_sigset;
-	tasks_lock_enter(&core->tasks, &old_sigset);
+	tasks_lock_enter(&core->tasks);
 	rz_list_foreach (core->tasks.tasks, iter, task) {
 		rz_core_task_print(core, task, mode, j);
 	}
@@ -847,7 +820,7 @@ RZ_IPI void rz_core_tasks_print(RzCore *core, RzOutputMode mode) {
 	} else {
 		rz_cons_printf(core->cons, "--\ntotal running: %d\n", core->tasks.tasks_running);
 	}
-	tasks_lock_leave(&core->tasks, &old_sigset);
+	tasks_lock_leave(&core->tasks);
 }
 
 RZ_API bool rz_core_task_is_cmd(RzCore *core, int id) {
@@ -861,8 +834,7 @@ RZ_API bool rz_core_task_is_cmd(RzCore *core, int id) {
 }
 
 RZ_API void rz_core_task_del_all_done(RzCore *core) {
-	TASK_SIGSET_T old_sigset;
-	tasks_lock_enter(&core->tasks, &old_sigset);
+	tasks_lock_enter(&core->tasks);
 	RzCoreTaskScheduler *sched = &core->tasks;
 	RzCoreTask *task;
 	RzListIter *iter, *iter2;
@@ -871,5 +843,5 @@ RZ_API void rz_core_task_del_all_done(RzCore *core) {
 			rz_list_delete(sched->tasks, iter);
 		}
 	}
-	tasks_lock_leave(&core->tasks, &old_sigset);
+	tasks_lock_leave(&core->tasks);
 }
