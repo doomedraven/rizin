@@ -376,6 +376,7 @@ typedef struct rz_cons_canvas_t {
 	char **b;
 	int *blen;
 	int *bsize;
+	bool *row_utf8; ///< Per-row flag set once multi-byte/fullwidth UTF-8 bytes are written to row y
 	const char *attr; // The current attr (inserted on each write)
 	HtUP *attrs; // all the different attributes <key: unsigned int loc, const char *attr>
 	RzStrConstPool constpool; // Pool for non-compile-time attrs

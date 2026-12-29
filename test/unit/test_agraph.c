@@ -501,6 +501,168 @@ static bool test_agraph_il_and_empty_nodes_free(void) {
 	mu_end;
 }
 
+/*
+ * Verify bipartite crossing minimization untangles reversed edges:
+ * Layer 0: [A, B, C], initial Layer 1: [X, Y, Z]
+ * Edges: A->Z, B->Y, C->X (3 crossings initially -> 0 crossings after sweep).
+ */
+static bool test_layout_minimize_crossings_bipartite(void) {
+	RzCons *cons = rz_cons_new();
+	mu_assert_notnull(cons, "rz_cons_new");
+	const char *titles[] = { "A", "B", "C", "X", "Y", "Z" };
+	const char *edges[][2] = {
+		{ "A", "Z" },
+		{ "B", "Y" },
+		{ "C", "X" },
+	};
+	RzAGraph *ag = build_agraph(titles, 6, edges, 3, cons);
+	mu_assert_notnull(ag, "build_agraph");
+
+	rz_agraph_compute_layout(ag);
+
+	RzANode *nA = find_anode(ag, "A");
+	RzANode *nB = find_anode(ag, "B");
+	RzANode *nC = find_anode(ag, "C");
+	RzANode *nX = find_anode(ag, "X");
+	RzANode *nY = find_anode(ag, "Y");
+	RzANode *nZ = find_anode(ag, "Z");
+	mu_assert_notnull(nA, "A");
+	mu_assert_notnull(nB, "B");
+	mu_assert_notnull(nC, "C");
+	mu_assert_notnull(nX, "X");
+	mu_assert_notnull(nY, "Y");
+	mu_assert_notnull(nZ, "Z");
+
+	mu_assert_eq(nA->layer, 0, "layer A");
+	mu_assert_eq(nB->layer, 0, "layer B");
+	mu_assert_eq(nC->layer, 0, "layer C");
+	mu_assert_eq(nX->layer, 1, "layer X");
+	mu_assert_eq(nY->layer, 1, "layer Y");
+	mu_assert_eq(nZ->layer, 1, "layer Z");
+
+	/* Crossing-free ordering aligns layer 1 with layer 0 */
+	mu_assert_eq(nZ->pos_in_layer, nA->pos_in_layer, "Z aligns with A");
+	mu_assert_eq(nY->pos_in_layer, nB->pos_in_layer, "Y aligns with B");
+	mu_assert_eq(nX->pos_in_layer, nC->pos_in_layer, "X aligns with C");
+
+	rz_agraph_free(ag);
+	rz_cons_free(cons);
+	mu_end;
+}
+
+/*
+ * Verify multi-degree shared-parent ties and non-dummy multi-layer edges.
+ */
+static bool test_layout_minimize_crossings_ties_and_no_dummy(void) {
+	RzCons *cons = rz_cons_new();
+	mu_assert_notnull(cons, "rz_cons_new");
+	const char *titles[] = { "P0", "P1", "P2", "U", "V", "W" };
+	const char *edges[][2] = {
+		/* U and V share the exact same parent set {P0, P1} (tie -> keep order U < V) */
+		{ "P0", "U" },
+		{ "P1", "U" },
+		{ "P0", "V" },
+		{ "P1", "V" },
+		/* W connects to P2 (higher pos) and P0; P2->U would cross, here W stays right of U/V */
+		{ "P2", "W" },
+		{ "P1", "W" },
+	};
+	RzAGraph *ag = build_agraph(titles, 6, edges, 6, cons);
+	mu_assert_notnull(ag, "build_agraph");
+	rz_agraph_compute_layout(ag);
+
+	RzANode *nU = find_anode(ag, "U");
+	RzANode *nV = find_anode(ag, "V");
+	RzANode *nW = find_anode(ag, "W");
+	mu_assert_notnull(nU, "U");
+	mu_assert_notnull(nV, "V");
+	mu_assert_notnull(nW, "W");
+	mu_assert_true(nU->pos_in_layer < nV->pos_in_layer, "equal crossing tie preserves U before V");
+	mu_assert_true(nV->pos_in_layer < nW->pos_in_layer, "W placed after V");
+	rz_agraph_free(ag);
+
+	/* Also verify graph.dummy = false with edges spanning >1 layer */
+	const char *t2[] = { "R0", "R1", "M0", "M1", "B0", "B1" };
+	const char *e2[][2] = {
+		{ "R0", "M1" },
+		{ "R1", "M0" },
+		{ "M0", "B1" },
+		{ "M1", "B0" },
+		{ "R0", "B0" },
+		{ "R1", "B1" },
+	};
+	RzAGraph *ag2 = build_agraph(t2, 6, e2, 6, cons);
+	mu_assert_notnull(ag2, "build_agraph no-dummy");
+	ag2->dummy = false;
+	rz_agraph_compute_layout(ag2);
+
+	RzANode *nM0 = find_anode(ag2, "M0");
+	RzANode *nM1 = find_anode(ag2, "M1");
+	RzANode *nB0 = find_anode(ag2, "B0");
+	RzANode *nB1 = find_anode(ag2, "B1");
+	mu_assert_eq(nM0->layer, 1, "M0 layer 1");
+	mu_assert_eq(nM1->layer, 1, "M1 layer 1");
+	mu_assert_eq(nB0->layer, 2, "B0 layer 2");
+	mu_assert_eq(nB1->layer, 2, "B1 layer 2");
+	mu_assert_true(nM1->pos_in_layer < nM0->pos_in_layer, "M1 swapped before M0 to untangle R0->M1, R1->M0");
+	mu_assert_true(nB0->pos_in_layer < nB1->pos_in_layer, "B0 stays before B1");
+
+	rz_agraph_free(ag2);
+	rz_cons_free(cons);
+	mu_end;
+}
+
+/*
+ * Verify wide layer with >32-degree fan-in/fan-out (exercises qsort path
+ * and multi-pass dirty-layer convergence cleanly with zero leaks).
+ */
+static bool test_layout_minimize_crossings_wide_hub(void) {
+	RzCons *cons = rz_cons_new();
+	mu_assert_notnull(cons, "rz_cons_new");
+	RzAGraph *ag = rz_agraph_new(NULL, cons);
+	mu_assert_notnull(ag, "rz_agraph_new");
+
+	enum { N = 40 };
+	RzANode *top[N];
+	RzANode *bot[N];
+	char name[32];
+	for (int i = 0; i < N; i++) {
+		snprintf(name, sizeof(name), "T%02d", i);
+		top[i] = rz_agraph_add_node(ag, name, "");
+		mu_assert_notnull(top[i], "add top node");
+	}
+	for (int i = 0; i < N; i++) {
+		snprintf(name, sizeof(name), "B%02d", i);
+		bot[i] = rz_agraph_add_node(ag, name, "");
+		mu_assert_notnull(bot[i], "add bot node");
+	}
+	RzANode *hub = rz_agraph_add_node(ag, "HUB", "");
+	mu_assert_notnull(hub, "add hub node");
+
+	/* Reversed 1-to-1 matching top[i] -> bot[N - 1 - i] plus hub fan-in of N (>32) */
+	for (int i = 0; i < N; i++) {
+		rz_agraph_add_edge(ag, top[i], bot[N - 1 - i]);
+		rz_agraph_add_edge(ag, top[i], hub);
+	}
+
+	rz_agraph_compute_layout(ag);
+
+	for (int i = 0; i < N; i++) {
+		mu_assert_eq(top[i]->layer, 0, "top layer 0");
+		mu_assert_eq(bot[i]->layer, 1, "bot layer 1");
+	}
+	mu_assert_eq(hub->layer, 1, "hub layer 1");
+	/* Every matched pair should now be monotonically ordered on layer 1 */
+	for (int i = 0; i + 1 < N; i++) {
+		mu_assert_true(bot[N - 1 - i]->pos_in_layer < bot[N - 2 - i]->pos_in_layer,
+			"wide reversed layer untangled monotonically");
+	}
+
+	rz_agraph_free(ag);
+	rz_cons_free(cons);
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_graph_to_agraph);
 	mu_run_test(test_layout_back_edge_simple);
@@ -509,6 +671,9 @@ int all_tests() {
 	mu_run_test(test_layout_topo_sort_chain);
 	mu_run_test(test_function_switch_edges);
 	mu_run_test(test_agraph_il_and_empty_nodes_free);
+	mu_run_test(test_layout_minimize_crossings_bipartite);
+	mu_run_test(test_layout_minimize_crossings_ties_and_no_dummy);
+	mu_run_test(test_layout_minimize_crossings_wide_hub);
 	return tests_passed != tests_run;
 }
 
