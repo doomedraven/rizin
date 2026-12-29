@@ -579,6 +579,106 @@ static bool test_cons_maxbuf(void) {
 	mu_end;
 }
 
+static bool test_cons_push_pop_large_buffer(void) {
+	RzCons *cons = rz_cons_new();
+	mu_assert_notnull(cons, "create console");
+
+	// Push on an unallocated buffer, write via lazy palloc, and restore empty state
+	rz_cons_push(cons);
+	mu_assert_null(rz_cons_get_buffer(cons), "fresh push has empty buffer");
+	mu_assert_eq(rz_cons_get_buffer_len(cons), 0, "fresh push has zero length");
+	rz_cons_printf(cons, "lazy-%d", 1);
+	mu_assert_streq(rz_cons_get_buffer(cons), "lazy-1", "lazy write inside fresh push");
+	mu_assert_eq(rz_cons_get_buffer_len(cons), 6, "lazy write length");
+	rz_cons_pop(cons);
+	mu_assert_null(rz_cons_get_buffer(cons), "pop restores unallocated buffer");
+	mu_assert_eq(rz_cons_get_buffer_len(cons), 0, "pop restores zero length");
+
+	// Grow the parent buffer well past 64 KiB
+	const size_t parent_len = 256 * 1024;
+	rz_cons_memset(cons, 'P', (int)parent_len);
+	rz_cons_strcat(cons, "-END");
+	const size_t total_parent_len = parent_len + 4;
+	const size_t parent_sz = cons->context->buffer_sz;
+	mu_assert_eq(rz_cons_get_buffer_len(cons), (int)total_parent_len, "parent buffer len");
+	mu_assert_true(parent_sz > total_parent_len, "parent buffer capacity exceeds len");
+
+	// Push after large parent write: empty, NUL-terminated, bounded child capacity
+	rz_cons_push(cons);
+	mu_assert_null(rz_cons_get_buffer(cons), "pushed buffer appears empty");
+	mu_assert_eq(rz_cons_get_buffer_len(cons), 0, "pushed buffer len is 0");
+	mu_assert_notnull(cons->context->buffer, "pushed buffer allocated");
+	mu_assert_eq(cons->context->buffer[0], '\0', "pushed buffer NUL-terminated at index 0");
+	mu_assert_true(cons->context->buffer_sz < parent_sz, "pushed buffer capacity capped below large parent");
+
+	// C-string readers must operate safely on the empty NUL-terminated pushed buffer
+	int rows = -1;
+	int col = rz_cons_get_cursor(cons, &rows);
+	mu_assert_eq(rows, 0, "cursor rows 0 after push");
+	mu_assert_eq(col, 0, "cursor col 0 after push");
+	mu_assert_eq(rz_cons_get_column(cons), (int)rz_str_ansi_len(""), "column matches empty string after push");
+	int last_len = -1;
+	const char *last = rz_cons_lastline(cons, &last_len);
+	mu_assert_streq(last, "", "lastline empty after push");
+	mu_assert_eq(last_len, 0, "lastline len 0 after push");
+	int utf8_len = -1;
+	last = rz_cons_lastline_utf8_ansi_len(cons, &utf8_len);
+	mu_assert_streq(last, "", "lastline utf8 empty after push");
+	mu_assert_eq(utf8_len, 0, "lastline utf8 len 0 after push");
+
+	// Write mixed primitives into level 1
+	rz_cons_strcat(cons, "L1:");
+	rz_cons_printf(cons, "%s=%d", "bb", 42);
+	rz_cons_memset(cons, '!', 3);
+	rz_cons_newline(cons);
+	mu_assert_streq(rz_cons_get_buffer(cons), "L1:bb=42!!!\n", "level 1 content");
+	mu_assert_eq(rz_cons_get_buffer_len(cons), 12, "level 1 length");
+
+	// Nested level 2 push that grows beyond the initial capped child buffer
+	rz_cons_push(cons);
+	mu_assert_null(rz_cons_get_buffer(cons), "level 2 starts empty");
+	mu_assert_eq(cons->context->buffer[0], '\0', "level 2 NUL-terminated");
+	const size_t child_large_len = 100 * 1024;
+	rz_cons_memset(cons, 'C', (int)child_large_len);
+	rz_cons_strcat(cons, "-L2");
+	const char *l2 = rz_cons_get_buffer(cons);
+	mu_assert_notnull(l2, "level 2 buffer present");
+	mu_assert_eq(rz_cons_get_buffer_len(cons), (int)(child_large_len + 3), "level 2 length");
+	mu_assert_eq(l2[0], 'C', "level 2 prefix");
+	mu_assert_streq(l2 + child_large_len, "-L2", "level 2 suffix NUL-terminated");
+	rz_cons_pop(cons);
+
+	// Level 1 restored intact
+	mu_assert_streq(rz_cons_get_buffer(cons), "L1:bb=42!!!\n", "level 1 restored after level 2 pop");
+	mu_assert_eq(rz_cons_get_buffer_len(cons), 12, "level 1 length restored");
+	rz_cons_pop(cons);
+
+	// Parent restored intact
+	const char *parent = rz_cons_get_buffer(cons);
+	mu_assert_notnull(parent, "parent restored");
+	mu_assert_eq(rz_cons_get_buffer_len(cons), (int)total_parent_len, "parent length restored");
+	mu_assert_eq(cons->context->buffer_sz, parent_sz, "parent capacity restored");
+	mu_assert_eq(parent[0], 'P', "parent start intact");
+	mu_assert_eq(parent[parent_len - 1], 'P', "parent body intact");
+	mu_assert_streq(parent + parent_len, "-END", "parent suffix intact");
+
+	// Repeated push/pop loop (simulating per-basic-block capture)
+	for (int i = 0; i < 64; i++) {
+		rz_cons_push(cons);
+		mu_assert_eq(cons->context->buffer[0], '\0', "loop push NUL-terminated");
+		rz_cons_printf(cons, "block_%d", i);
+		char expected[32];
+		snprintf(expected, sizeof(expected), "block_%d", i);
+		mu_assert_streq(rz_cons_get_buffer(cons), expected, "loop push isolated content");
+		rz_cons_pop(cons);
+	}
+	mu_assert_eq(rz_cons_get_buffer_len(cons), (int)total_parent_len, "parent length intact after loop");
+	mu_assert_streq(rz_cons_get_buffer(cons) + parent_len, "-END", "parent suffix intact after loop");
+
+	rz_cons_free(cons);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_rz_cons);
 	mu_run_test(test_cons_justify);
@@ -594,6 +694,7 @@ bool all_tests() {
 #endif
 	mu_run_test(test_cons_push_pop_cleanup);
 	mu_run_test(test_cons_maxbuf);
+	mu_run_test(test_cons_push_pop_large_buffer);
 	return tests_passed != tests_run;
 }
 

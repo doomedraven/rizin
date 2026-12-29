@@ -15,6 +15,8 @@
 #include "i/private.h"
 
 #define COUNT_LINES               1
+#define MOAR                      (4096 * 8)
+#define CONS_PUSH_MAX_INIT_SZ     ((size_t)MOAR * 2)
 #define RZ_CONS_TRUNCATION_MARKER "\n... [truncated: scr.maxbuf limit reached]\n"
 
 RZ_LIB_VERSION(rz_cons);
@@ -117,7 +119,8 @@ static RzConsStack *cons_stack_dump(RzCons *cons, bool recreate) {
 			}
 		}
 		if (recreate && cons->context->buffer_sz > 0) {
-			cons->context->buffer = malloc(cons->context->buffer_sz);
+			size_t new_sz = RZ_MIN(cons->context->buffer_sz, CONS_PUSH_MAX_INIT_SZ);
+			cons->context->buffer = malloc(new_sz);
 			ctx_rowcol_calc_reset(cons);
 			if (!cons->context->buffer) {
 				cons->context->buffer = data->buf;
@@ -129,6 +132,7 @@ static RzConsStack *cons_stack_dump(RzCons *cons, bool recreate) {
 				free(data);
 				return NULL;
 			}
+			cons->context->buffer_sz = new_sz;
 		} else {
 			cons->context->buffer = NULL;
 		}
@@ -653,7 +657,6 @@ RZ_API RzCons *rz_cons_free(RZ_NONNULL RzCons *cons) {
 	return NULL;
 }
 
-#define MOAR (4096 * 8)
 static bool palloc(RzCons *cons, int moar) {
 	void *temp;
 	if (moar <= 0) {
@@ -665,12 +668,13 @@ static bool palloc(RzCons *cons, int moar) {
 			return false;
 		}
 		new_sz = moar + MOAR;
-		temp = calloc(1, new_sz);
-		if (temp) {
-			cons->context->buffer_sz = new_sz;
-			cons->context->buffer = temp;
-			(cons->context->buffer)[0] = '\0';
+		temp = malloc(new_sz);
+		if (!temp) {
+			return false;
 		}
+		cons->context->buffer_sz = new_sz;
+		cons->context->buffer = temp;
+		(cons->context->buffer)[0] = '\0';
 	} else if (moar + cons->context->buffer_len > cons->context->buffer_sz) {
 		char *new_buffer;
 		int old_buffer_sz = cons->context->buffer_sz;
@@ -850,7 +854,7 @@ RZ_API void rz_cons_push(RZ_NONNULL RZ_BORROW RzCons *cons) {
 	cons->context->buffer_len = 0;
 	cons->context->buffer_truncated = false;
 	if (cons->context->buffer) {
-		memset(cons->context->buffer, 0, cons->context->buffer_sz);
+		cons->context->buffer[0] = '\0';
 	}
 	cons->context->noflush = true;
 }
