@@ -1324,29 +1324,62 @@ static bool print_gadget_hitlist(const RzCore *core, RzPVector /*<RzCoreAsmHit *
 	return true;
 }
 
-static bool handle_gadget_list(RzStrBuf *sb, const RzGadgetSearchContext *context,
+static bool handle_gadget_list(const ut8 *gadget_bytes, const size_t gadget_len, const RzGadgetSearchContext *context,
 	const RzGadgetEndListPair *end_gadget, RZ_BORROW RzPVector /*<RzCoreAsmHit *>*/ *hitlist) {
-	rz_return_val_if_fail(sb && context && context->unique_hitlists, false);
+	rz_return_val_if_fail(context && context->unique_hitlists, false);
 	if (end_gadget->delay_size && rz_pvector_len(hitlist) < 1 + end_gadget->delay_size) {
 		return false;
 	}
-
-	bool is_found = true;
-	const char *asm_op_hex = NULL;
-	if (sb->len) {
-		asm_op_hex = rz_strbuf_get(sb);
-		ht_su_find(context->unique_hitlists, asm_op_hex, &is_found);
-	}
-	if (!is_found && asm_op_hex) {
-		ht_su_insert(context->unique_hitlists, asm_op_hex, 1);
-	} else {
+	if (!gadget_bytes || !gadget_len || gadget_len > INT_MAX / 2) {
 		return false;
 	}
-	return true;
+
+	char stack_hex[256];
+	char *heap_hex = NULL;
+	const char *asm_op_hex = NULL;
+	if (gadget_len < sizeof(stack_hex) / 2) {
+		rz_hex_bin2str(gadget_bytes, (int)gadget_len, stack_hex);
+		asm_op_hex = stack_hex;
+	} else {
+		heap_hex = rz_hex_bin2strdup(gadget_bytes, (int)gadget_len);
+		if (!heap_hex) {
+			return false;
+		}
+		asm_op_hex = heap_hex;
+	}
+
+	bool is_found = false;
+	ht_su_find(context->unique_hitlists, asm_op_hex, &is_found);
+	if (!is_found) {
+		ht_su_insert(context->unique_hitlists, asm_op_hex, 1);
+	}
+	free(heap_hex);
+	return !is_found;
+}
+
+static RZ_OWN RzPVector /*<RzRegex *>*/ *compile_gadget_regexes(RZ_NULLABLE const RzList /*<char *>*/ *rx_list) {
+	if (!rx_list) {
+		return NULL;
+	}
+	RzPVector /*<RzRegex *>*/ *compiled = rz_pvector_new((RzPVectorFree)rz_regex_free);
+	if (!compiled) {
+		return NULL;
+	}
+	RzListIter *iter;
+	const char *pattern;
+	rz_list_foreach (rx_list, iter, pattern) {
+		RzRegex *re = pattern ? rz_regex_new(pattern, RZ_REGEX_EXTENDED, 0, NULL) : NULL;
+		if (!rz_pvector_push(compiled, re)) {
+			rz_regex_free(re);
+			rz_pvector_free(compiled);
+			return NULL;
+		}
+	}
+	return compiled;
 }
 
 static void init_grep_context(const RzGadgetSearchContext *context, char **grep_str,
-	const char **start, const char **end, const RzList /*<char *>*/ *rx_list, char **rx, int *count) {
+	const char **start, const char **end) {
 	if (context->greparg) {
 		*start = context->greparg;
 		*end = strchr(context->greparg, ';');
@@ -1354,19 +1387,18 @@ static void init_grep_context(const RzGadgetSearchContext *context, char **grep_
 			*end = *start + strlen(context->greparg);
 		}
 		*grep_str = calloc(1, *end - *start + 1);
-		strncpy(*grep_str, *start, *end - *start);
-		rz_str_trim(*grep_str);
-		if (context->regexp && rz_list_length(rx_list) > 0) {
-			*rx = rz_list_get_n(rx_list, (*count)++);
+		if (*grep_str) {
+			strncpy(*grep_str, *start, *end - *start);
+			rz_str_trim(*grep_str);
 		}
 	}
 }
 
-static bool process_instruction(const RzGadgetType type, const RzCore *core, RzAnalysisOp *aop, const int addr, const ut8 *buf, const int buf_len, ut32 *end_gadget_cnt) {
-	const int error = rz_analysis_op(core->analysis, aop, addr, buf, buf_len, RZ_ANALYSIS_OP_MASK_DISASM | RZ_ANALYSIS_OP_MASK_IL);
+static bool process_instruction(const RzGadgetType type, const RzCore *core, RzAnalysisOp *aop, const ut64 addr, const ut8 *buf, const ut64 buf_len, ut32 *end_gadget_cnt) {
 	if (!aop) {
 		return false;
 	}
+	const int error = rz_analysis_op(core->analysis, aop, addr, buf, buf_len, RZ_ANALYSIS_OP_MASK_DISASM);
 	if (error < 0 || (aop->type == RZ_ANALYSIS_OP_TYPE_NOP && aop->size == 0)) {
 		return false;
 	}
@@ -1384,7 +1416,7 @@ static bool is_invalid_instruction(const char *opst, const int end_gadget_cnt) {
 }
 
 static void update_search_context(const RzGadgetSearchContext *context, const char **start, const char **end,
-	char **grep_str, const RzList /*<char *>*/ *rx_list, char **rx, int *count) {
+	char **grep_str, size_t *rx_idx) {
 	if (*end && (*end)[0] == ';') { // fields are semicolon-separated
 		*start = *end + 1; // skip the ;
 		*end = strchr(*start, ';');
@@ -1402,12 +1434,12 @@ static void update_search_context(const RzGadgetSearchContext *context, const ch
 	}
 
 	if (context->regexp) {
-		*rx = rz_list_get_n(rx_list, (*count)++);
+		(*rx_idx)++;
 	}
 }
 
 static bool filter_gadget(RzCore *core, const ut8 *buf, RzGadgetSearchContext *context,
-	RzList /*<char *>*/ *rx_list, RzPVector /*<RzCoreAsmHit *>*/ *hitlist) {
+	const RzPVector /*<RzRegex *>*/ *rx_list, RzPVector /*<RzCoreAsmHit *>*/ *hitlist) {
 
 	bool is_greparg = !(context->mask & (RZ_GADGET_PRINT_DETAIL | RZ_GADGET_ANALYZE)) && !(context->detail_mask | RZ_GADGET_DETAIL_SEARCH_NON) && context->greparg;
 	if (!is_greparg) {
@@ -1415,60 +1447,72 @@ static bool filter_gadget(RzCore *core, const ut8 *buf, RzGadgetSearchContext *c
 	}
 
 	const char *start = NULL, *end = NULL;
-	int count = 0;
-	char *rx = NULL;
+	size_t rx_idx = 0;
+	const size_t rx_len = (context->regexp && rx_list) ? rz_pvector_len(rx_list) : 0;
 	char *grep_str = NULL;
-	init_grep_context(context, &grep_str, &start, &end, rx_list, &rx, &count);
+	init_grep_context(context, &grep_str, &start, &end);
 
 	ut64 delta = context->to - context->from;
 	void **it;
 	rz_pvector_foreach (hitlist, it) {
+		if (!end) {
+			break;
+		}
 		RzCoreAsmHit *hit = *it;
-		const ut8 *op_buf;
-		ut64 op_size;
-		ut8 local_buf[32];
-
-		if (buf) {
-			st64 buf_offset = (st64)(hit->addr - context->from);
-			if (buf_offset < 0 || (ut64)buf_offset >= delta) {
-				continue;
-			}
-			op_buf = buf + buf_offset;
-			op_size = delta - buf_offset;
-		} else {
-			// if buf is not provided, read 32bytes (sufficient for single instruction) from hit->addr
-			if (rz_io_nread_at(core->io, hit->addr, local_buf, sizeof(local_buf)) < 0) {
-				continue;
-			}
-			op_buf = local_buf;
-			op_size = sizeof(local_buf);
-		}
-
+		const char *opst = hit->code;
 		RzAnalysisOp aop = { 0 };
-		rz_analysis_op_init(&aop);
-		if (rz_analysis_op(core->analysis, &aop, hit->addr, op_buf,
-			    op_size, RZ_ANALYSIS_OP_MASK_DISASM) < 0) {
-			rz_analysis_op_fini(&aop);
-			continue;
+		bool decoded = false;
+
+		if (!opst) {
+			const ut8 *op_buf;
+			ut64 op_size;
+			ut8 local_buf[32];
+
+			if (buf) {
+				st64 buf_offset = (st64)(hit->addr - context->from);
+				if (buf_offset < 0 || (ut64)buf_offset >= delta) {
+					continue;
+				}
+				op_buf = buf + buf_offset;
+				op_size = delta - buf_offset;
+			} else {
+				// if buf is not provided, read 32bytes (sufficient for single instruction) from hit->addr
+				if (rz_io_nread_at(core->io, hit->addr, local_buf, sizeof(local_buf)) < 0) {
+					continue;
+				}
+				op_buf = local_buf;
+				op_size = sizeof(local_buf);
+			}
+
+			rz_analysis_op_init(&aop);
+			if (rz_analysis_op(core->analysis, &aop, hit->addr, op_buf,
+				    op_size, RZ_ANALYSIS_OP_MASK_DISASM) < 0) {
+				rz_analysis_op_fini(&aop);
+				continue;
+			}
+			decoded = true;
+			opst = aop.mnemonic;
 		}
-		const char *opst = aop.mnemonic;
 		if (opst) {
 			bool search_hit = false;
-			if (rx) {
-				int grep_find = rz_regex_contains(rx, opst, RZ_REGEX_ZERO_TERMINATED, RZ_REGEX_EXTENDED, RZ_REGEX_DEFAULT);
+			if (rx_idx < rx_len) {
+				const RzRegex *re = rz_pvector_at(rx_list, rx_idx);
+				bool grep_find = re && (rz_regex_match(re, opst, RZ_REGEX_ZERO_TERMINATED, 0, RZ_REGEX_DEFAULT) > 0);
 				search_hit = end && context->greparg && grep_find;
 			} else {
-				search_hit = end && context->greparg && strstr(opst, grep_str);
+				search_hit = end && context->greparg && grep_str && strstr(opst, grep_str);
 			}
 			if (search_hit) {
-				update_search_context(context, &start, &end, &grep_str, rx_list, &rx, &count);
+				update_search_context(context, &start, &end, &grep_str, &rx_idx);
 			}
 		}
-		rz_analysis_op_fini(&aop);
+		if (decoded) {
+			rz_analysis_op_fini(&aop);
+		}
 	}
 
 	bool pass = true;
-	if (context->regexp && rx) {
+	if (context->regexp && rx_idx < rx_len) {
 		pass = false;
 	} else if (is_greparg && end) {
 		pass = false;
@@ -1479,13 +1523,14 @@ static bool filter_gadget(RzCore *core, const ut8 *buf, RzGadgetSearchContext *c
 }
 
 static RzPVector /*<RzCoreAsmHit *>*/ *build_gadget_hitlist_raw(RzCore *core, ut8 *buf, ssize_t idx,
-	RzGadgetSearchContext *context, RzGadgetEndListPair *end_gadget, RZ_OUT RzStrBuf **sb_out) {
+	RzGadgetSearchContext *context, RzGadgetEndListPair *end_gadget, RZ_OUT size_t *gadget_len_out) {
 
 	RzPVector *hitlist = rz_pvector_new((RzPVectorFree)rz_core_asm_hit_free);
 	if (!hitlist) {
 		return NULL;
 	}
 
+	const ssize_t start_idx = idx;
 	size_t nb_instr = 0;
 	ut64 addr = context->from + idx;
 	ut64 delta = context->to - context->from;
@@ -1493,23 +1538,15 @@ static RzPVector /*<RzCoreAsmHit *>*/ *build_gadget_hitlist_raw(RzCore *core, ut
 
 	RzAnalysisOp aop = { 0 };
 	bool valid = false;
-	RzStrBuf *sb = rz_strbuf_new("");
 	while (nb_instr < context->max_instr) {
 		rz_analysis_op_init(&aop);
-		if (idx >= delta || !process_instruction(context->type, core, &aop, addr, buf + idx, delta - idx, &end_gadget_cnt)) {
+		if (idx < 0 || (ut64)idx >= delta || !process_instruction(context->type, core, &aop, addr, buf + idx, delta - (ut64)idx, &end_gadget_cnt)) {
 			valid = false;
 			goto cleanup;
 		}
 
 		char *opst = aop.mnemonic;
-		RzAsmOp asmop = RZ_EMPTY;
-		int ret = rz_asm_disassemble(core->rasm, &asmop, buf + idx, delta - idx);
-		if (ret < 0) {
-			valid = false;
-			goto cleanup;
-		}
-
-		if (is_invalid_instruction(opst, end_gadget_cnt)) {
+		if (!opst || is_invalid_instruction(opst, end_gadget_cnt) || aop.size <= 0) {
 			valid = false;
 			goto cleanup;
 		}
@@ -1522,12 +1559,12 @@ static RzPVector /*<RzCoreAsmHit *>*/ *build_gadget_hitlist_raw(RzCore *core, ut
 
 		hit->addr = addr;
 		hit->len = aop.size;
-		char *asm_op_hex = rz_asm_op_get_hex(&asmop);
-		rz_strbuf_append(sb, asm_op_hex);
-		free(asm_op_hex);
-		rz_pvector_push(hitlist, hit);
-		if (ret >= 0) {
-			rz_asm_op_fini(&asmop);
+		hit->code = aop.mnemonic;
+		aop.mnemonic = NULL;
+		if (!rz_pvector_push(hitlist, hit)) {
+			rz_core_asm_hit_free(hit);
+			valid = false;
+			goto cleanup;
 		}
 		idx += aop.size;
 		addr += aop.size;
@@ -1544,16 +1581,14 @@ cleanup:
 
 	if (!valid) {
 		rz_pvector_free(hitlist);
-		rz_strbuf_free(sb);
-		if (sb_out) {
-			*sb_out = NULL;
+		if (gadget_len_out) {
+			*gadget_len_out = 0;
 		}
 		return NULL;
 	}
-	if (sb_out) {
-		*sb_out = sb;
-	} else {
-		rz_strbuf_free(sb);
+	if (gadget_len_out) {
+		const ut64 end_idx = RZ_MIN((ut64)idx, delta);
+		*gadget_len_out = (size_t)(end_idx - (ut64)start_idx);
 	}
 	return hitlist;
 }
@@ -1570,7 +1605,13 @@ static void free_gadget_cache_node(RBNode *node, void *user) {
 static int gadget_cache_node_cmp(const void *data, const RBNode *x, void *user) {
 	const ut64 addr = *(const ut64 *)data;
 	const RzGadgetCacheNode *node = container_of(x, const RzGadgetCacheNode, rb);
-	return addr - node->addr;
+	if (addr < node->addr) {
+		return -1;
+	}
+	if (addr > node->addr) {
+		return 1;
+	}
+	return 0;
 }
 
 static RzPVector /*<RzCoreAsmHit *>*/ *deep_copy_hitlist(const RzPVector /*<RzCoreAsmHit *>*/ *hitlist) {
@@ -1593,9 +1634,18 @@ static RzPVector /*<RzCoreAsmHit *>*/ *deep_copy_hitlist(const RzPVector /*<RzCo
 		new_hit->len = hit->len;
 		new_hit->valid = hit->valid;
 		if (hit->code) {
-			new_hit->code = strdup(hit->code);
+			new_hit->code = rz_str_dup(hit->code);
+			if (!new_hit->code) {
+				rz_core_asm_hit_free(new_hit);
+				rz_pvector_free(new_hitlist);
+				return NULL;
+			}
 		}
-		rz_pvector_push(new_hitlist, new_hit);
+		if (!rz_pvector_push(new_hitlist, new_hit)) {
+			rz_core_asm_hit_free(new_hit);
+			rz_pvector_free(new_hitlist);
+			return NULL;
+		}
 	}
 	return new_hitlist;
 }
@@ -1631,20 +1681,18 @@ static bool insert_gadget_in_cache(RzCore *core, RzGadgetSearchContext *context,
 }
 
 static RzPVector /*<RzCoreAsmHit *>*/ *construct_gadget(RzCore *core, ut8 *buf, ssize_t idx, RzGadgetSearchContext *context,
-	RzList /*<char *>*/ *rx_list, RzGadgetEndListPair *end_gadget) {
+	const RzPVector /*<RzRegex *>*/ *rx_list, RzGadgetEndListPair *end_gadget) {
 
-	RzStrBuf *sb = NULL;
-	RzPVector *hitlist = build_gadget_hitlist_raw(core, buf, idx, context, end_gadget, &sb);
+	size_t gadget_len = 0;
+	RzPVector *hitlist = build_gadget_hitlist_raw(core, buf, idx, context, end_gadget, &gadget_len);
 	if (!hitlist) {
 		return NULL;
 	}
 
-	if (!handle_gadget_list(sb, context, end_gadget, hitlist)) {
+	if (!handle_gadget_list(buf + idx, gadget_len, context, end_gadget, hitlist)) {
 		rz_pvector_free(hitlist);
-		rz_strbuf_free(sb);
 		return NULL;
 	}
-	rz_strbuf_free(sb);
 
 	if (context->cache) {
 		if (!insert_gadget_in_cache(core, context, idx, end_gadget, hitlist)) {
@@ -2043,15 +2091,9 @@ static bool apply_post_build_filters(RzCore *core, RzGadgetSearchContext *contex
 }
 
 static bool process_disassembly(RzCore *core, ut8 *buf, const ssize_t idx, RzGadgetSearchContext *context,
-	RzList /*<char *>*/ *rx_list, RzGadgetEndListPair *end_gadget) {
-	RzAsmOp *asmop = rz_asm_op_new();
+	const RzPVector /*<RzRegex *>*/ *rx_list, RzGadgetEndListPair *end_gadget) {
 	bool status = false;
 	ut64 orig_pc = rz_asm_get_pc(core->rasm);
-
-	const int ret = rz_asm_disassemble(core->rasm, asmop, buf + idx, context->to - context->from - idx);
-	if (!ret) {
-		goto fini;
-	}
 
 	rz_asm_set_pc(core->rasm, context->from + idx);
 	RzPVector *hitlist = construct_gadget(core, buf, idx, context, rx_list, end_gadget);
@@ -2085,7 +2127,6 @@ static bool process_disassembly(RzCore *core, ut8 *buf, const ssize_t idx, RzGad
 
 fini:
 	rz_asm_set_pc(core->rasm, orig_pc);
-	rz_asm_op_free(asmop);
 	return status;
 }
 
@@ -2110,7 +2151,7 @@ static bool update_end_gadget(ssize_t *i, const int gadget_depth, RzGadgetEndLis
 	return true;
 }
 
-static bool print_gadgets_from_cache(RzCore *core, RzGadgetCache *gadget_cache, RzGadgetSearchContext *context, RzList /*<char *>*/ *rx_list) {
+static bool print_gadgets_from_cache(RzCore *core, RzGadgetCache *gadget_cache, RzGadgetSearchContext *context, const RzPVector /*<RzRegex *>*/ *rx_list) {
 	void *addr = &context->from;
 	RBIter iter = rz_rbtree_lower_bound_forward(gadget_cache->tree, addr, gadget_cache_node_cmp, NULL);
 	while (rz_rbtree_iter_has(&iter)) {
@@ -2165,7 +2206,7 @@ static bool is_gadget_cache_valid(RzCore *core, RzGadgetCache *gadget_cache, RzG
 	return true;
 }
 
-static int handle_gadget_search_address(RzCore *core, RzGadgetSearchContext *context, RzList /*<char *>*/ *rx_list) {
+static int handle_gadget_search_address(RzCore *core, RzGadgetSearchContext *context, const RzPVector /*<RzRegex *>*/ *rx_list) {
 	const ut64 delta = context->to - context->from;
 	ut8 *buf = RZ_NEWS0(ut8, delta);
 	if (!buf) {
@@ -2219,7 +2260,7 @@ static int handle_gadget_search_address(RzCore *core, RzGadgetSearchContext *con
 	return 0;
 }
 
-static int handle_gadget_cache(RzCore *core, RzGadgetSearchContext *context, RzList /*<char *>*/ *rx_list) {
+static int handle_gadget_cache(RzCore *core, RzGadgetSearchContext *context, const RzPVector /*<RzRegex *>*/ *rx_list) {
 
 	RzGadgetCache *gadget_cache = rz_analysis_get_gadget_cache(core->analysis, context->type);
 
@@ -2297,7 +2338,13 @@ RZ_API RzCmdStatus rz_core_gadget_search(RZ_NONNULL RzCore *core, RZ_NONNULL RzG
 		context->buf = rz_strbuf_new(NULL);
 	}
 	RzList /*<char *>*/ *rx_list = rz_core_gadget_handle_grep_args(context->greparg, context->regexp);
+	RzPVector /*<RzRegex *>*/ *compiled_rx = compile_gadget_regexes(rx_list);
+	rz_list_free(rx_list);
 	int status = 0;
+	if (context->regexp && context->greparg && !compiled_rx) {
+		status = -1;
+		goto cleanup;
+	}
 
 	// If specific address range is provided, constrain the search interval.
 	// This path hits only when context->from/to is set using RZ_API
@@ -2311,7 +2358,7 @@ RZ_API RzCmdStatus rz_core_gadget_search(RZ_NONNULL RzCore *core, RZ_NONNULL RzG
 	if (context->cache) {
 		context->from = search_itv.addr;
 		context->to = search_itv.addr + search_itv.size;
-		int result = handle_gadget_cache(core, context, rx_list);
+		int result = handle_gadget_cache(core, context, compiled_rx);
 		if (result == 0) {
 			status = 0;
 			goto cleanup;
@@ -2338,7 +2385,7 @@ RZ_API RzCmdStatus rz_core_gadget_search(RZ_NONNULL RzCore *core, RZ_NONNULL RzG
 		if (rz_interrupt_is_breaked(core->intr)) {
 			break;
 		}
-		status = handle_gadget_search_address(core, context, rx_list);
+		status = handle_gadget_search_address(core, context, compiled_rx);
 		if (status == -2) {
 			break;
 		}
@@ -2358,7 +2405,7 @@ cleanup:
 		rz_cmd_state_output_array_end(context->state);
 	}
 	rz_interrupt_break_pop(core->intr);
-	rz_list_free(rx_list);
+	rz_pvector_free(compiled_rx);
 	return !status ? RZ_CMD_STATUS_OK : RZ_CMD_STATUS_ERROR;
 }
 
