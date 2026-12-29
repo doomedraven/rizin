@@ -263,73 +263,6 @@ static bool scan_section_for_rust_markers(RZ_NONNULL RzBuffer *buf, ut64 buf_siz
 	return found;
 }
 
-/**
- * \brief Scan read-only sections of \p binfile (falling back to readable non-code sections) for Rust markers.
- */
-static bool check_rust_sections(RZ_NONNULL RzBinFile *binfile, bool is_macho) {
-	rz_return_val_if_fail(binfile && binfile->o, false);
-	RzBinObject *o = binfile->o;
-	ut64 remaining_budget = binfile->rbin ? binfile->rbin->lang_scan_limit : RZ_BIN_LANG_SCAN_LIMIT_DEFAULT;
-	if (!remaining_budget || !o->sections || rz_pvector_empty(o->sections) || !binfile->buf) {
-		return false;
-	}
-	ut64 buf_size = rz_buf_size(binfile->buf);
-	if (!buf_size || buf_size == UT64_MAX) {
-		return false;
-	}
-	RustMarkerTable tbl;
-	compile_rust_markers(&tbl);
-	rz_return_val_if_fail(tbl.max_len > 1, false);
-	size_t overlap = tbl.max_len - 1;
-	ut8 *chunk = malloc(RUST_SECTION_CHUNK_SZ + overlap);
-	if (!chunk) {
-		return false;
-	}
-	ut64 loadaddr = o->opts.loadaddr;
-	bool found = false;
-	bool scanned_named = false;
-	void **iter;
-	RzBinSection *section;
-	rz_pvector_foreach (o->sections, iter) {
-		section = *iter;
-		if (!is_rust_scan_section(section, is_macho)) {
-			continue;
-		}
-		ut64 before = remaining_budget;
-		if (scan_section_for_rust_markers(
-			    binfile->buf, buf_size, loadaddr, section, &tbl, chunk, overlap, &remaining_budget)) {
-			found = true;
-			break;
-		}
-		if (remaining_budget < before) {
-			scanned_named = true;
-		}
-		if (!remaining_budget) {
-			break;
-		}
-	}
-	if (found || scanned_named) {
-		free(chunk);
-		return found;
-	}
-	rz_pvector_foreach (o->sections, iter) {
-		section = *iter;
-		if (!is_rust_fallback_section(section, is_macho)) {
-			continue;
-		}
-		if (scan_section_for_rust_markers(
-			    binfile->buf, buf_size, loadaddr, section, &tbl, chunk, overlap, &remaining_budget)) {
-			found = true;
-			break;
-		}
-		if (!remaining_budget) {
-			break;
-		}
-	}
-	free(chunk);
-	return found;
-}
-
 static inline bool check_objc(RzBinSymbol *sym) {
 	return !strncmp(sym->name, "_OBJC_", 6);
 }
@@ -478,103 +411,6 @@ static bool check_delphi_pe(RzBinFile *bf, const RzBinObject *o) {
 	return check_delphi_resources(o) || check_delphi_tobject_vmt(bf, o);
 }
 
-#define NIM_RODATA_CHUNK_SIZE (64 * 1024)
-static bool check_nim_stripped_rodata(RzBinFile *binfile, RzBinObject *o) {
-	if (!binfile || !binfile->buf || !o || !o->sections) {
-		return false;
-	}
-	ut64 buf_sz = rz_buf_size(binfile->buf);
-	if (buf_sz <= 16 || buf_sz == UT64_MAX) {
-		return false;
-	}
-	static const char *const markers[] = {
-		"/system/fatal.nim",
-		"system/iterators.nim",
-		"nimInErrorMode",
-		"NimMainModule",
-		"@psystem.nim.c",
-	};
-	size_t marker_lens[RZ_ARRAY_SIZE(markers)];
-	size_t max_marker_len = 0;
-	for (size_t i = 0; i < RZ_ARRAY_SIZE(markers); i++) {
-		marker_lens[i] = strlen(markers[i]);
-		if (marker_lens[i] > max_marker_len) {
-			max_marker_len = marker_lens[i];
-		}
-	}
-	const size_t overlap = max_marker_len > 1 ? max_marker_len - 1 : 0;
-	const ut64 max_sec_scan = 4 * 1024 * 1024;
-	const ut64 max_total_scan = 16 * 1024 * 1024;
-	ut64 total_scanned = 0;
-	ut32 matched_mask = 0;
-	size_t hits = 0;
-	ut8 *buf = NULL;
-	void **iter;
-	rz_pvector_foreach (o->sections, iter) {
-		RzBinSection *sec = *iter;
-		if (!sec || sec->is_segment || !sec->name || sec->paddr == UT64_MAX ||
-			sec->paddr >= buf_sz || sec->size == 0 || sec->size > max_sec_scan) {
-			continue;
-		}
-		if (!strstr(sec->name, "rodata") && !strstr(sec->name, "rdata") &&
-			!strstr(sec->name, "__cstring") && !strstr(sec->name, "__const")) {
-			continue;
-		}
-		if (total_scanned >= max_total_scan) {
-			break;
-		}
-		ut64 to_scan = RZ_MIN(sec->size, buf_sz - sec->paddr);
-		to_scan = RZ_MIN(to_scan, max_total_scan - total_scanned);
-		if (to_scan <= 16) {
-			continue;
-		}
-		if (!buf) {
-			buf = malloc(NIM_RODATA_CHUNK_SIZE);
-			if (!buf) {
-				return false;
-			}
-		}
-		ut64 scanned = 0;
-		size_t carry = 0;
-		while (scanned < to_scan) {
-			if (UT64_ADD_OVFCHK(sec->paddr, scanned)) {
-				break;
-			}
-			ut64 rem = to_scan - scanned;
-			size_t read_len = (size_t)RZ_MIN(rem, (ut64)(NIM_RODATA_CHUNK_SIZE - carry));
-			st64 rd = rz_buf_read_at(binfile->buf, sec->paddr + scanned, buf + carry, read_len);
-			if (rd <= 0) {
-				break;
-			}
-			scanned += (ut64)rd;
-			total_scanned += (ut64)rd;
-			size_t valid_len = carry + (size_t)rd;
-			for (size_t i = 0; i < RZ_ARRAY_SIZE(markers); i++) {
-				if (matched_mask & (1U << i)) {
-					continue;
-				}
-				if (valid_len >= marker_lens[i] &&
-					rz_mem_mem(buf, valid_len, (const ut8 *)markers[i], marker_lens[i])) {
-					matched_mask |= (1U << i);
-					hits++;
-					if (hits >= 2) {
-						free(buf);
-						return true;
-					}
-				}
-			}
-			if (scanned < to_scan && overlap > 0) {
-				carry = RZ_MIN(valid_len, overlap);
-				memmove(buf, buf + (valid_len - carry), carry);
-			} else {
-				carry = 0;
-			}
-		}
-	}
-	free(buf);
-	return false;
-}
-
 static inline bool check_zig(RzBinSymbol *sym) {
 	return strstr(sym->name, "__zig_probe_stack") ||
 		!strncmp(sym->name, "__zig_tag_name_", 15) ||
@@ -582,19 +418,53 @@ static inline bool check_zig(RzBinSymbol *sym) {
 		strstr(sym->name, "debug.FullPanic(");
 }
 
-#define ZIG_RODATA_CHUNK_SZ     (64U * 1024U)
-#define ZIG_RODATA_MAX_SEC_SCAN (4U * 1024U * 1024U)
-#define ZIG_RODATA_MAX_TOTAL    (16U * 1024U * 1024U)
+#define STRIPPED_RODATA_CHUNK_SZ     (64U * 1024U)
+#define STRIPPED_RODATA_MAX_SEC_SCAN (4U * 1024U * 1024U)
+#define STRIPPED_RODATA_MAX_TOTAL    (16U * 1024U * 1024U)
 
-static bool check_zig_stripped_rodata(RzBinFile *binfile, RzBinObject *o) {
-	if (!binfile || !binfile->buf || !o || !o->sections) {
-		return false;
+static bool is_rodata_or_const_name(RZ_NONNULL const char *name) {
+	return strstr(name, "rodata") || strstr(name, "rdata") ||
+		strstr(name, "__cstring") || strstr(name, "__const");
+}
+
+/**
+ * \brief Single-pass chunked rodata scan for stripped Nim, Rust, and Zig binaries.
+ *
+ * Reads each candidate read-only section at most once in 64 KiB chunks while preserving
+ * exact per-language section eligibility, scan budgets, and priority (Nim > Rust > C++ > Zig).
+ */
+static RzBinLanguage detect_stripped_rodata_language(RZ_NONNULL RzBinFile *binfile,
+	RZ_NONNULL RzBinObject *o, bool is_macho, bool want_nim, bool has_rustc,
+	bool want_rust, bool want_zig) {
+	rz_return_val_if_fail(binfile && o, RZ_BIN_LANGUAGE_UNKNOWN);
+	if (has_rustc && !want_nim) {
+		return RZ_BIN_LANGUAGE_RUST;
+	}
+	ut64 rust_budget = want_rust
+		? (binfile->rbin ? binfile->rbin->lang_scan_limit : RZ_BIN_LANG_SCAN_LIMIT_DEFAULT)
+		: 0;
+	if (!rust_budget) {
+		want_rust = false;
+	}
+	if (!want_nim && !want_rust && !want_zig) {
+		return has_rustc ? RZ_BIN_LANGUAGE_RUST : RZ_BIN_LANGUAGE_UNKNOWN;
+	}
+	if (!binfile->buf || !o->sections || rz_pvector_empty(o->sections)) {
+		return has_rustc ? RZ_BIN_LANGUAGE_RUST : RZ_BIN_LANGUAGE_UNKNOWN;
 	}
 	ut64 buf_sz = rz_buf_size(binfile->buf);
-	if (buf_sz < 16 || buf_sz == UT64_MAX) {
-		return false;
+	if (!buf_sz || buf_sz == UT64_MAX) {
+		return has_rustc ? RZ_BIN_LANGUAGE_RUST : RZ_BIN_LANGUAGE_UNKNOWN;
 	}
-	static const char *const strong_markers[] = {
+
+	static const char *const nim_markers[] = {
+		"/system/fatal.nim",
+		"system/iterators.nim",
+		"nimInErrorMode",
+		"NimMainModule",
+		"@psystem.nim.c",
+	};
+	static const char *const zig_strong_markers[] = {
 		"cast causes pointer to be null",
 		"attempt to unwrap error",
 		"switch on corrupt value",
@@ -606,53 +476,72 @@ static bool check_zig_stripped_rodata(RzBinFile *binfile, RzBinObject *o) {
 		"@memcpy arguments have non-equal lengths",
 		"inactive union field",
 	};
-	static const char *const weak_markers[] = {
+	static const char *const zig_weak_markers[] = {
 		"reached unreachable code",
 		"index out of bounds",
 		"incorrect alignment",
 		"integer overflow",
 	};
-	size_t max_mlen = 0;
-	for (size_t i = 0; i < RZ_ARRAY_SIZE(strong_markers); i++) {
-		size_t l = strlen(strong_markers[i]);
-		if (l > max_mlen) {
-			max_mlen = l;
-		}
+
+	size_t nim_lens[RZ_ARRAY_SIZE(nim_markers)];
+	size_t zig_strong_lens[RZ_ARRAY_SIZE(zig_strong_markers)];
+	size_t zig_weak_lens[RZ_ARRAY_SIZE(zig_weak_markers)];
+	size_t max_mlen = 1;
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(nim_markers); i++) {
+		nim_lens[i] = strlen(nim_markers[i]);
+		max_mlen = RZ_MAX(max_mlen, nim_lens[i]);
 	}
-	for (size_t i = 0; i < RZ_ARRAY_SIZE(weak_markers); i++) {
-		size_t l = strlen(weak_markers[i]);
-		if (l > max_mlen) {
-			max_mlen = l;
-		}
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(zig_strong_markers); i++) {
+		zig_strong_lens[i] = strlen(zig_strong_markers[i]);
+		max_mlen = RZ_MAX(max_mlen, zig_strong_lens[i]);
 	}
-	size_t overlap = max_mlen > 1 ? max_mlen - 1 : 0;
-	ut8 *chunk = malloc(ZIG_RODATA_CHUNK_SZ + overlap);
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(zig_weak_markers); i++) {
+		zig_weak_lens[i] = strlen(zig_weak_markers[i]);
+		max_mlen = RZ_MAX(max_mlen, zig_weak_lens[i]);
+	}
+
+	RustMarkerTable rust_tbl;
+	if (want_rust) {
+		compile_rust_markers(&rust_tbl);
+		max_mlen = RZ_MAX(max_mlen, rust_tbl.max_len);
+	}
+	const size_t overlap = max_mlen > 1 ? max_mlen - 1 : 0;
+	ut8 *chunk = malloc(STRIPPED_RODATA_CHUNK_SZ + overlap);
 	if (!chunk) {
-		return false;
+		return has_rustc ? RZ_BIN_LANGUAGE_RUST : RZ_BIN_LANGUAGE_UNKNOWN;
 	}
 
 	const ut64 loadaddr = o->opts.loadaddr;
-	ut64 total_scanned = 0;
-	ut32 strong_mask = 0;
-	ut32 weak_mask = 0;
-	ut32 strong_hits = 0;
-	ut32 weak_hits = 0;
-	bool found = false;
+	ut64 nim_budget = (want_nim && buf_sz > 16) ? STRIPPED_RODATA_MAX_TOTAL : 0;
+	ut64 zig_budget = (want_zig && buf_sz >= 16) ? STRIPPED_RODATA_MAX_TOTAL : 0;
+	if (!nim_budget) {
+		want_nim = false;
+	}
+	if (!zig_budget) {
+		want_zig = false;
+	}
+
+	ut32 nim_mask = 0;
+	size_t nim_hits = 0;
+	ut32 zig_strong_mask = 0;
+	ut32 zig_weak_mask = 0;
+	ut32 zig_strong_hits = 0;
+	ut32 zig_weak_hits = 0;
+	bool found_rust = has_rustc;
+	bool found_zig = false;
+	bool rust_scanned_named = false;
+
 	void **iter;
 	rz_pvector_foreach (o->sections, iter) {
-		if (total_scanned >= ZIG_RODATA_MAX_TOTAL || found) {
+		if (!want_nim && !want_rust && !want_zig) {
 			break;
 		}
-		RzBinSection *sec = *iter;
-		if (!sec || sec->is_segment || !sec->name || sec->size == 0 ||
-			sec->paddr == UT64_MAX || (sec->perm & RZ_PERM_X) || !(sec->perm & RZ_PERM_R)) {
-			continue;
+		if (found_rust && !want_nim) {
+			break;
 		}
-		if (!strstr(sec->name, "rodata") && !strstr(sec->name, "rdata") &&
-			!strstr(sec->name, "__cstring") && !strstr(sec->name, "__const")) {
-			continue;
-		}
-		if (sec->paddr < loadaddr) {
+		const RzBinSection *sec = *iter;
+		if (!sec || sec->is_segment || !sec->name || !sec->size ||
+			sec->paddr == UT64_MAX || sec->paddr < loadaddr) {
 			continue;
 		}
 		ut64 buf_off = sec->paddr - loadaddr;
@@ -660,56 +549,167 @@ static bool check_zig_stripped_rodata(RzBinFile *binfile, RzBinObject *o) {
 			continue;
 		}
 		ut64 avail = buf_sz - buf_off;
-		ut64 sec_cap = RZ_MIN(sec->size, (ut64)ZIG_RODATA_MAX_SEC_SCAN);
-		ut64 to_scan = RZ_MIN(RZ_MIN(sec_cap, avail), ZIG_RODATA_MAX_TOTAL - total_scanned);
-		if (to_scan < 16) {
+		bool rodata_named = is_rodata_or_const_name(sec->name);
+
+		ut64 nim_to_scan = 0;
+		if (want_nim && nim_budget > 0 && rodata_named && sec->size <= STRIPPED_RODATA_MAX_SEC_SCAN) {
+			ut64 cap = RZ_MIN(RZ_MIN(sec->size, avail), nim_budget);
+			if (cap > 16) {
+				nim_to_scan = cap;
+			}
+		}
+
+		ut64 rust_to_scan = 0;
+		if (want_rust && rust_budget > 0 && is_rust_scan_section(sec, is_macho)) {
+			rust_to_scan = RZ_MIN(RZ_MIN(sec->size, avail), rust_budget);
+		}
+
+		ut64 zig_to_scan = 0;
+		if (want_zig && zig_budget > 0 && rodata_named &&
+			!(sec->perm & RZ_PERM_X) && (sec->perm & RZ_PERM_R)) {
+			ut64 sec_cap = RZ_MIN(sec->size, (ut64)STRIPPED_RODATA_MAX_SEC_SCAN);
+			ut64 cap = RZ_MIN(RZ_MIN(sec_cap, avail), zig_budget);
+			if (cap >= 16) {
+				zig_to_scan = cap;
+			}
+		}
+
+		ut64 sec_to_scan = RZ_MAX(nim_to_scan, RZ_MAX(rust_to_scan, zig_to_scan));
+		if (!sec_to_scan) {
 			continue;
 		}
 
 		ut64 scanned = 0;
 		size_t carry = 0;
-		while (scanned < to_scan) {
+		while (scanned < sec_to_scan) {
 			if (UT64_ADD_OVFCHK(buf_off, scanned)) {
 				break;
 			}
-			size_t want = (size_t)RZ_MIN((ut64)ZIG_RODATA_CHUNK_SZ, to_scan - scanned);
+			size_t want = (size_t)RZ_MIN((ut64)STRIPPED_RODATA_CHUNK_SZ, sec_to_scan - scanned);
 			st64 got = rz_buf_read_at(binfile->buf, buf_off + scanned, chunk + carry, want);
 			if (got <= 0) {
 				break;
 			}
-			size_t total = carry + (size_t)got;
-			for (size_t i = 0; i < RZ_ARRAY_SIZE(strong_markers); i++) {
-				if (strong_mask & (1U << i)) {
-					continue;
+			ut64 ugot = (ut64)got;
+			size_t total = carry + (size_t)ugot;
+
+			if (want_nim && scanned < nim_to_scan) {
+				ut64 nim_got = RZ_MIN(ugot, nim_to_scan - scanned);
+				size_t nim_total = carry + (size_t)nim_got;
+				nim_budget = nim_budget > nim_got ? nim_budget - nim_got : 0;
+				for (size_t i = 0; i < RZ_ARRAY_SIZE(nim_markers); i++) {
+					if (nim_mask & (1U << i)) {
+						continue;
+					}
+					if (nim_total >= nim_lens[i] &&
+						rz_mem_mem(chunk, nim_total, (const ut8 *)nim_markers[i], nim_lens[i])) {
+						nim_mask |= (1U << i);
+						nim_hits++;
+						if (nim_hits >= 2) {
+							free(chunk);
+							return RZ_BIN_LANGUAGE_NIM;
+						}
+					}
 				}
-				if (rz_mem_mem(chunk, total, (const ut8 *)strong_markers[i], strlen(strong_markers[i]))) {
-					strong_mask |= (1U << i);
-					strong_hits++;
+				if (!nim_budget) {
+					want_nim = false;
 				}
 			}
-			for (size_t i = 0; i < RZ_ARRAY_SIZE(weak_markers); i++) {
-				if (weak_mask & (1U << i)) {
-					continue;
+
+			if (want_rust && scanned < rust_to_scan) {
+				ut64 rust_got = RZ_MIN(ugot, rust_to_scan - scanned);
+				size_t rust_total = carry + (size_t)rust_got;
+				if (rust_got > 0) {
+					rust_scanned_named = true;
 				}
-				if (rz_mem_mem(chunk, total, (const ut8 *)weak_markers[i], strlen(weak_markers[i]))) {
-					weak_mask |= (1U << i);
-					weak_hits++;
+				rust_budget = rust_budget > rust_got ? rust_budget - rust_got : 0;
+				if (section_has_rust_marker(chunk, rust_total, &rust_tbl)) {
+					found_rust = true;
+					want_rust = false;
+					want_zig = false;
+					if (!want_nim) {
+						free(chunk);
+						return RZ_BIN_LANGUAGE_RUST;
+					}
+				} else if (!rust_budget) {
+					want_rust = false;
 				}
 			}
-			scanned += (ut64)got;
-			total_scanned += (ut64)got;
-			if (strong_hits >= 2 || (strong_hits >= 1 && strong_hits + weak_hits >= 3)) {
-				found = true;
+
+			if (want_zig && scanned < zig_to_scan) {
+				ut64 zig_got = RZ_MIN(ugot, zig_to_scan - scanned);
+				size_t zig_total = carry + (size_t)zig_got;
+				zig_budget = zig_budget > zig_got ? zig_budget - zig_got : 0;
+				for (size_t i = 0; i < RZ_ARRAY_SIZE(zig_strong_markers); i++) {
+					if (zig_strong_mask & (1U << i)) {
+						continue;
+					}
+					if (zig_total >= zig_strong_lens[i] &&
+						rz_mem_mem(chunk, zig_total, (const ut8 *)zig_strong_markers[i], zig_strong_lens[i])) {
+						zig_strong_mask |= (1U << i);
+						zig_strong_hits++;
+					}
+				}
+				for (size_t i = 0; i < RZ_ARRAY_SIZE(zig_weak_markers); i++) {
+					if (zig_weak_mask & (1U << i)) {
+						continue;
+					}
+					if (zig_total >= zig_weak_lens[i] &&
+						rz_mem_mem(chunk, zig_total, (const ut8 *)zig_weak_markers[i], zig_weak_lens[i])) {
+						zig_weak_mask |= (1U << i);
+						zig_weak_hits++;
+					}
+				}
+				if (zig_strong_hits >= 2 || (zig_strong_hits >= 1 && zig_strong_hits + zig_weak_hits >= 3)) {
+					found_zig = true;
+					want_zig = false;
+				} else if (!zig_budget) {
+					want_zig = false;
+				}
+			}
+
+			scanned += ugot;
+			if (!want_nim && !want_rust && !want_zig) {
 				break;
 			}
-			if (scanned < to_scan && overlap > 0) {
+			if (found_rust && !want_nim) {
+				break;
+			}
+			if (scanned < sec_to_scan && overlap > 0) {
 				carry = RZ_MIN(total, overlap);
 				memmove(chunk, chunk + total - carry, carry);
+			} else {
+				carry = 0;
 			}
 		}
 	}
+
+	if (found_rust) {
+		free(chunk);
+		return RZ_BIN_LANGUAGE_RUST;
+	}
+
+	// Preserve Rust fallback scan over readable non-code sections when no standard rodata section existed
+	if (want_rust && !rust_scanned_named && rust_budget > 0) {
+		const size_t rust_overlap = rust_tbl.max_len > 1 ? rust_tbl.max_len - 1 : 0;
+		rz_pvector_foreach (o->sections, iter) {
+			const RzBinSection *sec = *iter;
+			if (!is_rust_fallback_section(sec, is_macho)) {
+				continue;
+			}
+			if (scan_section_for_rust_markers(
+				    binfile->buf, buf_sz, loadaddr, sec, &rust_tbl, chunk, rust_overlap, &rust_budget)) {
+				free(chunk);
+				return RZ_BIN_LANGUAGE_RUST;
+			}
+			if (!rust_budget) {
+				break;
+			}
+		}
+	}
+
 	free(chunk);
-	return found;
+	return found_zig ? RZ_BIN_LANGUAGE_ZIG : RZ_BIN_LANGUAGE_UNKNOWN;
 }
 
 /**
@@ -887,25 +887,33 @@ RZ_API RzBinLanguage rz_bin_language_detect(RZ_NONNULL RzBinFile *binfile) {
 		info->lang = "pascal";
 		return RZ_BIN_LANGUAGE_PASCAL;
 	}
-	if ((is_elf || is_pe || is_macho) && !is_dyldc && !is_xnu_kernelcache &&
-		check_nim_stripped_rodata(binfile, o)) {
-		info->lang = "nim";
-		return RZ_BIN_LANGUAGE_NIM;
-	}
-	if ((is_elf || is_pe || is_macho) &&
-		(has_rustc_section(o, is_macho) || (!has_cpp_lib && check_rust_sections(binfile, is_macho)))) {
-		info->lang = "rust";
-		return RZ_BIN_LANGUAGE_RUST;
-	}
-	if (is_cpp) {
+	if (is_elf || is_pe || is_macho) {
+		bool want_nim = !is_dyldc && !is_xnu_kernelcache;
+		bool has_rustc = has_rustc_section(o, is_macho);
+		bool want_rust = !has_rustc && !has_cpp_lib;
+		bool want_zig = !is_cpp && !is_dyldc && !is_xnu_kernelcache &&
+			(!info->lang || RZ_STR_EQ(info->lang, "c"));
+		RzBinLanguage rodata_lang = detect_stripped_rodata_language(
+			binfile, o, is_macho, want_nim, has_rustc, want_rust, want_zig);
+		if (rodata_lang == RZ_BIN_LANGUAGE_NIM) {
+			info->lang = "nim";
+			return RZ_BIN_LANGUAGE_NIM;
+		}
+		if (rodata_lang == RZ_BIN_LANGUAGE_RUST) {
+			info->lang = "rust";
+			return RZ_BIN_LANGUAGE_RUST;
+		}
+		if (is_cpp) {
+			info->lang = "c++";
+			return language_apply_blocks_mask(RZ_BIN_LANGUAGE_CXX, is_blocks);
+		}
+		if (rodata_lang == RZ_BIN_LANGUAGE_ZIG) {
+			info->lang = "zig";
+			return RZ_BIN_LANGUAGE_ZIG;
+		}
+	} else if (is_cpp) {
 		info->lang = "c++";
 		return language_apply_blocks_mask(RZ_BIN_LANGUAGE_CXX, is_blocks);
-	}
-	if ((is_elf || is_pe || is_macho) && !is_dyldc && !is_xnu_kernelcache &&
-		(!info->lang || RZ_STR_EQ(info->lang, "c")) &&
-		check_zig_stripped_rodata(binfile, o)) {
-		info->lang = "zig";
-		return RZ_BIN_LANGUAGE_ZIG;
 	}
 	if (!info->lang) {
 		info->lang = "c";
