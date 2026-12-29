@@ -140,6 +140,9 @@ static void resolve_pool(RZ_NONNULL Vb6Instruction *insn, RZ_NONNULL RzBinObject
 		insn->ptr = va;
 		if (fmt[i] == 'x') {
 			insn->callee = local_callee(obj, pe, b, value);
+			if (insn->callee == UT64_MAX && vb6_find_external(pe->vb6, value)) {
+				insn->callee = va;
+			}
 		}
 		return;
 	}
