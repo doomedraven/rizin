@@ -140,6 +140,114 @@ bool test_canvas_lines(void) {
 	mu_end;
 }
 
+bool test_canvas_utf8_and_fullwidth(void) {
+	RzCons *cons = rz_cons_new();
+	mu_assert_notnull(cons, "rz_cons_new");
+	RzConsCanvas *c = rz_cons_canvas_new(16, 4, cons);
+	mu_assert_notnull(c, "canvas new");
+
+	/* Pure ASCII row stays on the single-byte fast path */
+	rz_cons_canvas_gotoxy(c, 0, 0);
+	rz_cons_canvas_write(c, "Hello");
+	rz_cons_canvas_gotoxy(c, 6, 0);
+	rz_cons_canvas_write(c, "ASCII");
+	mu_assert_false(c->row_utf8[0], "pure ASCII row should not mark row_utf8");
+
+	/* 2-byte UTF-8 ("café") + subsequent column write on the same row */
+	rz_cons_canvas_gotoxy(c, 0, 1);
+	rz_cons_canvas_write(c, "caf\xc3\xa9");
+	mu_assert_true(c->row_utf8[1], "2-byte UTF-8 should mark row_utf8");
+	rz_cons_canvas_gotoxy(c, 5, 1);
+	rz_cons_canvas_write(c, "ok");
+
+	/* 3-byte fullwidth CJK ("中文" = 4 cols) + subsequent column write */
+	rz_cons_canvas_gotoxy(c, 0, 2);
+	rz_cons_canvas_write(c, "\xe4\xb8\xad\xe6\x96\x87");
+	mu_assert_true(c->row_utf8[2], "fullwidth UTF-8 should mark row_utf8");
+	rz_cons_canvas_gotoxy(c, 4, 2);
+	rz_cons_canvas_write(c, "!");
+
+	/* Overwrite UTF-8 row with ASCII (exercises negative padding / memmove shrink) */
+	rz_cons_canvas_gotoxy(c, 0, 3);
+	rz_cons_canvas_write(c, "caf\xc3\xa9"
+				"12");
+	rz_cons_canvas_gotoxy(c, 0, 3);
+	rz_cons_canvas_write(c, "ABCD");
+
+	char *res = rz_cons_canvas_to_string(c);
+	mu_assert_notnull(res, "to_string");
+	mu_assert_streq_free(res, "Hello ASCII\ncaf\xc3\xa9 ok\n\xe4\xb8\xad\xe6\x96\x87!\nABCD12", "UTF-8 and fullwidth canvas layout");
+
+	/* Clear resets per-row UTF-8 tracking */
+	rz_cons_canvas_clear(c);
+	for (int y = 0; y < c->h; y++) {
+		mu_assert_false(c->row_utf8[y], "clear resets row_utf8");
+	}
+	rz_cons_canvas_gotoxy(c, 2, 1);
+	rz_cons_canvas_write(c, "Z");
+	res = rz_cons_canvas_to_string(c);
+	mu_assert_notnull(res, "to_string after clear");
+	mu_assert_streq_free(res, "\n  Z\n\n", "post-clear ASCII write");
+
+	rz_cons_canvas_free(c);
+	rz_cons_free(cons);
+	mu_end;
+}
+
+bool test_canvas_ansi_color_and_runecodes(void) {
+	RzCons *cons = rz_cons_new();
+	mu_assert_notnull(cons, "rz_cons_new");
+	RzConsCanvas *c = rz_cons_canvas_new(12, 3, cons);
+	mu_assert_notnull(c, "canvas new");
+	c->color = 1;
+
+	/* Multi-segment ANSI color write on row 0 */
+	rz_cons_canvas_gotoxy(c, 0, 0);
+	rz_cons_canvas_write(c, Color_RED "AB" Color_GREEN "CD" Color_RESET);
+	/* Overwrite interior columns to verify attribute deletion */
+	rz_cons_canvas_gotoxy(c, 1, 0);
+	rz_cons_canvas_write(c, Color_BLUE "XY");
+
+	/* UTF-8 fullwidth + ANSI color on row 1 */
+	rz_cons_canvas_gotoxy(c, 0, 1);
+	rz_cons_canvas_write(c, Color_RED "\xe4\xb8\xad" Color_RESET "k");
+
+	char *res = rz_cons_canvas_to_string(c);
+	mu_assert_notnull(res, "colored to_string");
+	mu_assert_streq_free(res,
+		Color_RED "A" Color_BLUE "XYD" Color_RESET "\n" Color_RED "\xe4\xb8\xad" Color_RESET "k\n",
+		"ANSI attribute stamping and sorted-attr rendering");
+
+	/* Clearing must wipe all attributes cleanly */
+	rz_cons_canvas_clear(c);
+	c->attr = Color_RESET;
+	rz_cons_canvas_gotoxy(c, 0, 0);
+	c->color = 0;
+	rz_cons_canvas_write(c, "plain");
+	c->color = 1;
+	res = rz_cons_canvas_to_string(c);
+	mu_assert_notnull(res, "to_string after clear");
+	mu_assert_streq_free(res, "plain\n\n", "no stale ANSI attrs after clear");
+
+	/* UTF-8 box runes (0xc8..0xd5) stay single-byte in canvas buffer */
+	cons->use_utf8 = true;
+	c->color = 0;
+	rz_cons_canvas_resize(c, 3, 3);
+	rz_cons_canvas_box(c, 0, 0, 3, 3, "");
+	for (int y = 0; y < c->h; y++) {
+		mu_assert_false(c->row_utf8[y], "runecode box rows stay on single-byte fast path");
+	}
+	res = rz_cons_canvas_to_string(c);
+	mu_assert_notnull(res, "utf8 box to_string");
+	mu_assert_streq_free(res,
+		RUNE_CORNER_TL RUNE_LINE_HORIZ RUNE_CORNER_TR "\n" RUNE_LINE_VERT " " RUNE_LINE_VERT "\n" RUNE_CORNER_BL RUNE_LINE_HORIZ RUNE_CORNER_BR,
+		"UTF-8 box runes");
+
+	rz_cons_canvas_free(c);
+	rz_cons_free(cons);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_canvas_new_free);
 	mu_run_test(test_canvas_write_tostring);
@@ -148,6 +256,8 @@ bool all_tests() {
 	mu_run_test(test_canvas_fill);
 	mu_run_test(test_canvas_box);
 	mu_run_test(test_canvas_lines);
+	mu_run_test(test_canvas_utf8_and_fullwidth);
+	mu_run_test(test_canvas_ansi_color_and_runecodes);
 	return tests_passed != tests_run;
 }
 

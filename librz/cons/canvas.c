@@ -39,7 +39,8 @@ static void __stampAttribute(RzConsCanvas *c, int loc, int length) {
 		return;
 	}
 	int i;
-	ht_up_update(c->attrs, loc, (void *)c->attr);
+	const char *attr = c->attr ? rz_str_constpool_get(&c->constpool, c->attr) : NULL;
+	ht_up_update(c->attrs, loc, (void *)attr);
 	for (i = 1; i < length; i++) {
 		ht_up_delete(c->attrs, loc + i);
 	}
@@ -71,28 +72,54 @@ static const char *set_attr(RzConsCanvas *c, const char *s) {
 	return p;
 }
 
-static int __getUtf8Length(const char *s, int n) {
-	int i = 0, j = 0, fullwidths = 0;
-	while (s[i] && n > 0) {
-		if ((s[i] & 0xc0) != 0x80) {
-			j++;
-			if (rz_str_char_fullwidth(s + i, n)) {
-				fullwidths++;
-			}
+static int canvas_utf8_scan(const char *s, int n, int *out_utf8_len, bool *out_has_utf8) {
+	int i = 0, cols = 0;
+	bool has_utf8 = false;
+	while (i < n && s[i]) {
+		ut8 ch = (ut8)s[i];
+		if (ch < 0x80) {
+			cols++;
+			i++;
+			continue;
 		}
-		n--;
+		if ((ch & 0xc0) != 0x80) {
+			cols++;
+			if (ch >= 0xe0 && ch <= 0xf7) {
+				has_utf8 = true;
+				if (rz_str_char_fullwidth(s + i, n - i)) {
+					cols++;
+				}
+			}
+		} else {
+			has_utf8 = true;
+		}
 		i++;
 	}
-	return j + fullwidths;
+	if (out_utf8_len) {
+		*out_utf8_len = cols;
+	}
+	if (out_has_utf8) {
+		*out_has_utf8 = has_utf8;
+	}
+	return i;
 }
 
-static int __getUtf8Length2(const char *s, int n, int left) {
+static int canvas_utf8_cols_to_bytes(const char *s, int n, int left) {
+	if (n < 0) {
+		return n == -1 ? -1 : 0;
+	}
 	int i = 0, fullwidths = 0;
 	while (n > -1 && i < left && s[i]) {
-		if (rz_str_char_fullwidth(s + i, left - i)) {
+		ut8 ch = (ut8)s[i];
+		if (ch < 0x80) {
+			n--;
+			i++;
+			continue;
+		}
+		if (ch >= 0xe0 && ch <= 0xf7 && rz_str_char_fullwidth(s + i, left - i)) {
 			fullwidths++;
 		}
-		if ((s[i] & 0xc0) != 0x80) {
+		if ((ch & 0xc0) != 0x80) {
 			n--;
 		}
 		i++;
@@ -101,11 +128,22 @@ static int __getUtf8Length2(const char *s, int n, int left) {
 	return n == -1 ? i - 1 : i;
 }
 
+static inline int canvas_row_cols_to_bytes(const RzConsCanvas *c, int y, int start_byte, int cols) {
+	int left = c->blen[y] - start_byte;
+	if (cols >= 0 && left >= 0 && c->row_utf8 && !c->row_utf8[y]) {
+		return RZ_MIN(cols, left);
+	}
+	return canvas_utf8_cols_to_bytes(c->b[y] + start_byte, cols, left);
+}
+
 static bool __expandLine(RzConsCanvas *c, int real_len, int utf8_len) {
 	if (real_len == 0) {
 		return true;
 	}
-	int buf_utf8_len = __getUtf8Length2(c->b[c->y] + c->x, utf8_len, c->blen[c->y] - c->x);
+	if (real_len == utf8_len && c->row_utf8 && !c->row_utf8[c->y] && c->x <= c->blen[c->y]) {
+		return true;
+	}
+	int buf_utf8_len = canvas_row_cols_to_bytes(c, c->y, c->x, utf8_len);
 	int goback = RZ_MAX(0, (buf_utf8_len - utf8_len));
 	int padding = (real_len - utf8_len) - goback;
 
@@ -122,20 +160,17 @@ static bool __expandLine(RzConsCanvas *c, int real_len, int utf8_len) {
 		}
 		int size = RZ_MAX(c->blen[c->y] - c->x - goback, 0);
 		char *start = c->b[c->y] + c->x + goback;
-		char *tmp = malloc(size);
-		if (!tmp) {
-			return false;
-		}
-		memcpy(tmp, start, size);
 		if (padding < 0) {
 			int lap = RZ_MAX(0, c->b[c->y] - (start + padding));
-			memcpy(start + padding + lap, tmp + lap, size - lap);
-			free(tmp);
+			if (size > lap) {
+				memmove(start + padding + lap, start + lap, size - lap);
+			}
 			c->blen[c->y] += padding;
 			return true;
 		}
-		memcpy(start + padding, tmp, size);
-		free(tmp);
+		if (size > 0) {
+			memmove(start + padding, start, size);
+		}
 		c->blen[c->y] += padding;
 	}
 	return true;
@@ -153,15 +188,10 @@ RZ_API void rz_cons_canvas_free(RzConsCanvas *c) {
 	}
 	free(c->bsize);
 	free(c->blen);
+	free(c->row_utf8);
 	ht_up_free(c->attrs);
 	rz_str_constpool_fini(&c->constpool);
 	free(c);
-}
-
-static bool attribute_delete_cb(void *user, const ut64 key, const void *value) {
-	HtUP *ht = (HtUP *)user;
-	ht_up_delete(ht, key);
-	return true;
 }
 
 RZ_API void rz_cons_canvas_clear(RzConsCanvas *c) {
@@ -169,8 +199,13 @@ RZ_API void rz_cons_canvas_clear(RzConsCanvas *c) {
 	for (size_t y = 0; y < c->h; y++) {
 		memset(c->b[y], '\n', c->bsize[y]);
 	}
+	if (c->row_utf8) {
+		memset(c->row_utf8, 0, sizeof(bool) * c->h);
+	}
 
-	ht_up_foreach(c->attrs, attribute_delete_cb, c->attrs);
+	if (c->attrs) {
+		ht_up_clear(c->attrs);
+	}
 }
 
 RZ_API bool rz_cons_canvas_gotoxy(RzConsCanvas *c, int x, int y) {
@@ -239,6 +274,10 @@ RZ_API RzConsCanvas *rz_cons_canvas_new(int w, int h, RZ_NONNULL RZ_BORROW RzCon
 	if (!c->bsize) {
 		goto beach;
 	}
+	c->row_utf8 = RZ_NEWS0(bool, h);
+	if (!c->row_utf8) {
+		goto beach;
+	}
 	for (i = 0; i < h; i++) {
 		c->b[i] = malloc(w + 1);
 		c->blen[i] = w;
@@ -253,7 +292,7 @@ RZ_API RzConsCanvas *rz_cons_canvas_new(int w, int h, RZ_NONNULL RZ_BORROW RzCon
 	if (!rz_str_constpool_init(&c->constpool)) {
 		goto beach;
 	}
-	c->attrs = ht_up_new((HtUPDupValue)rz_str_dup, free);
+	c->attrs = ht_up_new(NULL, NULL);
 	if (!c->attrs) {
 		goto beach;
 	}
@@ -266,6 +305,7 @@ beach:
 	for (j = 0; j < i; j++) {
 		free(c->b[j]);
 	}
+	free(c->row_utf8);
 	free(c->bsize);
 	free(c->blen);
 	free(c->b);
@@ -282,12 +322,12 @@ RZ_API void rz_cons_canvas_write(RzConsCanvas *c, const char *s) {
 	int left, slen, attr_len, piece_len;
 	int orig_x = c->x, attr_x = c->x;
 
-	c->x = __getUtf8Length2(c->b[c->y], c->x, c->blen[c->y]);
+	c->x = canvas_row_cols_to_bytes(c, c->y, 0, c->x);
 
 	/* split the string into pieces of non-ANSI chars and print them normally,
 	** using the ANSI chars to set the attr of the canvas */
-	rz_interrupt_break_push(c->cons->intr, NULL, NULL);
-	do {
+	bool intr_pushed = false;
+	for (;;) {
 		const char *s_part = set_attr(c, s);
 		ch = 0;
 		piece_len = __getAnsiPiece(s_part, &ch);
@@ -296,22 +336,33 @@ RZ_API void rz_cons_canvas_write(RzConsCanvas *c, const char *s) {
 		}
 		left = c->blen[c->y] - c->x;
 		slen = piece_len;
+		int real_len = 0;
+		int utf8_len = 0;
+		bool piece_has_utf8 = false;
 
 		if (piece_len > left) {
-			int utf8_piece_len = __getUtf8Length(s_part, piece_len);
+			int utf8_piece_len = 0;
+			int piece_real_len = canvas_utf8_scan(s_part, piece_len, &utf8_piece_len, &piece_has_utf8);
 			if (utf8_piece_len > c->w - attr_x) {
 				slen = left;
+				real_len = canvas_utf8_scan(s_part, slen, &utf8_len, &piece_has_utf8);
+			} else {
+				real_len = piece_real_len;
+				utf8_len = utf8_piece_len;
 			}
+		} else {
+			real_len = canvas_utf8_scan(s_part, slen, &utf8_len, &piece_has_utf8);
 		}
 
-		int real_len = rz_str_nlen(s_part, slen);
-		int utf8_len = __getUtf8Length(s_part, slen);
+		if (piece_has_utf8 && c->row_utf8) {
+			c->row_utf8[c->y] = true;
+		}
 
 		if (!__expandLine(c, real_len, utf8_len)) {
 			break;
 		}
 
-		if (G(c->x - c->sx, c->y - c->sy)) {
+		if (G(c->x - c->sx, c->y - c->sy) && slen > 0) {
 			memcpy(c->b[c->y] + c->x, s_part, slen);
 		}
 
@@ -329,16 +380,69 @@ RZ_API void rz_cons_canvas_write(RzConsCanvas *c, const char *s) {
 			if (*s == '\0' || c->y >= c->h) {
 				break;
 			}
-			c->x = __getUtf8Length2(c->b[c->y], orig_x, c->blen[c->y]);
+			c->x = canvas_row_cols_to_bytes(c, c->y, 0, orig_x);
 			attr_x = orig_x;
 		} else {
 			c->x += slen;
 			attr_x += utf8_len;
 		}
 		s += piece_len;
-	} while (*s && !rz_interrupt_is_breaked(c->cons->intr));
-	rz_interrupt_break_pop(c->cons->intr);
+		if (!*s) {
+			break;
+		}
+		if (!intr_pushed) {
+			rz_interrupt_break_push(c->cons->intr, NULL, NULL);
+			intr_pushed = true;
+		}
+		if (rz_interrupt_is_breaked(c->cons->intr)) {
+			break;
+		}
+	}
+	if (intr_pushed) {
+		rz_interrupt_break_pop(c->cons->intr);
+	}
 	c->x = orig_x;
+}
+
+typedef struct canvas_attr_entry_t {
+	ut64 loc;
+	const char *attr;
+} CanvasAttrEntry;
+
+typedef struct canvas_attr_collect_ctx_t {
+	CanvasAttrEntry *entries;
+	size_t count;
+	size_t cap;
+} CanvasAttrCollectCtx;
+
+static bool canvas_attr_collect_cb(void *user, const ut64 key, const void *value) {
+	CanvasAttrCollectCtx *ctx = (CanvasAttrCollectCtx *)user;
+	if (!value || ctx->count >= ctx->cap) {
+		return true;
+	}
+	ctx->entries[ctx->count].loc = key;
+	ctx->entries[ctx->count].attr = (const char *)value;
+	ctx->count++;
+	return true;
+}
+
+static int canvas_attr_entry_cmp(const void *a, const void *b) {
+	const CanvasAttrEntry *ea = (const CanvasAttrEntry *)a;
+	const CanvasAttrEntry *eb = (const CanvasAttrEntry *)b;
+	return (ea->loc > eb->loc) - (ea->loc < eb->loc);
+}
+
+static size_t canvas_attr_lower_bound(const CanvasAttrEntry *entries, size_t n, ut64 target) {
+	size_t lo = 0, hi = n;
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+		if (entries[mid].loc < target) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	return lo;
 }
 
 RZ_API RZ_OWN char *rz_cons_canvas_to_string(RzConsCanvas *c) {
@@ -359,6 +463,32 @@ RZ_API RZ_OWN char *rz_cons_canvas_to_string(RzConsCanvas *c) {
 		return NULL;
 	}
 
+	CanvasAttrEntry *attr_entries = NULL;
+	size_t n_attrs = 0;
+	size_t attr_idx = 0;
+	bool use_sorted_attrs = false;
+	if (c->color && c->attrs) {
+		ut32 ht_n = ht_up_size(c->attrs);
+		if (ht_n == 0) {
+			use_sorted_attrs = true;
+		} else {
+			attr_entries = RZ_NEWS(CanvasAttrEntry, ht_n);
+			if (attr_entries) {
+				CanvasAttrCollectCtx collect_ctx = {
+					.entries = attr_entries,
+					.count = 0,
+					.cap = ht_n,
+				};
+				ht_up_foreach(c->attrs, canvas_attr_collect_cb, &collect_ctx);
+				n_attrs = collect_ctx.count;
+				if (n_attrs > 1) {
+					qsort(attr_entries, n_attrs, sizeof(CanvasAttrEntry), canvas_attr_entry_cmp);
+				}
+				use_sorted_attrs = true;
+			}
+		}
+	}
+
 	olen = 0;
 	for (y = 0; y < c->h; y++) {
 		if (!is_first) {
@@ -366,36 +496,63 @@ RZ_API RZ_OWN char *rz_cons_canvas_to_string(RzConsCanvas *c) {
 		}
 		is_first = false;
 		attr_x = 0;
-		for (x = 0; x < c->blen[y]; x++) {
-			if ((c->b[y][x] & 0xc0) != 0x80) {
-				const char *atr = __attributeAt(c, y * c->w + attr_x);
+		const char *row = c->b[y];
+		const int blen = c->blen[y];
+		const bool row_has_utf8 = !c->row_utf8 || c->row_utf8[y];
+		if (use_sorted_attrs && n_attrs > 0) {
+			ut64 row_start = (ut64)(int)(y * c->w);
+			if (attr_idx > 0 && row_start <= attr_entries[attr_idx - 1].loc) {
+				attr_idx = canvas_attr_lower_bound(attr_entries, n_attrs, row_start);
+			}
+		}
+		for (x = 0; x < blen; x++) {
+			ut8 ch = (ut8)row[x];
+			if (!row_has_utf8 || (ch & 0xc0) != 0x80) {
+				const char *atr = NULL;
+				if (c->color) {
+					if (use_sorted_attrs) {
+						ut64 loc = (ut64)(int)(y * c->w + attr_x);
+						while (attr_idx < n_attrs && attr_entries[attr_idx].loc < loc) {
+							attr_idx++;
+						}
+						if (attr_idx < n_attrs && attr_entries[attr_idx].loc == loc) {
+							atr = attr_entries[attr_idx].attr;
+							attr_idx++;
+						}
+					} else {
+						atr = __attributeAt(c, y * c->w + attr_x);
+					}
+				}
 				if (atr) {
 					size_t len = strlen(atr);
 					memcpy(o + olen, atr, len);
 					olen += len;
 				}
 				attr_x++;
-				if (rz_str_char_fullwidth(c->b[y] + x, c->blen[y] - x)) {
+				if (row_has_utf8 && ch >= 0xe0 && ch <= 0xf7 && rz_str_char_fullwidth(row + x, blen - x)) {
 					attr_x++;
 				}
 			}
-			if (!c->b[y][x] || c->b[y][x] == '\n') {
+			if (!ch || ch == '\n') {
 				o[olen++] = ' ';
 				continue;
 			}
-			const char *rune = rz_cons_get_rune((const ut8)c->b[y][x]);
-			if (rune) {
-				size_t rune_len = strlen(rune);
-				memcpy(o + olen, rune, rune_len + 1);
-				olen += rune_len;
-			} else {
-				o[olen++] = c->b[y][x];
+			if (ch >= RUNECODE_MIN && ch <= RUNECODE_MAX) {
+				const char *rune = rz_cons_get_rune(ch);
+				if (rune) {
+					size_t rune_len = strlen(rune);
+					memcpy(o + olen, rune, rune_len + 1);
+					olen += rune_len;
+					continue;
+				}
 			}
+			o[olen++] = (char)ch;
 		}
 		while (olen > 0 && o[olen - 1] == ' ') {
 			o[--olen] = '\0';
 		}
 	}
+	free(attr_entries);
 	o[olen] = '\0';
 	return o;
 }
@@ -453,6 +610,12 @@ RZ_API int rz_cons_canvas_resize(RzConsCanvas *c, int w, int h) {
 		return false;
 	}
 	c->b = newb;
+	bool *new_row_utf8 = realloc(c->row_utf8, sizeof(bool) * h);
+	if (!new_row_utf8) {
+		rz_cons_canvas_free(c);
+		return false;
+	}
+	c->row_utf8 = new_row_utf8;
 	char *newline = NULL;
 	for (size_t i = 0; i < h; i++) {
 		if (i < c->h) {
