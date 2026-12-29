@@ -258,7 +258,7 @@ bool test_omf51_records_and_bounds(void) {
 	// 1) Valid OMF51 with UNKNOWN0 (0x60), UNKNOWN2 (0x62), GRPDEF (0x9a) + LINNUM92 (0x92)
 	const ut8 valid_omf51[] = {
 		// 0x70 DEPLST "CX51 "
-		0x70, 0x08, 0x00, 0x00, 0x00, 'C', 'X', '5', '1', ' ', 0x00,
+		0x70, 0x08, 0x00, 0xFF, 0x00, 'C', 'X', '5', '1', ' ', 0x00,
 		// 0x60 UNKNOWN0: 11 header bytes + n=4 "near" + chk (total payload = 17, record->size = 17)
 		OMF166_UNKNOWN0, 0x11, 0x00,
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -274,7 +274,7 @@ bool test_omf51_records_and_bounds(void) {
 
 	// 2) Truncated THEADR claiming n=255
 	const ut8 trunc_theadr[] = {
-		0x70, 0x08, 0x00, 0x00, 0x00, 'C', 'X', '5', '1', ' ', 0x00,
+		0x70, 0x08, 0x00, 0xFF, 0x00, 'C', 'X', '5', '1', ' ', 0x00,
 		OMF_THEADR, 0x05, 0x00, 0x00, 0xff, 'X', 'Y', 0x00
 	};
 	mu_assert_true(open_omf_buf_expect(bin, trunc_theadr, sizeof(trunc_theadr), "omf51_trunc_theadr", false), "omf51_trunc_theadr");

@@ -689,8 +689,10 @@ RZ_API const char *rz_type_db_format_get(const RzTypeDB *typedb, const char *nam
 RZ_API void rz_type_db_format_set(RzTypeDB *typedb, const char *name, const char *fmt) {
 	rz_return_if_fail(typedb && name && fmt);
 	rz_type_db_load_pending(typedb);
+	// typedb->formats uses HT_STR_OWN values (shared with serialize_types.c),
+	// so copy fmt here and release it if ht_ss_update() fails on OOM.
 	char *dup = rz_str_dup(fmt);
-	if (dup && !ht_ss_update(typedb->formats, name, dup)) {
+	if (!dup || !ht_ss_update(typedb->formats, name, dup)) {
 		free(dup);
 	}
 }
