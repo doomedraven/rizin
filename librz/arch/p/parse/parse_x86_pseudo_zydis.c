@@ -291,6 +291,107 @@ static bool parse(RzParse *p, const char *data, RzStrBuf *sb) {
 	return true;
 }
 
+static inline bool is_ascii_space(unsigned char c) {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+static inline bool is_x86_reg3(const char *s) {
+	unsigned char c0 = (unsigned char)s[0];
+	return (c0 == 'r' || c0 == 'R' || c0 == 'e' || c0 == 'E') &&
+		IS_ALPHANUM((unsigned char)s[1]) && IS_ALPHANUM((unsigned char)s[2]);
+}
+
+typedef struct {
+	size_t match_start;
+	size_t match_len;
+	size_t reg_start;
+	size_t addend_start;
+	size_t addend_len;
+	char sign;
+} X86StackVarMatch;
+
+static bool match_x86_stack_var_att(const char *tstr, X86StackVarMatch *out) {
+	// match e.g. -0x18(%rbp)
+	// capturing "-0x18", "0x", "rbp"
+	for (const char *lp = strstr(tstr, "(%"); lp; lp = strstr(lp + 2, "(%")) {
+		if (!lp[2] || !lp[3] || !lp[4] || lp[5] != ')' || !is_x86_reg3(lp + 2)) {
+			continue;
+		}
+		const char *p = lp;
+		while (p > tstr && IS_HEXCHAR((unsigned char)p[-1])) {
+			p--;
+		}
+		if (p == lp) {
+			continue;
+		}
+		if (p - tstr >= 2 && p[-2] == '0' && (p[-1] == 'x' || p[-1] == 'X')) {
+			p -= 2;
+		}
+		if (p > tstr && p[-1] == '-') {
+			p--;
+		}
+		out->match_start = (size_t)(p - tstr);
+		out->match_len = (size_t)((lp + 6) - p);
+		out->reg_start = (size_t)((lp + 2) - tstr);
+		out->addend_start = (size_t)(p - tstr);
+		out->addend_len = (size_t)(lp - p);
+		out->sign = '\0';
+		return true;
+	}
+	return false;
+}
+
+static bool match_x86_stack_var_intel(const char *tstr, X86StackVarMatch *out) {
+	// match e.g. rbp - 0x42
+	// capturing "rbp", "-", "0x42"
+	// A register such as edx must not be mistaken for the hex number ed.
+	for (const char *sign_p = tstr; *sign_p; sign_p++) {
+		if (*sign_p != '+' && *sign_p != '-') {
+			continue;
+		}
+		const char *reg_end = sign_p;
+		while (reg_end > tstr && is_ascii_space((unsigned char)reg_end[-1])) {
+			reg_end--;
+		}
+		if (reg_end - tstr < 3) {
+			continue;
+		}
+		const char *reg_start = reg_end - 3;
+		if (!is_x86_reg3(reg_start)) {
+			continue;
+		}
+		const char *add_start = sign_p + 1;
+		while (is_ascii_space((unsigned char)*add_start)) {
+			add_start++;
+		}
+		const char *p = add_start;
+		if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+			p += 2;
+		}
+		const char *hex_start = p;
+		while (IS_HEXCHAR((unsigned char)*p)) {
+			p++;
+		}
+		if (p == hex_start) {
+			continue;
+		}
+		if (*p == 'h' || *p == 'H') {
+			p++;
+		}
+		if (IS_ALPHANUM((unsigned char)*p) || *p == '_') {
+			continue;
+		}
+		out->match_start = (size_t)(reg_start - tstr);
+		out->match_len = (size_t)(p - reg_start);
+		out->reg_start = (size_t)(reg_start - tstr);
+		out->addend_start = (size_t)(add_start - tstr);
+		out->addend_len = (size_t)(p - add_start);
+		out->sign = *sign_p;
+		return true;
+	}
+	return false;
+}
+
 static char *subvar_stack(RzParse *p, RzAnalysisOp *op, RZ_NULLABLE RzAnalysisFunction *f, RZ_OWN char *tstr, bool att) {
 	const ut64 addr = op->addr;
 
@@ -298,82 +399,38 @@ static char *subvar_stack(RzParse *p, RzAnalysisOp *op, RZ_NULLABLE RzAnalysisFu
 		return tstr;
 	}
 
-	const char *re_str;
-	int group_idx_reg;
-	int group_idx_sign;
-	int group_idx_addend;
-	if (att) {
-		// match e.g. -0x18(%rbp)
-		// capturing "-0x18", "0x", "rbp"
-		re_str = "(-?(0x)?[0-9a-f]+)\\(%([re][0-9a-z][0-9a-z])\\)";
-		group_idx_reg = 3;
-		group_idx_sign = -1;
-		group_idx_addend = 1;
-	} else {
-		// match e.g. rbp - 0x42
-		// capturing "rbp", "-", "0x42"
-		// A register such as edx must not be mistaken for the hex number ed.
-		re_str = "([re][0-9a-z][0-9a-z])\\s*(\\+|-)\\s*((0x)?[0-9a-f]+h?)(?![0-9a-z_])";
-		group_idx_reg = 1;
-		group_idx_sign = 2;
-		group_idx_addend = 3;
-	}
-
-	RzRegex *var_re = rz_regex_new(re_str, RZ_REGEX_EXTENDED | RZ_REGEX_CASELESS, 0, NULL);
-	if (!var_re) {
-		return tstr;
-	}
-	RzPVector *matches = rz_regex_match_first(var_re, tstr, RZ_REGEX_ZERO_TERMINATED, 0, RZ_REGEX_DEFAULT);
-	if (!matches || rz_pvector_empty(matches)) {
-		rz_regex_free(var_re);
-		rz_pvector_free(matches);
-		return tstr;
-	}
-	rz_regex_free(var_re);
-
-	rz_return_val_if_fail(rz_pvector_len(matches) > group_idx_reg, tstr);
-	RzRegexMatch *match = rz_pvector_at(matches, group_idx_reg);
-	char *reg_str = rz_str_ndup(tstr + match->start, match->len);
-	if (!reg_str) {
-		rz_pvector_free(matches);
+	X86StackVarMatch m;
+	bool matched = att ? match_x86_stack_var_att(tstr, &m) : match_x86_stack_var_intel(tstr, &m);
+	if (!matched) {
 		return tstr;
 	}
 
-	rz_return_val_if_fail(rz_pvector_len(matches) >= group_idx_addend, tstr);
-	match = rz_pvector_at(matches, group_idx_addend);
-	const char *addend_str = tstr + match->start;
+	char reg_str[4] = { tstr[m.reg_start], tstr[m.reg_start + 1], tstr[m.reg_start + 2], '\0' };
+
+	const char *addend_str = tstr + m.addend_start;
 	int base = 0;
-	size_t addend_len = match->len;
-	if (addend_len && (addend_str[addend_len - 1] == 'h' || addend_str[addend_len - 1] == 'H')) {
+	if (m.addend_len && (addend_str[m.addend_len - 1] == 'h' || addend_str[m.addend_len - 1] == 'H')) {
 		// MASM syntax prints hex numbers like `1234h`
 		base = 16;
 	}
 	st64 reg_addend = strtoll(addend_str, NULL, base);
 
-	if (group_idx_sign >= 0) {
-		rz_return_val_if_fail(rz_pvector_len(matches) >= group_idx_sign, tstr);
-		match = rz_pvector_at(matches, group_idx_sign);
-		char sign = tstr[match->start];
-		if (sign == '-') {
-			reg_addend = -reg_addend;
-		}
+	if (m.sign == '-') {
+		reg_addend = (st64)(-(ut64)reg_addend);
 	}
 
 	char *varstr = p->var_expr_for_reg_access(f, addr, reg_str, reg_addend);
 	if (!varstr) {
-		free(reg_str);
-		rz_pvector_free(matches);
 		return tstr;
 	}
 
 	// replace!
-	RzRegexMatch *match_full = rz_pvector_at(matches, 0);
-	size_t tail_len = strlen(tstr) - (match_full->start + match_full->len);
+	size_t tail_len = strlen(tstr) - (m.match_start + m.match_len);
 	RzStrBuf sb;
 	rz_strbuf_init(&sb);
 	// reserve with a bit of padding for brackets, reg, whitespace, ...
-	rz_strbuf_reserve(&sb, match_full->start + strlen(varstr) + tail_len + 32);
-	rz_strbuf_append_n(&sb, tstr, match_full->start);
+	rz_strbuf_reserve(&sb, m.match_start + strlen(varstr) + tail_len + 32);
+	rz_strbuf_append_n(&sb, tstr, m.match_start);
 	if (!p->localvar_only && !att) {
 		rz_strbuf_appendf(&sb, "%s %c ", reg_str, reg_addend < 0 ? '-' : '+');
 	}
@@ -381,11 +438,9 @@ static char *subvar_stack(RzParse *p, RzAnalysisOp *op, RZ_NULLABLE RzAnalysisFu
 	if (!p->localvar_only && att) {
 		rz_strbuf_appendf(&sb, "(%%%s)", reg_str);
 	}
-	rz_strbuf_append_n(&sb, tstr + match_full->start + match_full->len, tail_len);
-	free(reg_str);
+	rz_strbuf_append_n(&sb, tstr + m.match_start + m.match_len, tail_len);
 	free(varstr);
 	free(tstr);
-	rz_pvector_free(matches);
 	return rz_strbuf_drain_nofree(&sb);
 }
 

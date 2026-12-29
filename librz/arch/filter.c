@@ -123,6 +123,33 @@ static void replaceWords(char *s, const char *k, const char *v) {
 	}
 }
 
+static inline bool is_number_prefix_excluded(unsigned char c) {
+	return IS_ALPHANUM(c) || c == '_' || c == '.' || c == '*';
+}
+
+static const char *skip_ansi_sgr(const char *s) {
+	if (s[0] != '\x1b' || s[1] != '[') {
+		return NULL;
+	}
+	const char *p = s + 2;
+	while (IS_DIGIT((unsigned char)*p) || *p == ';') {
+		p++;
+	}
+	if (*p != 'm') {
+		return NULL;
+	}
+	return p + 1;
+}
+
+static bool has_ansi_sgr(const char *str) {
+	for (const char *p = strchr(str, '\x1b'); p; p = strchr(p + 1, '\x1b')) {
+		if (skip_ansi_sgr(p)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /**
  * \brief Returns a pointer to the next number (hex and decimal) in the string.
  * This function ignores numbers from ansi excape codes.
@@ -134,10 +161,6 @@ static void replaceWords(char *s, const char *k, const char *v) {
  */
 static char *find_next_number(char *str) {
 	rz_return_val_if_fail(str, NULL);
-	bool ansi = false;
-	if (rz_regex_contains("\x1b\\[[0-9;]*m", str, RZ_REGEX_ZERO_TERMINATED, RZ_REGEX_EXTENDED, 0)) {
-		ansi = true;
-	}
 	// In both modes the number must not directly follow a visible '\w', '.' or
 	// '*' character, so that number fragments inside identifiers are never
 	// picked up. This matters for flag names inserted earlier (case labels
@@ -149,26 +172,39 @@ static char *find_next_number(char *str) {
 	// a number token and evaluated, which both breaks the identifier and
 	// makes RzNum warn about the deprecated trailing-'h' base suffix on
 	// every colored disassembly line.
-	const char *search = (ansi ? "((?:[^\\w.*\x1b]|^)(?:\x1b\\[[0-9;]*m)+(?<number>(0x[a-fA-F0-9]+)|\\d+))" :
-				   // The exclusion pattern [^\w.*] excludes all numbers with a '\w', '.' and '*' prefix.
-				   // This is only done because the previous parsing did it like this.
-				   // And not doing it, breaks substitutions from before.
-				   // Because previously inserted flag names in the opstr, can contain numbers
-				   // (e.g. case labels like: case.<switch-address>.<case-number>).
-			// See: https://github.com/rizinorg/rizin/issues/4238 for more details of this problem.
-			"(([^\\w.*]|^)(?<number>(0x[a-fA-F0-9]+)|\\d+))");
-	RzRegex *re = rz_regex_new(search, RZ_REGEX_EXTENDED, RZ_REGEX_DEFAULT, NULL);
-	RzPVector *match = rz_regex_match_first(re, str, RZ_REGEX_ZERO_TERMINATED, 0, RZ_REGEX_DEFAULT);
-	if (rz_pvector_empty(match)) {
-		rz_pvector_free(match);
-		rz_regex_free(re);
+	if (has_ansi_sgr(str)) {
+		for (const char *p = strchr(str, '\x1b'); p; p = strchr(p, '\x1b')) {
+			const char *after = skip_ansi_sgr(p);
+			if (!after) {
+				p++;
+				continue;
+			}
+			bool prefix_ok = (p == str) ||
+				(!is_number_prefix_excluded((unsigned char)p[-1]) && p[-1] != '\x1b');
+			const char *next;
+			while ((next = skip_ansi_sgr(after))) {
+				after = next;
+			}
+			if (prefix_ok && IS_DIGIT((unsigned char)*after)) {
+				return (char *)after;
+			}
+			p = after;
+		}
 		return NULL;
 	}
-	RzRegexMatch *m = rz_pvector_at(match, rz_regex_get_group_idx_by_name(re, "number"));
-	char *number_ptr = str + m->start;
-	rz_pvector_free(match);
-	rz_regex_free(re);
-	return number_ptr;
+	// The exclusion pattern [^\w.*] excludes all numbers with a '\w', '.' and '*' prefix.
+	// This is only done because the previous parsing did it like this.
+	// And not doing it, breaks substitutions from before.
+	// Because previously inserted flag names in the opstr, can contain numbers
+	// (e.g. case labels like: case.<switch-address>.<case-number>).
+	// See: https://github.com/rizinorg/rizin/issues/4238 for more details of this problem.
+	for (const char *p = str; *p; p++) {
+		if (IS_DIGIT((unsigned char)*p) &&
+			(p == str || !is_number_prefix_excluded((unsigned char)p[-1]))) {
+			return (char *)p;
+		}
+	}
+	return NULL;
 }
 
 static void __replaceRegisters(RzReg *reg, char *s, bool x86) {
@@ -204,15 +240,23 @@ static bool is_lea(const char *asm_str) {
 	rz_return_val_if_fail(asm_str, false);
 	bool colored = asm_str[0] == '\x1b';
 	if (!colored) {
-		return strlen(asm_str) > 4 && rz_str_startswith_icase(asm_str, "lea") && asm_str[3] == ' ';
+		return rz_str_startswith_icase(asm_str, "lea ") && asm_str[4] != '\0';
 	}
-	RzRegex *re = rz_regex_new("(^\x1b\\[\\d{1,3}mlea\x1b\\[0m.+)", RZ_REGEX_EXTENDED | RZ_REGEX_CASELESS, 0, NULL);
-	if (!re) {
+	if (asm_str[1] != '[') {
 		return false;
 	}
-	bool res = rz_regex_match(re, asm_str, RZ_REGEX_ZERO_TERMINATED, 0, RZ_REGEX_DEFAULT) != RZ_REGEX_ERROR_NOMATCH;
-	rz_regex_free(re);
-	return res;
+	const char *p = asm_str + 2;
+	size_t digits = 0;
+	while (digits < 3 && IS_DIGIT((unsigned char)*p)) {
+		p++;
+		digits++;
+	}
+	static const char lea_suffix[] = "mlea\x1b[0m";
+	if (digits == 0 || !rz_str_startswith_icase(p, lea_suffix)) {
+		return false;
+	}
+	p += sizeof(lea_suffix) - 1;
+	return *p != '\0' && *p != '\n';
 }
 
 static bool filter(RzParse *p, ut64 addr, RzFlag *f, RzAnalysisHint *hint, char *data, char *str, int len, bool big_endian) {
