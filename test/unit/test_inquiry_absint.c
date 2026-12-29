@@ -188,9 +188,10 @@ static bool check_global(RzAbsIntInstance *inst, RzAbsIntResult *res, void *user
 	if (!next) {
 		return false;
 	}
-	RzAbsIntVal *val = ht_up_find(next->entry_state->globals, rz_il_var_name_hash(expect->name), NULL);
+	ut64 ghash = rz_il_var_name_hash(expect->name);
+	RzAbsIntVal *val = ht_up_find(next->entry_state->globals, ghash, NULL);
 	if (!val) {
-		return false;
+		return expect->top && ht_up_find(inst->var_name_hashes, ghash, NULL) != NULL;
 	}
 	if (expect->top) {
 		return val_domain(inst)->is_top(val);
@@ -1523,7 +1524,7 @@ bool test_absint_mem_unknown_store_preserves_ro(void) {
 	RzAbsIntVal *x2 = ht_up_find(after->entry_state->globals, rz_il_var_name_hash("x2"), NULL);
 	RzAbsIntVal *x3 = ht_up_find(after->entry_state->globals, rz_il_var_name_hash("x3"), NULL);
 	mu_assert_true(absint_val_is_u64(interp->inst, x1, TEST_ABSINT_VAL_A), "load before unknown store sees stored value");
-	mu_assert_true(val_domain(interp->inst)->is_top(x2), "load after unknown store invalidated to top");
+	mu_assert_true(!x2 || val_domain(interp->inst)->is_top(x2), "load after unknown store invalidated to top");
 	mu_assert_true(absint_val_is_u64(interp->inst, x3, TEST_ABSINT_RO_MAGIC), "RO memory unaffected by unknown store");
 
 	rz_absint_result_free(interp->inst, res);
@@ -1661,7 +1662,7 @@ bool test_absint_mem_overlap_cap_repeat_and_state_eq(void) {
 	after = rz_interval_tree_at(&res->blocks, TEST_ABSINT_BASE_ADDR + TEST_ABSINT_INSN_SZ);
 	mu_assert_notnull(after, "after repeat");
 	RzAbsIntVal *x1 = ht_up_find(after->entry_state->globals, rz_il_var_name_hash("x1"), NULL);
-	mu_assert_true(val_domain(interp->inst)->is_top(x1), "repeat with store invalidates tracked memory");
+	mu_assert_true(!x1 || val_domain(interp->inst)->is_top(x1), "repeat with store invalidates tracked memory");
 	rz_absint_result_free(interp->inst, res);
 	rz_il_op_effect_free(rep_eff);
 	rz_pvector_free(block.il_ops);
@@ -1907,7 +1908,7 @@ bool test_absint_mem_ro_disjoint_and_slice_edge_cases(void) {
 	mu_assert_notnull(after, "after disjoint");
 	RzAbsIntVal *x1 = ht_up_find(after->entry_state->globals, rz_il_var_name_hash("x1"), NULL);
 	RzAbsIntVal *x2 = ht_up_find(after->entry_state->globals, rz_il_var_name_hash("x2"), NULL);
-	mu_assert_true(val_domain(interp->inst)->is_top(x1), "widened writable slot returns TOP, not stale io_read");
+	mu_assert_true(!x1 || val_domain(interp->inst)->is_top(x1), "widened writable slot returns TOP, not stale io_read");
 	mu_assert_true(absint_val_is_u64(interp->inst, x2, TEST_ABSINT_RO_MAGIC), "RO range ignores store and reads image");
 	mu_assert_null(rz_absint_state_mem_get(after->entry_state, TEST_ABSINT_RO_BASE, NULL), "RO store not inserted into state->mem");
 	rz_absint_result_free(interp->inst, res);
@@ -2194,9 +2195,11 @@ bool test_absint_state_copy(void) {
 	rz_absint_state_set_pc_const(src, 0x10004);
 	RzBitVector *bv_42 = rz_bv_new_from_ut64(64, 0x42);
 	RzBitVector *bv_99 = rz_bv_new_from_ut64(64, 0x99);
-	RzAbsIntVal *src_x0 = ht_up_find(src->globals, rz_il_var_name_hash("x0"), NULL);
+	ut64 x0_key = rz_il_var_name_hash("x0");
+	RzAbsIntVal *src_x0 = val_domain(interp->inst)->val_new_top();
 	mu_assert_notnull(src_x0, "src x0");
 	val_domain(interp->inst)->set_const_bv(src_x0, bv_42);
+	ht_up_insert(src->globals, x0_key, src_x0);
 
 	// Seed a local and a let in src, plus stale entries in dst that must be cleared.
 	RzAbsIntVal *src_loc = val_domain(interp->inst)->val_new_top();
@@ -2276,7 +2279,6 @@ bool test_absint_state_copy(void) {
 
 	// Mismatched globals keys: extra key removed, missing key inserted from src
 	ut64 extra_key = rz_il_var_name_hash("__extra_global");
-	ut64 x0_key = rz_il_var_name_hash("x0");
 	ht_up_insert(dst->globals, extra_key, val_domain(interp->inst)->val_new_top());
 	val_domain(interp->inst)->val_free(dst_x0);
 	ht_up_delete(dst->globals, x0_key);
@@ -2287,13 +2289,14 @@ bool test_absint_state_copy(void) {
 	mu_assert_true(val_domain(interp->inst)->to_concrete_const(dst_x0, &out_bv), "inserted x0 const");
 	mu_assert_eq(rz_bv_to_ut64(&out_bv), 0x42, "inserted x0 value");
 
-	// Copying a clean state back into dst must clear locals/lets and reset globals to top.
+	// Copying a clean state back into dst must clear locals/lets and clear sparse globals to TOP.
 	RzAbsIntState *clean = rz_absint_state_new(interp->inst);
 	mu_assert_notnull(clean, "clean state");
 	rz_absint_state_set_pc_const(clean, 0x20000);
 	mu_assert_true(rz_absint_state_copy(interp->inst, dst, clean), "copy clean state ok");
 	mu_assert_eq(dst->pc, 0x20000, "copied pc");
-	mu_assert_true(val_domain(interp->inst)->is_top(dst_x0), "dst x0 reset to top");
+	mu_assert_null(ht_up_find(dst->globals, x0_key, NULL), "dst x0 cleared to implicit TOP");
+	mu_assert_eq(ht_up_size(dst->globals), 0, "globals cleared on copy");
 	mu_assert_eq(ht_up_size(dst->locals), 0, "locals cleared on copy");
 	mu_assert_eq(ht_up_size(dst->lets), 0, "lets cleared on copy");
 	rz_absint_state_free(interp->inst, clean);
@@ -2335,7 +2338,8 @@ bool test_absint_state_pool_reuse(void) {
 	mu_assert_eq(code, RZ_ABSINT_RESULT_OK, "first run ok");
 	rz_absint_result_free(interp->inst, res);
 	size_t pool_after_first = rz_pvector_len(&interp->inst->state_pool);
-	mu_assert("state pool populated (>= 2 slots for branch)", pool_after_first >= 2);
+	// Pure-JMP cbz takes the zero-clone branch fast path, so only 1 working slot is pooled.
+	mu_assert_eq(pool_after_first, 1, "pure-JMP branch uses zero-clone fast path (1 working slot)");
 
 	res = NULL;
 	code = rz_absint_run(interp->inst, 0x10000, RZ_ABSINT_RESULT_DIMEN_XREFS, &res);
@@ -2343,12 +2347,31 @@ bool test_absint_state_pool_reuse(void) {
 	rz_absint_result_free(interp->inst, res);
 	mu_assert_eq(rz_pvector_len(&interp->inst->state_pool), pool_after_first, "state pool size stable on second run");
 
-	// Build a wide multi-branch CFG (80 sequential cbz diamonds -> >64 concurrent branch worklist states)
-	// and verify state_pool remains bounded by ABSINT_STATE_POOL_MAX_SIZE (64).
+	res = NULL;
+	code = rz_absint_run(interp->inst, 0x10000, RZ_ABSINT_RESULT_DIMEN_XREFS | RZ_ABSINT_RESULT_DIMEN_NO_ENTRY_STATES, &res);
+	mu_assert_eq(code, RZ_ABSINT_RESULT_OK, "no-entry-states first run ok");
+	RzIntervalTreeIter it;
+	RzAbsIntBlock *blk;
+	rz_interval_tree_foreach (&res->blocks, it, blk) {
+		mu_assert_null(blk->entry_state, "entry_state released into pool");
+		mu_assert_notnull(blk->il_block, "il_block cached on block");
+	}
+	rz_absint_result_free(interp->inst, res);
+	size_t pool_after_no_entry = rz_pvector_len(&interp->inst->state_pool);
+	mu_assert("entry states recycled into pool", pool_after_no_entry >= 4);
+
+	res = NULL;
+	code = rz_absint_run(interp->inst, 0x10000, RZ_ABSINT_RESULT_DIMEN_XREFS | RZ_ABSINT_RESULT_DIMEN_NO_ENTRY_STATES, &res);
+	mu_assert_eq(code, RZ_ABSINT_RESULT_OK, "no-entry-states second run ok");
+	rz_absint_result_free(interp->inst, res);
+	mu_assert_eq(rz_pvector_len(&interp->inst->state_pool), pool_after_no_entry, "state pool size stable on second no-entry-states run");
+
+	// Build a wide multi-branch CFG (140 sequential cbz diamonds -> >256 blocks)
+	// and verify state_pool remains bounded by ABSINT_STATE_POOL_MAX_SIZE (256).
 	RzStrBuf wide_hex;
 	rz_strbuf_init(&wide_hex);
 	rz_strbuf_append(&wide_hex, "hex://");
-	for (size_t i = 0; i < 80; i++) {
+	for (size_t i = 0; i < 140; i++) {
 		// cbz x0, +8; mov x1, 1; mov x2, 2
 		rz_strbuf_append(&wide_hex, "400000b4210080d2420080d2");
 	}
@@ -2358,10 +2381,10 @@ bool test_absint_state_pool_reuse(void) {
 	mu_assert_notnull(wide_interp, "init wide interp");
 	wide_interp->inst->config.val_domain = &counting_dom;
 	res = NULL;
-	code = rz_absint_run(wide_interp->inst, 0x10000, RZ_ABSINT_RESULT_DIMEN_BASE, &res);
+	code = rz_absint_run(wide_interp->inst, 0x10000, RZ_ABSINT_RESULT_DIMEN_NO_ENTRY_STATES, &res);
 	mu_assert_eq(code, RZ_ABSINT_RESULT_OK, "wide CFG run ok");
 	rz_absint_result_free(wide_interp->inst, res);
-	mu_assert("state pool bounded by cap", rz_pvector_len(&wide_interp->inst->state_pool) <= 64);
+	mu_assert("state pool bounded by cap", rz_pvector_len(&wide_interp->inst->state_pool) <= 256);
 	interp_free(wide_interp);
 
 	interp_free(interp);
