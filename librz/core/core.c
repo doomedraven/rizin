@@ -1718,6 +1718,10 @@ RZ_API bool rz_core_init(RzCore *core) {
 	core->no_shell = false;
 	core->cmd_timeout = 0;
 	core->last_cmd_timed_out = false;
+	core->analysis_undo = NULL;
+	core->snapshots = NULL;
+	core->last_prj_save_hash = 0;
+	core->last_prj_save_path = NULL;
 	core->sdb = sdb_new(NULL, "rzkv.sdb", 0); // XXX: path must be in home?
 	rz_core_seek_reset(core);
 	core->lastsearch = NULL;
