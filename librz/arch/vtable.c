@@ -115,18 +115,22 @@ RZ_API bool rz_analysis_vtable_begin(RzAnalysis *analysis, RVTableContext *conte
 	return true;
 }
 
+static bool vtable_section_is_text(const RzBinSection *section) {
+	if (!section || !section->name || !(section->perm & RZ_PERM_X)) {
+		return false;
+	}
+	return strstr(section->name, "text") != NULL ||
+		strstr(section->name, "plt") != NULL ||
+		strstr(section->name, "stub") != NULL ||
+		RZ_STR_EQ(section->name, ".code") ||
+		RZ_STR_EQ(section->name, "CODE");
+}
+
 static bool vtable_addr_in_text_section(RVTableContext *context, ut64 curAddress) {
 	// section of the curAddress
 	RzBinSection *value = context->analysis->binb.get_vsect_at(context->analysis->binb.bin, curAddress);
-	if (!value || !(value->perm & RZ_PERM_X)) {
-		return false;
-	}
-	// If the pointed value lies in .text (or executable PLT/stub thunks such as __cxa_pure_virtual)
-	return strstr(value->name, "text") != NULL ||
-		strstr(value->name, "plt") != NULL ||
-		strstr(value->name, "stub") != NULL ||
-		!strcmp(value->name, ".code") ||
-		!strcmp(value->name, "CODE");
+	// If the pointed value lies in .text (or executable PLT/stub/CODE section)
+	return vtable_section_is_text(value);
 }
 
 /**
@@ -322,7 +326,7 @@ static void vtable_section_cache_init(
 		if (!sec || sec->is_segment || !sec->vsize) {
 			continue;
 		}
-		bool is_text = sec->name && strstr(sec->name, "text") && (sec->perm & RZ_PERM_X) != 0;
+		bool is_text = vtable_section_is_text(sec);
 		ut64 from = rz_bin_object_addr_with_base(obj, sec->vaddr);
 		ut64 to = from + sec->vsize;
 		if (to < from) {
@@ -760,6 +764,55 @@ static bool vtable_is_addr_backed(RzAnalysis *analysis, ut64 addr, ut8 word_size
 	return true;
 }
 
+/**
+ * \brief Check whether \p nread bytes from \p start_addr lie entirely within one readable,
+ *        file-backed (non-null) IO mapping or descriptor.
+ *
+ * Ensures unbacked BSS tails, null:// maps, or partial mappings are not falsely treated as
+ * completely mapped across a buffered chunk.
+ */
+static bool vtable_chunk_is_mapped_and_backed(RzIOBind *iob, ut64 start_addr, size_t nread) {
+	RzIO *io = iob->io;
+	if (!io || !nread) {
+		return false;
+	}
+	if (io->va) {
+		if (io->p_cache || !iob->desc_get || !iob->desc_size) {
+			return false;
+		}
+		const RzSkylineItem *part = rz_skyline_get_item(&io->map_skyline, start_addr);
+		if (!part || !part->user) {
+			return false;
+		}
+		const RzIOMap *map = part->user;
+		if (!(map->perm & RZ_PERM_R)) {
+			return false;
+		}
+		RzIODesc *desc = iob->desc_get(io, map->fd);
+		if (!desc || (desc->plugin && RZ_STR_EQ(desc->plugin->name, "null"))) {
+			return false;
+		}
+		const ut64 part_rem = part->itv.size
+			? (part->itv.size - (start_addr - part->itv.addr))
+			: (UT64_MAX - start_addr);
+		const ut64 fd_sz = iob->desc_size(desc);
+		if ((desc->plugin && desc->plugin->isdbg) || fd_sz >= ST64_MAX) {
+			return part_rem >= (ut64)nread;
+		}
+		const ut64 off_in_map = start_addr - map->itv.addr;
+		if (off_in_map >= fd_sz || map->delta >= fd_sz - off_in_map) {
+			return false;
+		}
+		const ut64 avail = RZ_MIN(fd_sz - (map->delta + off_in_map), part_rem);
+		return avail >= (ut64)nread;
+	}
+	if (io->desc && iob->desc_size &&
+		!(io->desc->plugin && RZ_STR_EQ(io->desc->plugin->name, "null"))) {
+		ut64 dsz = iob->desc_size(io->desc);
+		return (ut64)nread <= dsz && start_addr <= dsz - (ut64)nread;
+	}
+	return false;
+}
 RZ_API RzList /*<RVTableInfo *>*/ *rz_analysis_vtable_search(RVTableContext *context) {
 	RzAnalysis *analysis = context->analysis;
 	if (!analysis) {
@@ -808,12 +861,12 @@ RZ_API RzList /*<RVTableInfo *>*/ *rz_analysis_vtable_search(RVTableContext *con
 		}
 
 		const ut64 scan_size = vtable_section_scan_size(section);
+		const ut64 sec_base = rz_bin_object_addr_with_base(obj, section->vaddr);
 		if (scan_size < ws || scan_size - ws > ST32_MAX ||
-			UT64_ADD_OVFCHK(section->vaddr, scan_size - ws)) {
+			UT64_ADD_OVFCHK(sec_base, scan_size - ws)) {
 			continue;
 		}
 
-		const ut64 sec_base = section->vaddr;
 		const ut64 max_off = scan_size - ws;
 		ut64 off = 0;
 		ut64 chunk_base = 0;
@@ -856,15 +909,8 @@ RZ_API RzList /*<RVTableInfo *>*/ *rz_analysis_vtable_search(RVTableContext *con
 							chunk_base = startAddress;
 							chunk_len = (size_t)nread;
 							chunk_valid = true;
-							RzIO *io = iob->io;
-							if (io->va) {
-								chunk_all_mapped = !io->p_cache;
-							} else if (io->desc && iob->desc_size) {
-								ut64 end = startAddress;
-								end += (ut64)nread - ws;
-								ut64 dsz = iob->desc_size(io->desc);
-								chunk_all_mapped = end <= dsz;
-							}
+							chunk_all_mapped = vtable_chunk_is_mapped_and_backed(iob, startAddress, (size_t)nread) &&
+								(startAddress + ((ut64)nread - ws) <= backed_end);
 						}
 					}
 				}
@@ -940,11 +986,12 @@ RZ_API RzList /*<RVTableInfo *>*/ *rz_analysis_vtable_search(RVTableContext *con
 				continue;
 			}
 			ut64 last_off = scan_size - sizeof(ut32);
-			if (UT64_ADD_OVFCHK(section->vaddr, 8) || UT64_ADD_OVFCHK(section->vaddr, last_off)) {
+			const ut64 rel_sec_base = rz_bin_object_addr_with_base(obj, section->vaddr);
+			if (UT64_ADD_OVFCHK(rel_sec_base, 8) || UT64_ADD_OVFCHK(rel_sec_base, last_off)) {
 				continue;
 			}
-			ut64 startAddress = section->vaddr + 8;
-			ut64 endAddress = section->vaddr + last_off;
+			ut64 startAddress = rel_sec_base + 8;
+			ut64 endAddress = rel_sec_base + last_off;
 			if (endAddress < startAddress || (endAddress - startAddress) > ST32_MAX) {
 				continue;
 			}
