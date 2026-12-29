@@ -1998,6 +1998,7 @@ RZ_API void rz_core_fini(RzCore *c) {
 	rz_core_wait(c);
 	rz_core_cmd_capture_detach(c);
 	//  avoid double free
+	RZ_FREE_CUSTOM(c->api_hash_db, rz_core_api_hash_db_free);
 	RZ_FREE_CUSTOM(c->hash, rz_hash_free);
 	RZ_FREE_CUSTOM(c->ropchain, rz_list_free);
 	RZ_FREE_CUSTOM(c->ev, rz_event_free);
