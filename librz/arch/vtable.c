@@ -50,6 +50,8 @@ typedef struct vtable_section_interval_t {
 	ut64 to;
 	bool is_text;
 	bool is_rtti;
+	bool is_rtti_proxy;
+	bool is_got;
 } VTableSectionInterval;
 
 typedef struct vtable_section_cache_t {
@@ -233,6 +235,11 @@ static bool vtable_section_can_contain_vtables(const RVTableContext *context, co
 	return allow_fallback && !(section->perm & RZ_PERM_W);
 }
 
+static bool vtable_section_is_got(const RzBinSection *section) {
+	return section && section->name &&
+		(RZ_STR_EQ(section->name, ".got") || RZ_STR_EQ(section->name, ".got.plt"));
+}
+
 static bool section_can_contain_rtti(const RzBinSection *section) {
 	if (!section || section->is_segment || vtable_section_is_metadata(section)) {
 		return false;
@@ -241,6 +248,21 @@ static bool section_can_contain_rtti(const RzBinSection *section) {
 		return true;
 	}
 	return (section->perm & RZ_PERM_R) && !(section->perm & RZ_PERM_X);
+}
+
+static bool section_can_contain_rtti_proxy(const RzBinSection *section) {
+	if (!section) {
+		return false;
+	}
+	if (section_can_contain_rtti(section)) {
+		return true;
+	}
+	if (!section->name) {
+		return false;
+	}
+	return vtable_section_is_got(section) ||
+		RZ_STR_EQ(section->name, ".rodata") ||
+		RZ_STR_EQ(section->name, ".rdata");
 }
 
 static bool vtable_cache_addr_in_text(
@@ -351,6 +373,8 @@ static void vtable_section_cache_init(
 			.to = to,
 			.is_text = is_text,
 			.is_rtti = is_rtti,
+			.is_rtti_proxy = section_can_contain_rtti_proxy(sec),
+			.is_got = vtable_section_is_got(sec),
 		};
 		rz_vector_push(&cache->intervals, &interval);
 	}
@@ -554,39 +578,51 @@ static bool vtable_read_s32(RVTableContext *context, ut64 addr, st32 *out) {
 	return true;
 }
 
-static bool section_can_contain_rtti_proxy(RzBinSection *section) {
-	if (!section) {
-		return false;
-	}
-	if (section_can_contain_rtti(section)) {
-		return true;
-	}
-	return !strcmp(section->name, ".got") ||
-		!strcmp(section->name, ".got.plt") ||
-		!strcmp(section->name, ".rodata") ||
-		!strcmp(section->name, ".rdata");
-}
-
-static bool vtable_resolve_rel_rtti(RVTableContext *context, ut64 vtable_addr, st32 rtti_rel, ut64 *out_rtti) {
+static bool vtable_resolve_rel_rtti(
+	RVTableContext *context,
+	RZ_NULLABLE const VTableSectionCache *cache,
+	ut64 vtable_addr,
+	st32 rtti_rel,
+	ut64 *out_rtti) {
 	if (!rtti_rel) {
 		return false;
 	}
-	ut64 proxy = vtable_addr + (st64)rtti_rel;
-	RzBinSection *sec = context->analysis->binb.get_vsect_at(context->analysis->binb.bin, proxy);
-	if (!section_can_contain_rtti_proxy(sec)) {
-		return false;
+	ut64 proxy = vtable_addr + (ut64)(st64)rtti_rel;
+	bool proxy_is_got = false;
+	if (cache && !cache->overlaps) {
+		const VTableSectionInterval *iv = vtable_section_cache_find(cache, proxy);
+		if (!iv || !iv->is_rtti_proxy) {
+			return false;
+		}
+		proxy_is_got = iv->is_got;
+	} else {
+		RzBinSection *sec = context->analysis->binb.get_vsect_at(context->analysis->binb.bin, proxy);
+		if (!section_can_contain_rtti_proxy(sec)) {
+			return false;
+		}
+		proxy_is_got = vtable_section_is_got(sec);
 	}
 	ut64 candidate = proxy;
-	if (!strcmp(sec->name, ".got") || !strcmp(sec->name, ".got.plt")) {
+	if (proxy_is_got) {
 		if (!context->read_addr(context->analysis, proxy, &candidate)) {
 			return false;
 		}
-		RzBinSection *target_sec = context->analysis->binb.get_vsect_at(context->analysis->binb.bin, candidate);
-		if (!section_can_contain_rtti(target_sec)) {
-			return false;
+		if (cache && !cache->overlaps) {
+			const VTableSectionInterval *iv = vtable_section_cache_find(cache, candidate);
+			if (!iv || !iv->is_rtti) {
+				return false;
+			}
+		} else {
+			RzBinSection *target_sec = context->analysis->binb.get_vsect_at(context->analysis->binb.bin, candidate);
+			if (!section_can_contain_rtti(target_sec)) {
+				return false;
+			}
 		}
 	}
 	// Verify candidate typeinfo has a readable printable type_name pointer at +word_size
+	if (UT64_ADD_OVFCHK(candidate, context->word_size)) {
+		return false;
+	}
 	ut64 name_ptr = 0;
 	if (!context->read_addr(context->analysis, candidate + context->word_size, &name_ptr)) {
 		return false;
@@ -606,7 +642,30 @@ static bool vtable_resolve_rel_rtti(RVTableContext *context, ut64 vtable_addr, s
 	return true;
 }
 
-static bool vtable_is_addr_rel_vtable_start_itanium(RVTableContext *context, ut64 curAddress) {
+static bool vtable_is_addr_rel_vtable_start_itanium_values(
+	RVTableContext *context,
+	RZ_NULLABLE const VTableSectionCache *cache,
+	ut64 curAddress,
+	st32 off_to_top,
+	st32 rtti_rel,
+	st32 slot0) {
+	if (off_to_top > 0 || off_to_top < -0x100000 || (off_to_top & 3) != 0) {
+		return false;
+	}
+	if (!slot0 || !rtti_rel) {
+		return false;
+	}
+	ut64 func0 = curAddress + (ut64)(st64)slot0;
+	if (func0 == curAddress || !vtable_cache_addr_in_text(cache, context, func0)) {
+		return false;
+	}
+	return vtable_resolve_rel_rtti(context, cache, curAddress, rtti_rel, NULL);
+}
+
+static bool vtable_is_addr_rel_vtable_start_itanium(
+	RVTableContext *context,
+	RZ_NULLABLE const VTableSectionCache *cache,
+	ut64 curAddress) {
 	if (!curAddress || curAddress == UT64_MAX || curAddress < 8 || (curAddress & 3) != 0) {
 		return false;
 	}
@@ -618,20 +677,14 @@ static bool vtable_is_addr_rel_vtable_start_itanium(RVTableContext *context, ut6
 		!vtable_read_s32(context, curAddress, &slot0)) {
 		return false;
 	}
-	if (off_to_top > 0 || off_to_top < -0x100000 || (off_to_top & 3) != 0) {
-		return false;
-	}
-	if (!slot0) {
-		return false;
-	}
-	ut64 func0 = curAddress + (st64)slot0;
-	if (func0 == curAddress || !vtable_addr_in_text_section(context, func0)) {
-		return false;
-	}
-	return vtable_resolve_rel_rtti(context, curAddress, rtti_rel, NULL);
+	return vtable_is_addr_rel_vtable_start_itanium_values(
+		context, cache, curAddress, off_to_top, rtti_rel, slot0);
 }
 
-static RVTableInfo *vtable_parse_rel_at(RVTableContext *context, ut64 addr) {
+static RVTableInfo *vtable_parse_rel_at(
+	RVTableContext *context,
+	RZ_NULLABLE const VTableSectionCache *cache,
+	ut64 addr) {
 	if (addr < 8) {
 		return NULL;
 	}
@@ -650,6 +703,9 @@ static RVTableInfo *vtable_parse_rel_at(RVTableContext *context, ut64 addr) {
 
 	ut64 cur = addr;
 	while (true) {
+		if (rz_interrupt_is_breaked(context->analysis->intr)) {
+			break;
+		}
 		st32 rel = 0;
 		if (!vtable_read_s32(context, cur, &rel)) {
 			break;
@@ -663,21 +719,21 @@ static RVTableInfo *vtable_parse_rel_at(RVTableContext *context, ut64 addr) {
 			ut64 next_addr = cur + sizeof(ut32);
 			st32 next_rel = 0;
 			if (!vtable_read_s32(context, next_addr, &next_rel) || next_rel == 0 ||
-				!vtable_addr_in_text_section(context, addr + (st64)next_rel)) {
+				!vtable_cache_addr_in_text(cache, context, addr + (ut64)(st64)next_rel)) {
 				break;
 			}
 			RzList *ll = rz_analysis_xrefs_get_to(context->analysis, next_addr);
 			bool has_xref = !rz_list_empty(ll);
 			rz_list_free(ll);
-			if (has_xref || vtable_is_addr_rel_vtable_start_itanium(context, next_addr) ||
-				(!UT64_ADD_OVFCHK(next_addr, 8) && vtable_is_addr_rel_vtable_start_itanium(context, next_addr + 8))) {
+			if (has_xref || vtable_is_addr_rel_vtable_start_itanium(context, cache, next_addr) ||
+				(!UT64_ADD_OVFCHK(next_addr, 8) && vtable_is_addr_rel_vtable_start_itanium(context, cache, next_addr + 8))) {
 				break;
 			}
 			cur = next_addr;
 			continue;
 		}
-		ut64 target = addr + (st64)rel;
-		if (!vtable_addr_in_text_section(context, target)) {
+		ut64 target = addr + (ut64)(st64)rel;
+		if (!vtable_cache_addr_in_text(cache, context, target)) {
 			break;
 		}
 		RVTableMethodInfo meth = {
@@ -698,7 +754,7 @@ static RVTableInfo *vtable_parse_rel_at(RVTableContext *context, ut64 addr) {
 			break;
 		}
 		rz_list_free(ll);
-		if (!UT64_ADD_OVFCHK(cur, 8) && vtable_is_addr_rel_vtable_start_itanium(context, cur + 8)) {
+		if (!UT64_ADD_OVFCHK(cur, 8) && vtable_is_addr_rel_vtable_start_itanium(context, cache, cur + 8)) {
 			break;
 		}
 	}
@@ -972,7 +1028,9 @@ RZ_API RzList /*<RVTableInfo *>*/ *rz_analysis_vtable_search(RVTableContext *con
 	}
 
 	// Fallback scan for Clang/LLVM relative C++ ABI vtables (32-bit self-relative slots in .rodata / __const)
-	if (context->abi == RZ_ANALYSIS_CPP_ABI_ITANIUM && context->word_size >= 4) {
+	if (context->abi == RZ_ANALYSIS_CPP_ABI_ITANIUM && context->word_size >= 4 &&
+		!rz_interrupt_is_breaked(analysis->intr)) {
+		const size_t rel_hdr_len = 3 * sizeof(ut32);
 		rz_pvector_foreach (sections, iter) {
 			section = *iter;
 			if (rz_interrupt_is_breaked(analysis->intr)) {
@@ -982,53 +1040,109 @@ RZ_API RzList /*<RVTableInfo *>*/ *rz_analysis_vtable_search(RVTableContext *con
 				continue;
 			}
 			const ut64 scan_size = vtable_section_scan_size(section);
-			if (scan_size < 12) {
+			if (scan_size < rel_hdr_len) {
 				continue;
 			}
-			ut64 last_off = scan_size - sizeof(ut32);
 			const ut64 rel_sec_base = rz_bin_object_addr_with_base(obj, section->vaddr);
-			if (UT64_ADD_OVFCHK(rel_sec_base, 8) || UT64_ADD_OVFCHK(rel_sec_base, last_off)) {
+			const ut64 last_off = scan_size - sizeof(ut32);
+			if (last_off < 8 || (last_off - 8) > ST32_MAX ||
+				UT64_ADD_OVFCHK(rel_sec_base, 8) || UT64_ADD_OVFCHK(rel_sec_base, last_off) ||
+				(rel_sec_base & 3) != 0) {
 				continue;
 			}
-			ut64 startAddress = rel_sec_base + 8;
-			ut64 endAddress = rel_sec_base + last_off;
-			if (endAddress < startAddress || (endAddress - startAddress) > ST32_MAX) {
-				continue;
-			}
+			ut64 off = 8;
+			ut64 chunk_base = 0;
+			size_t chunk_len = 0;
+			bool chunk_valid = false;
+			bool chunk_all_mapped = false;
 			ut64 backed_end = 0;
 			bool check_backing = true;
-			while (startAddress <= endAddress) {
-				if (rz_interrupt_is_breaked(analysis->intr)) {
-					break;
-				}
-				if (!analysis->iob.is_valid_offset(analysis->iob.io, startAddress, 0)) {
-					break;
-				}
-				if (check_backing || startAddress > backed_end) {
-					if (!vtable_is_addr_backed(analysis, startAddress, sizeof(ut32), &backed_end)) {
+			while (off <= last_off) {
+				const ut64 startAddress = rel_sec_base + off;
+				const ut64 hdr_addr = startAddress - 8;
+				if (!chunk_valid || hdr_addr < chunk_base || (hdr_addr - chunk_base) > chunk_len - rel_hdr_len) {
+					if (rz_interrupt_is_breaked(analysis->intr)) {
 						break;
 					}
-					check_backing = false;
+					if (!iob->is_valid_offset(iob->io, startAddress, 0)) {
+						break;
+					}
+					if (check_backing || startAddress > backed_end) {
+						if (!vtable_is_addr_backed(analysis, startAddress, sizeof(ut32), &backed_end)) {
+							break;
+						}
+						check_backing = false;
+					}
+					chunk_valid = false;
+					chunk_all_mapped = false;
+					chunk_len = 0;
+					if (chunk && iob->nread_at) {
+						ut64 remaining = scan_size - (off - 8);
+						ut64 max_nowrap = UT64_MAX - hdr_addr;
+						if (remaining > max_nowrap) {
+							remaining = max_nowrap;
+						}
+						size_t req_len = (size_t)RZ_MIN(remaining, (ut64)VTABLE_CHUNK_SIZE);
+						if (req_len >= rel_hdr_len) {
+							int nread = iob->nread_at(iob->io, hdr_addr, chunk, req_len);
+							if (nread >= (int)rel_hdr_len) {
+								chunk_base = hdr_addr;
+								chunk_len = (size_t)nread;
+								chunk_valid = true;
+								chunk_all_mapped = vtable_chunk_is_mapped_and_backed(iob, hdr_addr, (size_t)nread) &&
+									(hdr_addr + ((ut64)nread - sizeof(ut32)) <= backed_end);
+							}
+						}
+					}
+				} else if (!chunk_all_mapped) {
+					if (!iob->is_valid_offset(iob->io, startAddress, 0)) {
+						break;
+					}
+					if (check_backing || startAddress > backed_end) {
+						if (!vtable_is_addr_backed(analysis, startAddress, sizeof(ut32), &backed_end)) {
+							break;
+						}
+						check_backing = false;
+					}
 				}
-				if (vtable_is_addr_rel_vtable_start_itanium(context, startAddress) &&
-					!vtable_list_covers_addr(context, vtables, startAddress)) {
-					RVTableInfo *vtable = vtable_parse_rel_at(context, startAddress);
+
+				bool is_rel_start = false;
+				if (chunk_valid) {
+					size_t hdr_off = (size_t)(hdr_addr - chunk_base);
+					st32 off_to_top = (st32)rz_read_ble32(chunk + hdr_off, be);
+					st32 rtti_rel = (st32)rz_read_ble32(chunk + hdr_off + sizeof(ut32), be);
+					st32 slot0 = (st32)rz_read_ble32(chunk + hdr_off + (2 * sizeof(ut32)), be);
+					is_rel_start = vtable_is_addr_rel_vtable_start_itanium_values(
+						context, &sec_cache, startAddress, off_to_top, rtti_rel, slot0);
+				} else {
+					is_rel_start = vtable_is_addr_rel_vtable_start_itanium(
+						context, &sec_cache, startAddress);
+				}
+
+				if (is_rel_start && !vtable_list_covers_addr(context, vtables, startAddress)) {
+					if (rz_interrupt_is_breaked(analysis->intr)) {
+						break;
+					}
+					RVTableInfo *vtable = vtable_parse_rel_at(context, &sec_cache, startAddress);
 					if (vtable) {
-						rz_list_append(vtables, vtable);
+						if (!rz_list_append(vtables, vtable)) {
+							rz_analysis_vtable_info_free(vtable);
+							break;
+						}
 						ut64 size = rz_analysis_vtable_info_get_size(context, vtable);
 						if (size > 0) {
-							if (UT64_ADD_OVFCHK(startAddress, size)) {
+							if (size > last_off - off) {
 								break;
 							}
-							startAddress += size;
+							off += size;
 							continue;
 						}
 					}
 				}
-				if (UT64_ADD_OVFCHK(startAddress, sizeof(ut32))) {
+				if (sizeof(ut32) > last_off - off) {
 					break;
 				}
-				startAddress += sizeof(ut32);
+				off += sizeof(ut32);
 			}
 		}
 	}
