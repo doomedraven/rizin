@@ -1433,6 +1433,7 @@ RZ_DEPRECATE RZ_API bool rz_analysis_le_addr_pair_reset(RZ_NONNULL RzAnalysis *a
 
 /* analysis.c */
 RZ_API RzAnalysis *rz_analysis_new(RZ_NULLABLE const char *sdb_types_path);
+RZ_API RZ_OWN RzAnalysis *rz_analysis_clone_for_op(RZ_NONNULL const RzAnalysis *src);
 RZ_API void rz_analysis_purge(RzAnalysis *analysis);
 RZ_API void rz_analysis_free(RZ_NULLABLE RzAnalysis *a);
 RZ_DEPRECATE RZ_API bool rz_analysis_plugin_support_esil(RZ_NONNULL RzAnalysis *analysis);

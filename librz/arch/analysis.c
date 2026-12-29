@@ -180,6 +180,50 @@ RZ_API RzAnalysis *rz_analysis_new(RZ_NULLABLE const char *sdb_types_path) {
 	return analysis;
 }
 
+/**
+ * \brief Create a lightweight isolated RzAnalysis clone suitable for thread-local rz_analysis_op() calls.
+ *
+ * Copies only the active plugin reference, architecture settings, and a fresh plugin context and register
+ * profile, without binding to RzCore/RzIO or loading type/syscall databases. Free with rz_analysis_free().
+ *
+ * \param src Source RzAnalysis whose active plugin and architecture configuration are cloned.
+ * \return Isolated RzAnalysis instance or NULL on failure.
+ */
+RZ_API RZ_OWN RzAnalysis *rz_analysis_clone_for_op(RZ_NONNULL const RzAnalysis *src) {
+	rz_return_val_if_fail(src && src->cur, NULL);
+	RzAnalysis *a = RZ_NEW0(RzAnalysis);
+	if (!a) {
+		return NULL;
+	}
+	a->cur = src->cur;
+	a->bits = src->bits;
+	a->big_endian = src->big_endian;
+	a->pcalign = src->pcalign;
+	a->seggrn = src->seggrn;
+	a->gp = src->gp;
+	a->opt = src->opt;
+	a->cpu = src->cpu ? rz_str_dup(src->cpu) : NULL;
+	a->os = src->os ? rz_str_dup(src->os) : NULL;
+	if ((src->cpu && !a->cpu) || (src->os && !a->os)) {
+		a->cur = NULL;
+		goto err;
+	}
+	a->reg = rz_reg_new();
+	if (!a->reg) {
+		a->cur = NULL;
+		goto err;
+	}
+	if (a->cur->init && !a->cur->init(&a->plugin_data)) {
+		a->cur = NULL;
+		goto err;
+	}
+	rz_analysis_set_reg_profile(a);
+	return a;
+err:
+	rz_analysis_free(a);
+	return NULL;
+}
+
 RZ_API void plugin_fini(RzAnalysis *analysis) {
 	RzAnalysisPlugin *p = analysis->cur;
 	if (p && p->fini && !p->fini(analysis->plugin_data)) {
@@ -224,7 +268,9 @@ RZ_API void rz_analysis_free(RZ_NULLABLE RzAnalysis *a) {
 	ht_up_free(a->ht_xrefs_from);
 	ht_up_free(a->ht_xrefs_to);
 	rz_list_free(a->leaddrs);
-	rz_type_db_free(a->typedb);
+	if (a->typedb) {
+		rz_type_db_free(a->typedb);
+	}
 	sdb_free(a->sdb);
 	rz_analysis_esil_free(a->esil);
 	free(a->last_disasm_reg);

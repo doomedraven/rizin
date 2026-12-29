@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 #include <rz_inquiry/rz_il_cache.h>
+#include "absint/absint_priv.h"
 
 /**
  * \brief Builds a string describing the RzILCacheBlock.
@@ -44,7 +45,7 @@ static void rz_il_cache_insn_pkt_free(RZ_NULLABLE RZ_OWN RzILCacheInsnPkt *pkt) 
 	free(pkt);
 }
 
-static void rz_il_cache_block_free(RZ_NULLABLE RZ_OWN RzILCacheBlock *il_bb) {
+RZ_IPI void rz_il_cache_block_free(RZ_NULLABLE RZ_OWN RzILCacheBlock *il_bb) {
 	if (!il_bb) {
 		return;
 	}
@@ -72,21 +73,58 @@ static bool il_op_is_not_only_fallthrough(RzILOpEffect *op, ut64 fallthrough_add
 	}
 }
 
-static RZ_OWN RzILCacheBlock *lift_il_block(const RzILCache *cache, ut64 addr) {
-	RzIOMap *map = rz_io_map_get(cache->io, addr);
-	if (!map || !(map->perm & RZ_PERM_X)) {
+static bool io_is_exec_cb(ut64 addr, void *user) {
+	RzIO *io = user;
+	RzIOMap *map = rz_io_map_get(io, addr);
+	return map && (map->perm & RZ_PERM_X);
+}
+
+static int io_nread_cb(ut64 addr, RZ_OUT ut8 *buf, size_t len, void *user) {
+	return rz_io_nread_at((RzIO *)user, addr, buf, len);
+}
+
+/**
+ * \brief Lift an IL basic block starting at \p addr using caller-supplied byte reader callbacks.
+ *
+ * Shared by RzILCache (reading from RzIO) and the parallel absint driver (reading from an
+ * immutable IO snapshot with a worker-local RzAnalysis).
+ */
+RZ_IPI RZ_OWN RzILCacheBlock *rz_il_cache_lift_block_with_reader(
+	RZ_NONNULL RzAnalysis *analysis,
+	RzILCacheConfig config,
+	ut64 addr,
+	RZ_NONNULL RzILCacheIsExecCb is_exec_cb,
+	RZ_NONNULL RzILCacheNReadCb nread_cb,
+	RZ_NULLABLE void *user) {
+	rz_return_val_if_fail(analysis && is_exec_cb && nread_cb, NULL);
+	const RzAnalysisPlugin *plugin = rz_analysis_plugin_current(analysis);
+	if (!plugin) {
+		return NULL;
+	}
+	if (!is_exec_cb(addr, user)) {
 		RZ_LOG_DEBUG("Tried to get effect from non exectuable region.'n'");
 		return NULL;
 	}
 	RzILCacheBlock *il_block = NULL;
+	RzILOpEffect *delay_slot_effect = NULL;
 	RzAnalysisOp op = { 0 };
 	rz_analysis_op_init(&op);
 	// Estimate a reasonable number of bytes to read.
-	int max_read_size = (rz_analysis_plugin_current(cache->analysis)->bits / 8) * 16;
-	ut8 *buf = RZ_NEWS0(ut8, max_read_size);
-	if (!max_read_size || !buf) {
+	int max_read_size = (plugin->bits / 8) * 16;
+	ut8 stack_buf[128] = { 0 };
+	ut8 *heap_buf = NULL;
+	ut8 *buf = stack_buf;
+	if (max_read_size <= 0) {
 		rz_warn_if_reached();
 		goto fail;
+	}
+	if ((size_t)max_read_size > sizeof(stack_buf)) {
+		heap_buf = RZ_NEWS0(ut8, max_read_size);
+		if (!heap_buf) {
+			rz_warn_if_reached();
+			goto fail;
+		}
+		buf = heap_buf;
 	}
 
 	il_block = RZ_NEW0(RzILCacheBlock);
@@ -102,10 +140,11 @@ static RZ_OWN RzILCacheBlock *lift_il_block(const RzILCache *cache, ut64 addr) {
 	il_block->addr = addr;
 
 	// sparc plugin already does the reordering itself through stateful hacks
-	bool reorder_delay = !RZ_STR_EQ(rz_analysis_plugin_current(cache->analysis)->arch, "sparc");
+	bool reorder_delay = !RZ_STR_EQ(plugin->arch, "sparc");
+	// Packet architectures (hexagon, tms320) return packet size rather than single-insn size under MASK_INSN_PKT.
+	bool has_op_meta = !RZ_STR_EQ(plugin->arch, "hexagon") && !RZ_STR_EQ(plugin->arch, "tms320");
 
 	RzILCacheInsnPkt *pkt = NULL;
-	RzILOpEffect *delay_slot_effect = NULL;
 	bool have_cf = false;
 	ut32 delay = 0;
 	while (!have_cf || delay) {
@@ -113,16 +152,16 @@ static RZ_OWN RzILCacheBlock *lift_il_block(const RzILCache *cache, ut64 addr) {
 		// It fails if it reads beyond a mapped memory region.
 		// Although this is expected here. rz_io_nread_at() on the other hand just
 		// reads less bytes.
-		if (rz_io_nread_at(cache->io, addr, buf, max_read_size) == 0) {
+		if (nread_cb(addr, buf, max_read_size, user) <= 0) {
 			goto fail;
 		}
-		if (rz_analysis_op(cache->analysis, &op, addr, buf, max_read_size,
+		if (rz_analysis_op(analysis, &op, addr, buf, max_read_size,
 			    RZ_ANALYSIS_OP_MASK_IL | RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_INSN_PKT) <= 0) {
 			RZ_LOG_DEBUG("Failed to decode IL op\n");
 			goto fail;
 		}
 		bool lifted = true;
-		if (!op.il_op && cache->config & RZ_IL_CACHE_CONFIG_NOP_UNLIFTED) {
+		if (!op.il_op && config & RZ_IL_CACHE_CONFIG_NOP_UNLIFTED) {
 			// Not lifted. Map to NOP
 			lifted = false;
 			op.il_op = rz_il_op_new_nop();
@@ -135,6 +174,7 @@ static RZ_OWN RzILCacheBlock *lift_il_block(const RzILCache *cache, ut64 addr) {
 		}
 
 		if (delay) {
+			has_op_meta = false;
 			// For delay slots, reorder the instruction from the delay slots before the jump.
 			// This is actually wrong because the semantics of delay slots are more complex than this,
 			// but it is the best approximation we can do until RzArch.
@@ -152,9 +192,18 @@ static RZ_OWN RzILCacheBlock *lift_il_block(const RzILCache *cache, ut64 addr) {
 			}
 			pkt->insn_pkt_size = op.size;
 			pkt->effect = op.il_op;
+			if (op.stackptr < ST32_MIN || op.stackptr > ST32_MAX || op.stackop < 0 || op.stackop > UT8_MAX) {
+				has_op_meta = false;
+			} else {
+				pkt->stackop = (ut8)op.stackop;
+				pkt->stackptr = (st32)op.stackptr;
+			}
+			pkt->needs_sp_track = (op.stackop == RZ_ANALYSIS_STACK_NULL) &&
+				((op.type & RZ_ANALYSIS_OP_TYPE_MASK) == RZ_ANALYSIS_OP_TYPE_SUB);
 			rz_pvector_push(il_block->il_ops, pkt);
 			if (op.delay > 0 && have_cf) {
 				delay = op.delay;
+				has_op_meta = false;
 			}
 		}
 		// Take ownership of IL op pointer.
@@ -165,9 +214,10 @@ static RZ_OWN RzILCacheBlock *lift_il_block(const RzILCache *cache, ut64 addr) {
 		rz_mem_memzero(buf, max_read_size);
 	}
 
-	free(buf);
+	free(heap_buf);
+	il_block->has_op_meta = has_op_meta;
 
-	if (cache->config & RZ_IL_CACHE_CONFIG_TRACE) {
+	if (config & RZ_IL_CACHE_CONFIG_TRACE) {
 		char *s = rz_il_cache_block_str(il_block);
 		RZ_LOG_INFO("Lifted IL Block: %s\n", rz_str_get_null(s));
 		free(s);
@@ -176,10 +226,15 @@ static RZ_OWN RzILCacheBlock *lift_il_block(const RzILCache *cache, ut64 addr) {
 	return il_block;
 
 fail:
-	free(buf);
+	free(heap_buf);
+	rz_il_op_effect_free(delay_slot_effect);
 	rz_analysis_op_fini(&op);
 	rz_il_cache_block_free(il_block);
 	return NULL;
+}
+
+static RZ_OWN RzILCacheBlock *lift_il_block(const RzILCache *cache, ut64 addr) {
+	return rz_il_cache_lift_block_with_reader(cache->analysis, cache->config, addr, io_is_exec_cb, io_nread_cb, cache->io);
 }
 
 /**

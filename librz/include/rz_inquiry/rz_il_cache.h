@@ -12,6 +12,9 @@ typedef struct rz_il_cache_t RzILCache;
 typedef struct {
 	RzILOpEffect *effect; ///< Vector with the IL ops of an instruction packets.
 	size_t insn_pkt_size; ///< The size of the instruction packet. Used to increment the PC if no JMP occurred.
+	st32 stackptr; ///< Stack pointer adjustment from RzAnalysisOp (valid when parent block has_op_meta is true).
+	ut8 stackop; ///< Stack operation kind (RzAnalysisStackOp) from RzAnalysisOp (valid when parent block has_op_meta is true).
+	bool needs_sp_track; ///< True if this instruction may require x86 register-based SP tracking.
 } RzILCacheInsnPkt;
 
 /**
@@ -22,6 +25,7 @@ typedef struct {
 	RzPVector /*<RzILCacheInsnPkt *>*/ *il_ops; ///< The sequence of IL operations of this block.
 	size_t size; ///< The number of bytes the instructions of the block cover in memory.
 	ut64 addr; ///< The address where the block starts.
+	bool has_op_meta; ///< True if every packet in il_ops is a single instruction with valid stackop/stackptr metadata.
 } RzILCacheBlock;
 
 typedef enum {

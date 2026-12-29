@@ -49,6 +49,18 @@ RZ_IPI void interp_block_add_non_fallthrough_target(RzAbsIntBlock *block, ut64 t
 RZ_IPI bool interp_block_tree_as_str(const RzIntervalTree /* RzAbsIntBlock */ *blocks, RZ_NONNULL RZ_OUT RzStrBuf *sb);
 RZ_IPI void interp_block_mark_uninterpreted(RZ_BORROW RzAbsIntRunContext *ctx, RZ_BORROW RzAbsIntBlock *block);
 
+typedef bool (*RzILCacheIsExecCb)(ut64 addr, void *user);
+typedef int (*RzILCacheNReadCb)(ut64 addr, RZ_OUT ut8 *buf, size_t len, void *user);
+
+RZ_IPI RZ_OWN RzILCacheBlock *rz_il_cache_lift_block_with_reader(
+	RZ_NONNULL RzAnalysis *analysis,
+	RzILCacheConfig config,
+	ut64 addr,
+	RZ_NONNULL RzILCacheIsExecCb is_exec_cb,
+	RZ_NONNULL RzILCacheNReadCb nread_cb,
+	RZ_NULLABLE void *user);
+RZ_IPI void rz_il_cache_block_free(RZ_NULLABLE RZ_OWN RzILCacheBlock *il_bb);
+
 static inline const RzAbsIntValueDomain *val_domain(const RzAbsIntInstance *inst) {
 	return inst->config.val_domain;
 }
