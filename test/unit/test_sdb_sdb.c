@@ -679,6 +679,50 @@ bool test_sdb_text_load_file() {
 	mu_end;
 }
 
+bool test_sdb_text_load_edge_cases() {
+	// Empty buffer
+	Sdb *db = sdb_new0();
+	mu_assert_true(sdb_text_load_buf(db, NULL, 0), "empty buffer returns true");
+	mu_assert_true(sdb_isempty(db), "empty buffer leaves db empty");
+	sdb_free(db);
+
+	// CR-only lines, mixed escaped/unescaped keys and values, trailing backslashes, overrides
+	const char *cr_only = "a=1\rb=2\rc=3\r/sub\\nns\rk\\=1=plain\rplain=val\\n\\t\\r\\\\\r\\/k\\=2=v\\n2\ra=override\rempty=\\\rtail=abc\\";
+	char *buf = strdup(cr_only);
+	db = sdb_new0();
+	mu_assert_true(sdb_text_load_buf(db, buf, strlen(buf)), "cr-only and escape edge cases load");
+	free(buf);
+
+	mu_assert_streq(sdb_const_get(db, "a"), "1", "root key a");
+	mu_assert_streq(sdb_const_get(db, "b"), "2", "root key b");
+	mu_assert_streq(sdb_const_get(db, "c"), "3", "root key c");
+	Sdb *sub = sdb_ns(db, "sub\nns", false);
+	mu_assert_notnull(sub, "escaped namespace created");
+	mu_assert_streq(sdb_const_get(sub, "k=1"), "plain", "escaped key with unescaped value");
+	mu_assert_streq(sdb_const_get(sub, "plain"), "val\n\t\r\\", "unescaped key with escaped value");
+	mu_assert_streq(sdb_const_get(sub, "/k=2"), "v\n2", "escaped key and escaped value");
+	mu_assert_streq(sdb_const_get(sub, "a"), "override", "sub key a");
+	mu_assert_null(sdb_const_get(sub, "empty"), "value consisting only of trailing backslash is empty");
+	mu_assert_streq(sdb_const_get(sub, "tail"), "abc", "final line trailing backslash stripped");
+
+	// Duplicate key override in same namespace + embedded NUL key ignored
+	char dup_and_nul[] = "a=first\na=second\n\0hidden=val\n";
+	mu_assert_true(sdb_text_load_buf(db, dup_and_nul, sizeof(dup_and_nul) - 1), "dup and nul load");
+	mu_assert_streq(sdb_const_get(db, "a"), "second", "duplicate key overwritten");
+	mu_assert_null(sdb_const_get(db, "hidden"), "embedded NUL key skipped");
+
+	// Final path line with escaped slash and trailing backslash at EOF
+	char *path_eof = strdup("/a\\/b/c\\");
+	mu_assert_true(sdb_text_load_buf(db, path_eof, strlen(path_eof)), "final escaped path load");
+	free(path_eof);
+	Sdb *p1 = sdb_ns(db, "a/b", false);
+	mu_assert_notnull(p1, "escaped slash namespace");
+	mu_assert_notnull(sdb_ns(p1, "c", false), "trailing backslash in final path stripped");
+
+	sdb_free(db);
+	mu_end;
+}
+
 bool test_sdb_sync_disk() {
 	Sdb *db = sdb_new(NULL, ".sync_disk_db", 0);
 
@@ -772,6 +816,7 @@ int all_tests() {
 	mu_run_test(test_sdb_text_load_broken);
 	mu_run_test(test_sdb_text_load_path_last_line);
 	mu_run_test(test_sdb_text_load_file);
+	mu_run_test(test_sdb_text_load_edge_cases);
 	mu_run_test(test_sdb_sync_disk);
 	return tests_passed != tests_run;
 }

@@ -14,6 +14,7 @@
 typedef struct {
 	RzSetU *visiting;
 	ut32 depth;
+	HtSP /*<RzType *>*/ *simple_type_cache;
 } PdbTypeParseState;
 
 static RzType *pdb_type_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type, char *name, PdbTypeParseState *state);
@@ -32,7 +33,7 @@ static RzType *class_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdb
 static RzTypeStructMember *class_member_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *t, PdbTypeParseState *state);
 static RzType *enum_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, RzPdbTpiType *type, PdbTypeParseState *state);
 static RzTypeEnumCase *enumerate_parse(RzPdbTpiType *type);
-static RzType *pdb_simple_type_parse(const RzTypeDB *typedb, const RzPdbTpiType *type);
+static RzType *pdb_simple_type_parse(const RzTypeDB *typedb, const RzPdbTpiType *type, PdbTypeParseState *state);
 
 static bool is_parsable_type(const RzPdbTpiType *t) {
 	const RzPDBTpiKind k = t->kind;
@@ -54,15 +55,28 @@ static char *create_type_name_from_offset(ut64 offset) {
 	return str;
 }
 
-static RzType *pdb_simple_type_parse(const RzTypeDB *typedb, const RzPdbTpiType *type) {
+static RzType *pdb_simple_type_parse(const RzTypeDB *typedb, const RzPdbTpiType *type, PdbTypeParseState *state) {
 	rz_warn_if_fail(type->kind == TpiKind_SIMPLE_TYPE);
 	const Tpi_LF_SimpleType *simple_type = type->data;
+	if (!simple_type || !simple_type->type) {
+		return NULL;
+	}
+	if (state && state->simple_type_cache) {
+		bool found = false;
+		RzType *cached = ht_sp_find(state->simple_type_cache, simple_type->type, &found);
+		if (found) {
+			return cached ? rz_type_clone_shallow(cached) : NULL;
+		}
+	}
 	char *error_msg = NULL;
 	RzType *typ = rz_type_parse_string_single(typedb->parser, simple_type->type, &error_msg);
 	if (error_msg) {
 		RZ_LOG_ERROR("%s : Error parsing complex type member \"%s\" type:\n%s\n",
 			__FUNCTION__, simple_type->type, error_msg);
 		RZ_FREE(error_msg);
+	}
+	if (state && state->simple_type_cache && ht_sp_insert(state->simple_type_cache, simple_type->type, typ)) {
+		return typ ? rz_type_clone_shallow(typ) : NULL;
 	}
 	return typ;
 }
@@ -825,7 +839,7 @@ static RzType *pdb_type_parse(const RzTypeDB *typedb, RzPdbTpiStream *stream, Rz
 	RzType *res = NULL;
 	switch (type->kind) {
 	case TpiKind_SIMPLE_TYPE:
-		res = pdb_simple_type_parse(typedb, type);
+		res = pdb_simple_type_parse(typedb, type, state);
 		break;
 	case TpiKind_CLASS:
 		res = class_parse(typedb, stream, type, state);
@@ -927,6 +941,7 @@ RZ_API void rz_type_db_pdb_load(const RzTypeDB *typedb, const RzPdb *pdb) {
 	PdbTypeParseState state = {
 		.visiting = visiting,
 		.depth = 0,
+		.simple_type_cache = ht_sp_new(HT_STR_DUP, NULL, (HtSPFreeValue)rz_type_free),
 	};
 
 	RBIter it;
@@ -940,5 +955,6 @@ RZ_API void rz_type_db_pdb_load(const RzTypeDB *typedb, const RzPdb *pdb) {
 			rz_type_free(pdb_type_parse(typedb, stream, type, NULL, &state));
 		}
 	}
+	ht_sp_free(state.simple_type_cache);
 	rz_set_u_free(visiting);
 }

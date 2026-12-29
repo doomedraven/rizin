@@ -229,6 +229,7 @@ enum {
 typedef struct {
 	RzAnalysis *analysis;
 	RzKeyParser *parser;
+	RzPVector /*<RzAnalysisBlock *>*/ *staged_blocks;
 } BlockLoadCtx;
 
 static bool block_load_cb(void *user, const SdbKv *kv) {
@@ -360,7 +361,9 @@ static bool block_load_cb(void *user, const SdbKv *kv) {
 		goto error;
 	}
 
-	RzAnalysisBlock *block = rz_analysis_create_block(ctx->analysis, addr, proto.size);
+	RzAnalysisBlock *block = ctx->staged_blocks
+		? rz_analysis_block_new_raw(ctx->analysis, addr, proto.size, !proto.op_pos)
+		: rz_analysis_create_block(ctx->analysis, addr, proto.size);
 	if (!block) {
 		goto error;
 	}
@@ -381,6 +384,11 @@ static bool block_load_cb(void *user, const SdbKv *kv) {
 	block->cmpval = proto.cmpval;
 	block->cmpreg = proto.cmpreg;
 
+	if (ctx->staged_blocks && !rz_pvector_push(ctx->staged_blocks, block)) {
+		rz_analysis_block_free_raw(block);
+		return false;
+	}
+
 	return true;
 error:
 	rz_analysis_switch_op_free(proto.switch_op);
@@ -390,8 +398,20 @@ error:
 }
 
 RZ_API bool rz_serialize_analysis_blocks_load(RZ_NONNULL Sdb *db, RZ_NONNULL RzAnalysis *analysis, RZ_NULLABLE RzSerializeResultInfo *res) {
-	BlockLoadCtx ctx = { analysis, rz_key_parser_new() };
+	bool use_bulk = !analysis->bb_tree;
+	RzPVector staged_blocks;
+	if (use_bulk) {
+		rz_pvector_init(&staged_blocks, NULL);
+		int count = sdb_count(db);
+		if (count > 0) {
+			rz_pvector_reserve(&staged_blocks, (size_t)count);
+		}
+	}
+	BlockLoadCtx ctx = { analysis, rz_key_parser_new(), use_bulk ? &staged_blocks : NULL };
 	if (!ctx.parser) {
+		if (use_bulk) {
+			rz_pvector_fini(&staged_blocks);
+		}
 		RZ_SERIALIZE_ERR(res, "parser init failed");
 		return false;
 	}
@@ -409,6 +429,18 @@ RZ_API bool rz_serialize_analysis_blocks_load(RZ_NONNULL Sdb *db, RZ_NONNULL RzA
 	rz_key_parser_add(ctx.parser, "cmpreg", BLOCK_FIELD_CMPREG);
 	bool ret = sdb_foreach(db, block_load_cb, &ctx);
 	rz_key_parser_free(ctx.parser);
+	if (use_bulk) {
+		if (ret && !rz_pvector_empty(&staged_blocks)) {
+			ret = rz_analysis_blocks_bulk_insert(analysis, (RzAnalysisBlock **)staged_blocks.v.a, rz_pvector_len(&staged_blocks));
+		}
+		if (!ret) {
+			void **it;
+			rz_pvector_foreach (&staged_blocks, it) {
+				rz_analysis_block_free_raw(*it);
+			}
+		}
+		rz_pvector_fini(&staged_blocks);
+	}
 	if (!ret) {
 		RZ_SERIALIZE_ERR(res, "basic blocks parsing failed");
 	}
@@ -519,6 +551,30 @@ RZ_API RzSerializeAnalysisVarParser rz_serialize_analysis_var_parser_new(void) {
 
 RZ_API void rz_serialize_analysis_var_parser_free(RzSerializeAnalysisVarParser parser) {
 	rz_key_parser_free(parser);
+}
+
+static RzType *parse_type_cached(RZ_NONNULL RzTypeParser *parser, RZ_NULLABLE HtSP /*<RzType *>*/ *cache, RZ_NONNULL const char *type_str, RZ_OUT bool *owned) {
+	if (cache) {
+		bool found = false;
+		RzType *cached = ht_sp_find(cache, type_str, &found);
+		if (found) {
+			*owned = false;
+			return cached;
+		}
+	}
+	char *error_msg = NULL;
+	RzType *vartype = rz_type_parse_string_single(parser, type_str, &error_msg);
+	if (!vartype || error_msg) {
+		free(error_msg);
+		rz_type_free(vartype);
+		vartype = NULL;
+	}
+	if (cache && ht_sp_insert(cache, type_str, vartype)) {
+		*owned = false;
+		return vartype;
+	}
+	*owned = true;
+	return vartype;
 }
 
 RZ_API RZ_OWN RzAnalysisVar *rz_serialize_analysis_var_load(
@@ -690,24 +746,30 @@ RZ_API RZ_OWN RzAnalysisVar *rz_serialize_analysis_var_load(
 	if (!name || !type || !have_storage) {
 		goto beach;
 	}
-	char *error_msg = NULL;
-	RzType *vartype = rz_type_parse_string_single(fcn->analysis->typedb->parser, type, &error_msg);
-	if (!vartype || error_msg) {
+	bool vartype_owned = false;
+	RzType *vartype = parse_type_cached(fcn->analysis->typedb->parser, ctx->type_cache, type, &vartype_owned);
+	if (!vartype) {
 		RZ_LOG_ERROR("Fail to parse the function variable (\"%s\") type: %s\n", name, type);
-		free(error_msg);
 		goto beach;
 	}
 
 	if (origin_kind == RZ_ANALYSIS_VAR_ORIGIN_NONE) {
 		ret = rz_analysis_function_set_var(fcn, &storage, vartype, 0, name);
-		rz_type_free(vartype);
+		if (vartype_owned) {
+			rz_type_free(vartype);
+		}
 	} else {
+		RzType *owned_type = vartype_owned ? vartype : rz_type_clone_shallow(vartype);
+		if (!owned_type) {
+			goto beach;
+		}
 		ret = RZ_NEW0(RzAnalysisVar);
 		if (!ret) {
+			rz_type_free(owned_type);
 			goto beach;
 		}
 		ret->name = rz_str_dup(name);
-		ret->type = vartype;
+		ret->type = owned_type;
 		ret->fcn = fcn;
 		rz_mem_copy(&ret->storage, sizeof(RzAnalysisVarStorage), &storage, sizeof(RzAnalysisVarStorage));
 		ret->origin.kind = origin_kind;
@@ -947,6 +1009,7 @@ RZ_API void rz_serialize_analysis_global_var_parser_free(RzSerializeAnalysisGlob
 typedef struct {
 	RzAnalysis *analysis;
 	RzKeyParser *parser;
+	HtSP /*<RzType *>*/ *type_cache;
 } GlobalVarCtx;
 
 static bool global_var_load_cb(void *user, const SdbKv *kv) {
@@ -972,6 +1035,7 @@ static bool global_var_load_cb(void *user, const SdbKv *kv) {
 
 	RzAnalysisVarGlobal *glob = NULL;
 	RzType *vartype = NULL;
+	bool vartype_owned = false;
 	bool ret = false;
 
 	RZ_KEY_PARSER_JSON(ctx->parser, json, child, {
@@ -1025,11 +1089,9 @@ static bool global_var_load_cb(void *user, const SdbKv *kv) {
 	if (!name || !type) {
 		goto beach;
 	}
-	char *error_msg = NULL;
-	vartype = rz_type_parse_string_single(ctx->analysis->typedb->parser, type, &error_msg);
-	if (error_msg) {
+	vartype = parse_type_cached(ctx->analysis->typedb->parser, ctx->type_cache, type, &vartype_owned);
+	if (!vartype) {
 		RZ_LOG_ERROR("Fail to parse the function variable (\"%s\") type: %s\n", name, type);
-		RZ_FREE(error_msg);
 		goto beach;
 	}
 	RzCore *core = ctx->analysis->core;
@@ -1040,12 +1102,20 @@ static bool global_var_load_cb(void *user, const SdbKv *kv) {
 		goto beach;
 	}
 
-	glob = rz_analysis_var_global_new(name, addr);
-	if (!glob) {
+	RzType *owned_type = vartype_owned ? vartype : rz_type_clone_shallow(vartype);
+	if (!owned_type) {
 		goto beach;
 	}
-	rz_analysis_var_global_set_type(glob, vartype);
-	vartype = NULL;
+	if (vartype_owned) {
+		vartype = NULL;
+		vartype_owned = false;
+	}
+	glob = rz_analysis_var_global_new(name, addr);
+	if (!glob) {
+		rz_type_free(owned_type);
+		goto beach;
+	}
+	rz_analysis_var_global_set_type(glob, owned_type);
 
 	RzTypeConstraint *constr;
 	rz_vector_foreach (&constraints, constr) {
@@ -1057,7 +1127,9 @@ static bool global_var_load_cb(void *user, const SdbKv *kv) {
 	}
 
 beach:
-	rz_type_free(vartype);
+	if (vartype_owned) {
+		rz_type_free(vartype);
+	}
 	free(json_str);
 	rz_json_free(json);
 	rz_vector_fini(&constraints);
@@ -1068,6 +1140,7 @@ RZ_API bool rz_serialize_analysis_global_var_load(RZ_NONNULL Sdb *db, RZ_NONNULL
 	GlobalVarCtx ctx = {
 		.analysis = analysis,
 		.parser = rz_serialize_analysis_global_var_parser_new(),
+		.type_cache = ht_sp_new(HT_STR_DUP, NULL, (HtSPFreeValue)rz_type_free),
 	};
 	bool ret;
 	if (!ctx.parser) {
@@ -1080,6 +1153,7 @@ RZ_API bool rz_serialize_analysis_global_var_load(RZ_NONNULL Sdb *db, RZ_NONNULL
 		RZ_SERIALIZE_ERR(res, "global var parsing failed");
 	}
 beach:
+	ht_sp_free(ctx.type_cache);
 	rz_key_parser_free(ctx.parser);
 	return ret;
 }
@@ -1396,6 +1470,7 @@ RZ_API bool rz_serialize_analysis_functions_load(RZ_NONNULL Sdb *db, RZ_NONNULL 
 		.var_parser = rz_serialize_analysis_var_parser_new(),
 		.storage_parser = rz_serialize_analysis_var_storage_parser_new(),
 		.piece_parser = rz_serialize_analysis_var_piece_parser_new(),
+		.type_cache = ht_sp_new(HT_STR_DUP, NULL, (HtSPFreeValue)rz_type_free),
 	};
 	bool ret;
 	if (!(ctx.parser && ctx.var_parser && ctx.storage_parser)) {
@@ -1425,6 +1500,7 @@ RZ_API bool rz_serialize_analysis_functions_load(RZ_NONNULL Sdb *db, RZ_NONNULL 
 		RZ_SERIALIZE_ERR(res, "functions parsing failed");
 	}
 beach:
+	ht_sp_free(ctx.type_cache);
 	rz_key_parser_free(ctx.parser);
 	rz_serialize_analysis_var_parser_free(ctx.var_parser);
 	rz_key_parser_free(ctx.storage_parser);

@@ -106,6 +106,9 @@ RZ_IPI RZ_BORROW RzAnalysisVar *rz_analysis_fcn_sig_arg_var(RZ_NONNULL RzAnalysi
 RZ_IPI RZ_OWN char *rz_analysis_fcn_callable_with_location(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisFunction *fcn,
 	RZ_NONNULL const RzCallable *callable, RZ_NONNULL RZ_OUT RzPVector /*<RzAnalysisVar *>*/ *shown);
 RZ_IPI void rz_analysis_rtti_link_symbols_and_ctors(RZ_NONNULL RzAnalysis *analysis, RzAnalysisCPPABI abi);
+RZ_IPI RZ_OWN RzAnalysisBlock *rz_analysis_block_new_raw(RZ_NONNULL RzAnalysis *analysis, ut64 addr, ut64 size, bool alloc_default_op_pos);
+RZ_IPI void rz_analysis_block_free_raw(RZ_NULLABLE RzAnalysisBlock *block);
+RZ_IPI bool rz_analysis_blocks_bulk_insert(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisBlock **blocks, size_t count);
 
 /** Return the unqualified tail after the last "::" outside "<...>". */
 static inline RZ_NONNULL const char *analysis_cpp_unqualified_tail(RZ_NONNULL const char *name) {

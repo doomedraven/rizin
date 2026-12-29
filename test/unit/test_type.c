@@ -2798,11 +2798,76 @@ static bool test_abstract_function_declarator(void) {
 	mu_end;
 }
 
+static bool test_type_parser_reuse_and_long_type(void) {
+	// Unused parser frees cleanly without initializing tree-sitter
+	RzTypeParser *unused = rz_type_parser_new();
+	mu_assert_notnull(unused, "unused parser created");
+	rz_type_parser_free(unused);
+
+	RzTypeDB *typedb = rz_type_db_new();
+	mu_assert_notnull(typedb, "typedb created");
+	rz_type_db_init(typedb, TEST_BUILD_TYPES_DIR, "x86", 64, "linux");
+
+	// Repeated parses across valid, invalid, and recovery sequences reuse TSParser cleanly
+	char *errmsg = NULL;
+	RzType *t1 = rz_type_parse_string_single(typedb->parser, "const char *", &errmsg);
+	mu_assert_notnull(t1, "first parse succeeds");
+	mu_assert_null(errmsg, "no error on valid parse");
+
+	RzType *t_bad = rz_type_parse_string_single(typedb->parser, "struct )", &errmsg);
+	mu_assert_null(t_bad, "invalid parse fails");
+	mu_assert_notnull(errmsg, "error message set on invalid parse");
+	free(errmsg);
+	errmsg = NULL;
+
+	// Subsequent valid parse must not inherit stale error state from previous failure
+	RzType *t2 = rz_type_parse_string_single(typedb->parser, "const char *", &errmsg);
+	mu_assert_notnull(t2, "recovery parse succeeds");
+	mu_assert_null(errmsg, "error buffer reset after failure");
+	mu_assert_true(rz_types_equal(t1, t2), "reused parser produces identical type");
+	mu_assert_true(t2->pointer.type->identifier.is_const, "const qualifier preserved");
+
+	// Type expression exceeding the 256-byte stack buffer exercises heap fallback cleanly
+	RzStrBuf long_name;
+	rz_strbuf_init(&long_name);
+	rz_strbuf_append(&long_name, "VeryLongStructName");
+	for (int i = 0; i < 40; i++) {
+		rz_strbuf_appendf(&long_name, "_part%02d", i);
+	}
+	RzStrBuf long_expr;
+	rz_strbuf_initf(&long_expr, "const struct %s *", rz_strbuf_get(&long_name));
+	mu_assert_true(rz_strbuf_length(&long_expr) > 256, "long type exceeds stack buffer");
+	RzType *t_long = rz_type_parse_string_single(typedb->parser, rz_strbuf_get(&long_expr), &errmsg);
+	mu_assert_notnull(t_long, "long type expression parsed via heap fallback");
+	mu_assert_null(errmsg, "no error on long type expression");
+	mu_assert_eq(t_long->kind, RZ_TYPE_KIND_POINTER, "long struct ptr kind");
+	mu_assert_eq(t_long->pointer.type->kind, RZ_TYPE_KIND_IDENTIFIER, "long struct ptr target kind");
+	mu_assert_streq(t_long->pointer.type->identifier.name, rz_strbuf_get(&long_name), "long struct name preserved");
+	rz_strbuf_fini(&long_expr);
+	rz_strbuf_fini(&long_name);
+
+	// Stateless and declaration single parses also reuse the same persistent TSParser
+	mu_assert_eq(rz_type_parse_string_stateless(typedb->parser, "struct ReuseS { int x; };", &errmsg), 0, "stateless parse after single parses");
+	free(errmsg);
+	errmsg = NULL;
+	RzType *t_decl = rz_type_parse_string_declaration_single(typedb->parser, "struct ReuseS reuse_fn(int v);", &errmsg);
+	mu_assert_notnull(t_decl, "declaration parse after stateless parse");
+	mu_assert_null(errmsg, "no error on declaration parse");
+
+	rz_type_free(t_decl);
+	rz_type_free(t_long);
+	rz_type_free(t2);
+	rz_type_free(t1);
+	rz_type_db_free(typedb);
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_abstract_function_declarator);
 	mu_run_test(test_c_highlight);
 	mu_run_test(test_atomic_is_void_typedef);
 	mu_run_test(test_type_parser_leaks_and_errors);
+	mu_run_test(test_type_parser_reuse_and_long_type);
 	mu_run_test(test_type_format_to_c_declaration_struct);
 	mu_run_test(test_type_format_to_c_declaration_union);
 	mu_run_test(test_type_format_to_c_declaration_pointers_and_strings);
