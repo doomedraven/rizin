@@ -1717,6 +1717,89 @@ static void bb_add_target(RzAnalysisBlock *abb, ut64 target) {
 	}
 }
 
+static bool try_apply_cached_block_ops(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisBlock *abb, RZ_NONNULL const RzPVector /*<RzAbsIntBlock *>*/ *merged_blocks) {
+	RzIOBind *iob = rz_analysis_get_io_bind(analysis);
+	if (!iob || !iob->read_at) {
+		return true;
+	}
+	if (abb->addr + abb->size <= abb->addr) {
+		return true;
+	}
+	const RzAnalysisPlugin *cur = rz_analysis_plugin_current(analysis);
+	int bits = rz_analysis_get_bits(analysis);
+	bool is_x86_32_or_64 = cur && cur->arch && RZ_STR_EQ(cur->arch, "x86") && (bits == 32 || bits == 64);
+
+	ut64 cur_addr = abb->addr;
+	size_t n_ops = 0;
+	void **bit;
+	rz_pvector_foreach (merged_blocks, bit) {
+		const RzAbsIntBlock *b = *bit;
+		if (!b->il_block || !b->il_block->has_op_meta) {
+			return false;
+		}
+		ut64 b_start = b->node->start;
+		ut64 b_end_excl = b->node->end + 1;
+		if (b_start != cur_addr || b->il_block->addr != b_start || b_end_excl <= b_start) {
+			return false;
+		}
+		void **pit;
+		rz_pvector_foreach (b->il_block->il_ops, pit) {
+			if (cur_addr >= b_end_excl) {
+				break;
+			}
+			const RzILCacheInsnPkt *pkt = *pit;
+			if (pkt->insn_pkt_size == 0 || UT64_ADD_OVFCHK(cur_addr, pkt->insn_pkt_size)) {
+				return false;
+			}
+			if (is_x86_32_or_64 && pkt->needs_sp_track) {
+				return false;
+			}
+			ut64 off = cur_addr - abb->addr;
+			if (n_ops > 0 && off >= UT16_MAX) {
+				return false;
+			}
+			cur_addr += pkt->insn_pkt_size;
+			n_ops++;
+		}
+		if (cur_addr != b_end_excl) {
+			return false;
+		}
+	}
+	if (cur_addr != abb->addr + abb->size || n_ops == 0) {
+		return false;
+	}
+
+	RzStackAddr init_sp = abb->sp_entry != RZ_STACK_ADDR_INVALID ? abb->sp_entry : 0;
+	RzStackAddr sp = init_sp;
+	cur_addr = abb->addr;
+	size_t op_idx = 0;
+	RzAnalysisOp tmp_op = { 0 };
+	rz_pvector_foreach (merged_blocks, bit) {
+		const RzAbsIntBlock *b = *bit;
+		ut64 b_end_excl = b->node->end + 1;
+		void **pit;
+		rz_pvector_foreach (b->il_block->il_ops, pit) {
+			if (cur_addr >= b_end_excl) {
+				break;
+			}
+			const RzILCacheInsnPkt *pkt = *pit;
+			abb->ninstr = (int)(op_idx + 1);
+			if (pkt->stackop != RZ_ANALYSIS_STACK_NULL) {
+				tmp_op.stackop = (RzAnalysisStackOp)pkt->stackop;
+				tmp_op.stackptr = pkt->stackptr;
+				sp = rz_analysis_op_apply_sp_effect(&tmp_op, sp);
+			}
+			rz_analysis_block_set_op_sp_delta(abb, op_idx, (st16)(sp - init_sp));
+			if (op_idx > 0) {
+				rz_analysis_block_set_op_offset(abb, op_idx, (ut16)(cur_addr - abb->addr));
+			}
+			op_idx++;
+			cur_addr += pkt->insn_pkt_size;
+		}
+	}
+	return true;
+}
+
 /**
  * \brief Applies the results of the abstract interpreter to RzAnalysis.
  *
@@ -1739,6 +1822,8 @@ RZ_API bool rz_absint_result_apply_to_analysis(RZ_NONNULL RzAbsIntResult *res, R
 		RZ_LOG_ERROR("Could not apply analysis result as function @ 0x%" PFMT64x ": func == NULL\n", res->entry);
 		return false;
 	}
+	RzPVector /*<RzAbsIntBlock *>*/ merged_blocks;
+	rz_pvector_init(&merged_blocks, NULL);
 	RzIntervalTreeIter it;
 	RzAbsIntBlock *block;
 	rz_interval_tree_foreach (&res->blocks, it, block) {
@@ -1748,6 +1833,8 @@ RZ_API bool rz_absint_result_apply_to_analysis(RZ_NONNULL RzAbsIntResult *res, R
 		}
 		ut64 start = rz_absint_block_get_start(block);
 		ut64 end_excl = rz_absint_block_get_end(block) + 1;
+		rz_pvector_clear(&merged_blocks);
+		bool merge_tracked = rz_pvector_push(&merged_blocks, block) != NULL;
 
 		// Merge consecutive blocks if there is no in-edge between them.
 		// Splits like this happen in the first place because interp blocks only reach until the
@@ -1774,14 +1861,21 @@ RZ_API bool rz_absint_result_apply_to_analysis(RZ_NONNULL RzAbsIntResult *res, R
 			next_block->added_to_analysis = true;
 			end_excl = next_node->end + 1;
 			block = next_block;
+			if (merge_tracked && !rz_pvector_push(&merged_blocks, block)) {
+				merge_tracked = false;
+			}
+		}
+
+		if (rz_analysis_get_block_at(analysis, start)) {
+			// TODO: Handle the case of existing blocks better, e.g. just use the existing block
+			// and optionally update its contents with some new information we have gained.
+			RZ_LOG_ERROR("Failed to create block @ 0x%" PFMT64x " because there is already a block and handling this is not yet implemented\n", start);
+			continue;
 		}
 
 		RzAnalysisBlock *abb = rz_analysis_create_block(analysis, start, end_excl - start);
 		if (!abb) {
-			// TODO: Handle the case of existing blocks better, e.g. just use the existing block
-			// and optionally update its contents with some new information we have gained.
-			RZ_LOG_ERROR("Failed to create block @ 0x%" PFMT64x "%s\n", start,
-				rz_analysis_get_block_at(analysis, start) ? " because there is already a block and handling this is not yet implemented" : "");
+			RZ_LOG_ERROR("Failed to create block @ 0x%" PFMT64x "\n", start);
 			continue;
 		}
 
@@ -1789,7 +1883,9 @@ RZ_API bool rz_absint_result_apply_to_analysis(RZ_NONNULL RzAbsIntResult *res, R
 		// Instead, we should manually apply our analysis info to it.
 		// Keep in mind we might have to add info from multiple merged blocks here (see merging above)
 		// and that our interp block works on instruction packets, not instructions
-		rz_analysis_block_analyze_ops(abb);
+		if (!merge_tracked || !try_apply_cached_block_ops(analysis, abb, &merged_blocks)) {
+			rz_analysis_block_analyze_ops(abb);
+		}
 
 		rz_analysis_function_add_block(func, abb);
 		abb->jump = UT64_MAX;
@@ -1802,6 +1898,7 @@ RZ_API bool rz_absint_result_apply_to_analysis(RZ_NONNULL RzAbsIntResult *res, R
 			bb_add_target(abb, end_excl);
 		}
 	}
+	rz_pvector_fini(&merged_blocks);
 
 	// Hint: Some of the xrefs, specifically code and call ones, could be determined from
 	// the information in blocks as well. So an optimization could be to make the interpreter

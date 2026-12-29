@@ -1112,6 +1112,322 @@ bool test_absint_driver(size_t n_threads) {
 	mu_end;
 }
 
+static void driver_test_serialize_analysis(RzAnalysis *analysis, RzStrBuf *sb) {
+	RzList *fcns = rz_analysis_function_list(analysis);
+	RzListIter *fit;
+	RzAnalysisFunction *fcn;
+	rz_list_foreach (fcns, fit, fcn) {
+		rz_strbuf_appendf(sb, "F 0x%" PFMT64x " %s %" PFMTSZu "\n",
+			fcn->addr, rz_str_get_null(fcn->name), rz_pvector_len(fcn->bbs));
+		void **bit;
+		rz_pvector_foreach (fcn->bbs, bit) {
+			RzAnalysisBlock *bb = *bit;
+			rz_strbuf_appendf(sb, "  B 0x%" PFMT64x " 0x%" PFMT64x " %d 0x%" PFMT64x " 0x%" PFMT64x,
+				bb->addr, bb->size, bb->ninstr, bb->jump, bb->fail);
+			for (int i = 0; i < bb->ninstr; i++) {
+				rz_strbuf_appendf(sb, " [%u:%d]",
+					(unsigned)rz_analysis_block_get_op_offset(bb, i),
+					(int)rz_analysis_block_get_op_sp_delta(bb, i));
+			}
+			rz_strbuf_append(sb, "\n");
+		}
+	}
+	RzList *xrefs = rz_analysis_xrefs_list(analysis);
+	if (xrefs) {
+		RzListIter *xit;
+		RzAnalysisXRef *xr;
+		rz_list_foreach (xrefs, xit, xr) {
+			rz_strbuf_appendf(sb, "X 0x%" PFMT64x " -> 0x%" PFMT64x " %d\n", xr->from, xr->to, (int)xr->type);
+		}
+		rz_list_free(xrefs);
+	}
+}
+
+static char *run_multi_fcn_driver(const char *arch, int bits, const ut8 *code, size_t code_sz,
+	ut64 base_addr, ut64 stride, size_t n_fcns, size_t n_threads, bool force_cache_rpc, bool force_hint_rpc) {
+	RzCons *cons = rz_cons_new();
+	RzAnalysis *analysis = rz_analysis_new(NULL);
+	rz_analysis_use(analysis, arch);
+	rz_analysis_set_bits(analysis, bits);
+	RzIO *io = rz_io_new();
+	io->va = 1;
+	rz_io_bind(io, rz_analysis_get_io_bind(analysis));
+
+	char *uri = rz_str_newf("malloc://0x%" PFMT64x, (ut64)code_sz);
+	RzIODesc *desc = rz_io_open_at(io, uri, RZ_PERM_RWX, 0644, base_addr, NULL);
+	free(uri);
+	if (!desc) {
+		rz_analysis_free(analysis);
+		rz_io_free(io);
+		rz_cons_free(cons);
+		return NULL;
+	}
+	rz_io_write_at(io, base_addr, code, code_sz);
+
+	RzIODesc *data_desc = rz_io_open_at(io, "malloc://0x100", RZ_PERM_RW, 0644, 0x20000, NULL);
+	if (!data_desc) {
+		rz_analysis_free(analysis);
+		rz_io_free(io);
+		rz_cons_free(cons);
+		return NULL;
+	}
+	const ut8 data_val[8] = { 0x78, 0x56, 0x34, 0x12, 0x00, 0x00, 0x00, 0x00 };
+	rz_io_write_at(io, 0x20008, data_val, sizeof(data_val));
+
+	if (force_cache_rpc) {
+		io->cached = RZ_PERM_RW;
+		const ut8 patched[4] = { 0x1f, 0x20, 0x03, 0xd5 }; // nop at unused tail byte
+		rz_io_cache_write(io, 0x20040, patched, sizeof(patched));
+	}
+	if (force_hint_rpc) {
+		rz_analysis_hint_set_bits(analysis, base_addr, bits);
+	}
+
+	RzSetU *entry_points = rz_set_u_new();
+	for (size_t i = 0; i < n_fcns; i++) {
+		rz_set_u_add(entry_points, base_addr + i * stride);
+	}
+	RzAbsIntDriverConfig config = {
+		.intr = cons->intr,
+		.analysis = analysis,
+		.io = io,
+		.fcn_entry_points = entry_points,
+		.dimens = RZ_ABSINT_RESULT_DIMEN_XREFS | RZ_ABSINT_RESULT_DIMEN_COMMENTS,
+		.trace_opts = RZ_ABSINT_TRACE_NONE,
+		.n_threads = n_threads
+	};
+	bool ok = rz_absint_driver_run(&config);
+	rz_set_u_free(entry_points);
+
+	char *out = NULL;
+	if (ok) {
+		RzStrBuf sb;
+		rz_strbuf_init(&sb);
+		driver_test_serialize_analysis(analysis, &sb);
+		out = rz_strbuf_drain_nofree(&sb);
+	}
+
+	rz_analysis_free(analysis);
+	rz_io_free(io);
+	rz_cons_free(cons);
+	return out;
+}
+
+bool test_absint_driver_empty(void) {
+	RzCons *cons = rz_cons_new();
+	RzAnalysis *analysis = rz_analysis_new(NULL);
+	rz_analysis_use(analysis, "arm");
+	rz_analysis_set_bits(analysis, 64);
+	RzIO *io = rz_io_new();
+	io->va = 1;
+	RzSetU *entry_points = rz_set_u_new();
+
+	const size_t counts[] = { 1, 8 };
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(counts); i++) {
+		RzAbsIntDriverConfig config = {
+			.intr = cons->intr,
+			.analysis = analysis,
+			.io = io,
+			.fcn_entry_points = entry_points,
+			.dimens = RZ_ABSINT_RESULT_DIMEN_XREFS,
+			.trace_opts = RZ_ABSINT_TRACE_NONE,
+			.n_threads = counts[i]
+		};
+		mu_assert_true(rz_absint_driver_run(&config), "empty entry set succeeds");
+		mu_assert_eq(rz_list_length(rz_analysis_function_list(analysis)), 0, "no functions created");
+	}
+
+	rz_set_u_free(entry_points);
+	rz_analysis_free(analysis);
+	rz_io_free(io);
+	rz_cons_free(cons);
+	mu_end;
+}
+
+bool test_absint_driver_arm64_parallel_determinism(void) {
+	const ut64 base = 0x10000;
+	const ut64 stride = 0x20;
+	const size_t n_fcns = 24;
+	const ut64 tail_off = 0x1000;
+	const size_t buf_sz = tail_off + 0x10;
+	ut8 *code = RZ_NEWS0(ut8, buf_sz);
+	mu_assert_notnull(code, "alloc arm64 code");
+
+	for (size_t i = 0; i < n_fcns; i++) {
+		ut64 off = i * stride;
+		ut32 insns[7];
+		insns[0] = 0xd10043ffU; // sub sp, sp, 0x10
+		insns[1] = 0x90000081U; // adrp x1, 0x20000
+		insns[2] = 0xf9400422U; // ldr x2, [x1, 8]
+		insns[3] = 0xb4000040U; // cbz x0, +8
+		insns[4] = 0xd2800860U; // mov x0, 0x43
+		insns[5] = 0x910043ffU; // add sp, sp, 0x10
+		ut64 b_addr = base + off + 6 * 4;
+		ut64 tail_addr = base + tail_off;
+		ut32 imm26 = (ut32)((tail_addr - b_addr) >> 2) & 0x03ffffffU;
+		insns[6] = 0x14000000U | imm26; // b shared_tail
+		for (size_t k = 0; k < 7; k++) {
+			rz_write_le32(code + off + k * 4, insns[k]);
+		}
+	}
+	// Shared tail basic block reached by all 24 functions.
+	rz_write_le32(code + tail_off, 0xd28000e3U); // mov x3, 7
+	rz_write_le32(code + tail_off + 4, 0xd65f03c0U); // ret
+
+	char *t1 = run_multi_fcn_driver("arm", 64, code, buf_sz, base, stride, n_fcns, 1, false, false);
+	char *t4 = run_multi_fcn_driver("arm", 64, code, buf_sz, base, stride, n_fcns, 4, false, false);
+	char *t8 = run_multi_fcn_driver("arm", 64, code, buf_sz, base, stride, n_fcns, 8, false, false);
+	char *rpc_cache = run_multi_fcn_driver("arm", 64, code, buf_sz, base, stride, n_fcns, 4, true, false);
+	char *rpc_hint = run_multi_fcn_driver("arm", 64, code, buf_sz, base, stride, n_fcns, 4, false, true);
+
+	mu_assert_notnull(t1, "arm64 T=1 output");
+	mu_assert_notnull(t4, "arm64 T=4 output");
+	mu_assert_notnull(t8, "arm64 T=8 output");
+	mu_assert_notnull(rpc_cache, "arm64 fallback io.cache output");
+	mu_assert_notnull(rpc_hint, "arm64 fallback hint output");
+	mu_assert_streq(t4, t1, "arm64 T=4 matches T=1 identically");
+	mu_assert_streq(t8, t1, "arm64 T=8 matches T=1 identically");
+	mu_assert_streq(rpc_cache, t1, "arm64 fallback io.cache T=4 matches T=1");
+	mu_assert_streq(rpc_hint, t1, "arm64 fallback hint T=4 matches T=1");
+	mu_assert("sp_delta recorded", strstr(t1, "[0:-16]") != NULL);
+	mu_assert("constant load xref recorded", strstr(t1, "-> 0x20008") != NULL);
+
+	free(t1);
+	free(t4);
+	free(t8);
+	free(rpc_cache);
+	free(rpc_hint);
+	free(code);
+	mu_end;
+}
+
+bool test_absint_driver_x86_parallel_determinism(void) {
+	const ut64 base = 0x10000;
+	const ut64 stride = 0x40;
+	const size_t n_fcns = 24;
+	const ut64 tail_off = 0x1000;
+	const size_t buf_sz = tail_off + 0x10;
+	ut8 *code = RZ_NEWS0(ut8, buf_sz);
+	mu_assert_notnull(code, "alloc x86 code");
+
+	const ut8 body_prefix[] = {
+		0x48,
+		0x83,
+		0xec,
+		0x20, // sub rsp, 0x20
+		0x48,
+		0xc7,
+		0xc0,
+		0x08,
+		0x00,
+		0x02,
+		0x00, // mov rax, 0x20008
+		0x48,
+		0x8b,
+		0x08, // mov rcx, [rax]
+		0x48,
+		0x85,
+		0xff, // test rdi, rdi
+		0x74,
+		0x05, // jz +5
+		0xb8,
+		0x01,
+		0x00,
+		0x00,
+		0x00, // mov eax, 1
+		0x48,
+		0x83,
+		0xc4,
+		0x20, // add rsp, 0x20
+	};
+	for (size_t i = 0; i < n_fcns; i++) {
+		ut64 off = i * stride;
+		memcpy(code + off, body_prefix, sizeof(body_prefix));
+		ut64 jmp_off = off + sizeof(body_prefix);
+		code[jmp_off] = 0xe9; // jmp rel32 to shared tail
+		st32 rel = (st32)((base + tail_off) - (base + jmp_off + 5));
+		rz_write_le32(code + jmp_off + 1, (ut32)rel);
+	}
+	// Shared tail: xor edx, edx; ret
+	code[tail_off] = 0x31;
+	code[tail_off + 1] = 0xd2;
+	code[tail_off + 2] = 0xc3;
+
+	char *t1 = run_multi_fcn_driver("x86", 64, code, buf_sz, base, stride, n_fcns, 1, false, false);
+	char *t4 = run_multi_fcn_driver("x86", 64, code, buf_sz, base, stride, n_fcns, 4, false, false);
+	char *t8 = run_multi_fcn_driver("x86", 64, code, buf_sz, base, stride, n_fcns, 8, false, false);
+
+	mu_assert_notnull(t1, "x86 T=1 output");
+	mu_assert_notnull(t4, "x86 T=4 output");
+	mu_assert_notnull(t8, "x86 T=8 output");
+	mu_assert_streq(t4, t1, "x86 T=4 matches T=1 identically");
+	mu_assert_streq(t8, t1, "x86 T=8 matches T=1 identically");
+	mu_assert("x86 sp_delta recorded", strstr(t1, "[0:-32]") != NULL);
+	mu_assert("x86 constant load xref recorded", strstr(t1, "-> 0x20008") != NULL);
+
+	free(t1);
+	free(t4);
+	free(t8);
+	free(code);
+	mu_end;
+}
+
+bool test_absint_driver_x86_chkstk_sp_track(void) {
+	RzCons *cons = rz_cons_new();
+	RzAnalysis *analysis = rz_analysis_new(NULL);
+	rz_analysis_use(analysis, "x86");
+	rz_analysis_set_bits(analysis, 64);
+	RzIO *io = rz_io_new();
+	io->va = 1;
+	rz_io_bind(io, rz_analysis_get_io_bind(analysis));
+
+	RzIODesc *desc = rz_io_open_at(io, "malloc://0x200", RZ_PERM_RWX, 0644, 0x10000, NULL);
+	mu_assert_notnull(desc, "open code");
+	const ut8 code[] = {
+		0xb8,
+		0x00,
+		0x20,
+		0x00,
+		0x00, // 0x10000: mov eax, 0x2000
+		0xe8,
+		0xf6,
+		0x00,
+		0x00,
+		0x00, // 0x10005: call 0x10100
+		0x48,
+		0x29,
+		0xc4, // 0x1000a: sub rsp, rax
+		0xc3, // 0x1000d: ret
+	};
+	const ut8 stub[] = { 0xc3 }; // 0x10100: ret
+	rz_io_write_at(io, 0x10000, code, sizeof(code));
+	rz_io_write_at(io, 0x10100, stub, sizeof(stub));
+
+	RzSetU *entry_points = rz_set_u_new();
+	rz_set_u_add(entry_points, 0x10000);
+	RzAbsIntDriverConfig config = {
+		.intr = cons->intr,
+		.analysis = analysis,
+		.io = io,
+		.fcn_entry_points = entry_points,
+		.dimens = RZ_ABSINT_RESULT_DIMEN_XREFS,
+		.trace_opts = RZ_ABSINT_TRACE_NONE,
+		.n_threads = 1
+	};
+	mu_assert_true(rz_absint_driver_run(&config), "chkstk driver run ok");
+	rz_set_u_free(entry_points);
+
+	RzAnalysisBlock *bb = rz_analysis_get_block_at(analysis, 0x10000);
+	mu_assert_notnull(bb, "chkstk block");
+	mu_assert_eq(bb->ninstr, 4, "chkstk ninstr");
+	mu_assert_eq(rz_analysis_block_get_op_sp_delta(bb, 2), -0x2000, "sub rsp, rax tracked sp_delta");
+
+	rz_analysis_free(analysis);
+	rz_io_free(io);
+	rz_cons_free(cons);
+	mu_end;
+}
+
 #include <rz_il/rz_il_opbuilder_begin.h>
 
 /**
@@ -2458,6 +2774,10 @@ bool all_tests() {
 	mu_run_test(test_absint_driver, 1);
 	mu_run_test(test_absint_driver, 8);
 	mu_run_test(test_absint_driver, 20);
+	mu_run_test(test_absint_driver_empty);
+	mu_run_test(test_absint_driver_arm64_parallel_determinism);
+	mu_run_test(test_absint_driver_x86_parallel_determinism);
+	mu_run_test(test_absint_driver_x86_chkstk_sp_track);
 	return tests_passed != tests_run;
 }
 

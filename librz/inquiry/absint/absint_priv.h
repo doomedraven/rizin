@@ -79,6 +79,17 @@ RZ_IPI RZ_BORROW RZ_NULLABLE RzAbsIntInsnDefUse *absint_defuse_block_push_insn(R
 RZ_IPI void absint_defuse_record_def(RZ_NONNULL RzAbsIntRunContext *ctx, const RzAbsIntSliceLoc *loc, bool is_kill);
 RZ_IPI void absint_defuse_record_use(RZ_NONNULL RzAbsIntRunContext *ctx, const RzAbsIntSliceLoc *loc);
 
+typedef bool (*RzILCacheIsExecCb)(ut64 addr, void *user);
+typedef int (*RzILCacheNReadCb)(ut64 addr, RZ_OUT ut8 *buf, size_t len, void *user);
+
+RZ_IPI RZ_OWN RzILCacheBlock *rz_il_cache_lift_block_with_reader(
+	RZ_NONNULL RzAnalysis *analysis,
+	RzILCacheConfig config,
+	ut64 addr,
+	RZ_NONNULL RzILCacheIsExecCb is_exec_cb,
+	RZ_NONNULL RzILCacheNReadCb nread_cb,
+	RZ_NULLABLE void *user);
+RZ_IPI void rz_il_cache_block_free(RZ_NULLABLE RZ_OWN RzILCacheBlock *il_bb);
 static inline const RzAbsIntValueDomain *val_domain(const RzAbsIntInstance *inst) {
 	return inst->config.val_domain;
 }
