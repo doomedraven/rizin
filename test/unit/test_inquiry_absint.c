@@ -188,9 +188,10 @@ static bool check_global(RzAbsIntInstance *inst, RzAbsIntResult *res, void *user
 	if (!next) {
 		return false;
 	}
-	RzAbsIntVal *val = ht_up_find(next->entry_state->globals, rz_il_var_name_hash(expect->name), NULL);
+	ut64 ghash = rz_il_var_name_hash(expect->name);
+	RzAbsIntVal *val = ht_up_find(next->entry_state->globals, ghash, NULL);
 	if (!val) {
-		return false;
+		return expect->top && ht_up_find(inst->var_name_hashes, ghash, NULL) != NULL;
 	}
 	if (expect->top) {
 		return val_domain(inst)->is_top(val);
@@ -1286,9 +1287,11 @@ bool test_absint_state_copy(void) {
 	rz_absint_state_set_pc_const(src, 0x10004);
 	RzBitVector *bv_42 = rz_bv_new_from_ut64(64, 0x42);
 	RzBitVector *bv_99 = rz_bv_new_from_ut64(64, 0x99);
-	RzAbsIntVal *src_x0 = ht_up_find(src->globals, rz_il_var_name_hash("x0"), NULL);
+	ut64 x0_key = rz_il_var_name_hash("x0");
+	RzAbsIntVal *src_x0 = val_domain(interp->inst)->val_new_top();
 	mu_assert_notnull(src_x0, "src x0");
 	val_domain(interp->inst)->set_const_bv(src_x0, bv_42);
+	ht_up_insert(src->globals, x0_key, src_x0);
 
 	// Seed a local and a let in src, plus stale entries in dst that must be cleared.
 	RzAbsIntVal *src_loc = val_domain(interp->inst)->val_new_top();
@@ -1335,7 +1338,6 @@ bool test_absint_state_copy(void) {
 
 	// Mismatched globals keys: extra key removed, missing key inserted from src
 	ut64 extra_key = rz_il_var_name_hash("__extra_global");
-	ut64 x0_key = rz_il_var_name_hash("x0");
 	ht_up_insert(dst->globals, extra_key, val_domain(interp->inst)->val_new_top());
 	val_domain(interp->inst)->val_free(dst_x0);
 	ht_up_delete(dst->globals, x0_key);
@@ -1346,13 +1348,14 @@ bool test_absint_state_copy(void) {
 	mu_assert_true(val_domain(interp->inst)->to_concrete_const(dst_x0, &out_bv), "inserted x0 const");
 	mu_assert_eq(rz_bv_to_ut64(&out_bv), 0x42, "inserted x0 value");
 
-	// Copying a clean state back into dst must clear locals/lets and reset globals to top.
+	// Copying a clean state back into dst must clear locals/lets and clear sparse globals to TOP.
 	RzAbsIntState *clean = rz_absint_state_new(interp->inst);
 	mu_assert_notnull(clean, "clean state");
 	rz_absint_state_set_pc_const(clean, 0x20000);
 	mu_assert_true(rz_absint_state_copy(interp->inst, dst, clean), "copy clean state ok");
 	mu_assert_eq(dst->pc, 0x20000, "copied pc");
-	mu_assert_true(val_domain(interp->inst)->is_top(dst_x0), "dst x0 reset to top");
+	mu_assert_null(ht_up_find(dst->globals, x0_key, NULL), "dst x0 cleared to implicit TOP");
+	mu_assert_eq(ht_up_size(dst->globals), 0, "globals cleared on copy");
 	mu_assert_eq(ht_up_size(dst->locals), 0, "locals cleared on copy");
 	mu_assert_eq(ht_up_size(dst->lets), 0, "lets cleared on copy");
 	rz_absint_state_free(interp->inst, clean);

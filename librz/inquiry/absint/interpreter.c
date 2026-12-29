@@ -227,32 +227,55 @@ static void write_var_to_state(RzAbsIntInstance *inst,
 	RzILVarKind kind,
 	ut64 var_id,
 	const RzAbsIntVal *data) {
-	HtUP *ht_vals;
-	switch (kind) {
-	default:
-		rz_warn_if_reached();
-		return;
-	case RZ_IL_VAR_KIND_GLOBAL:
-		ht_vals = astate->globals;
-		break;
-	case RZ_IL_VAR_KIND_LOCAL:
-		ht_vals = astate->locals;
-		break;
-	}
-	RzAbsIntVal *av = ht_up_find(ht_vals, var_id, NULL);
-	if (!av) {
-		if (kind == RZ_IL_VAR_KIND_GLOBAL) {
+	const RzAbsIntValueDomain *dom = val_domain(inst);
+	if (kind == RZ_IL_VAR_KIND_GLOBAL) {
+		if (dom->is_top(data)) {
+			if (ht_up_size(astate->globals)) {
+				RzAbsIntVal *av = ht_up_find(astate->globals, var_id, NULL);
+				if (av) {
+					dom->val_free(av);
+					ht_up_delete(astate->globals, var_id);
+				}
+			}
+			return;
+		}
+		RzAbsIntVal *av = ht_up_size(astate->globals) ? ht_up_find(astate->globals, var_id, NULL) : NULL;
+		if (av) {
+			dom->copy(av, data);
+			return;
+		}
+		if (!ht_up_find(inst->var_name_hashes, var_id, NULL)) {
 			RZ_LOG_WARN("New global variable created: 0x%" PFMT64x "\n", var_id)
 			return;
 		}
-		av = val_domain(inst)->val_new_top();
+		av = dom->val_new_top();
 		if (!av) {
 			rz_warn_if_reached();
 			return;
 		}
-		ht_up_insert(ht_vals, var_id, av);
+		dom->copy(av, data);
+		if (!ht_up_insert(astate->globals, var_id, av)) {
+			dom->val_free(av);
+		}
+		return;
 	}
-	val_domain(inst)->copy(av, data);
+	if (kind != RZ_IL_VAR_KIND_LOCAL) {
+		rz_warn_if_reached();
+		return;
+	}
+	RzAbsIntVal *av = ht_up_find(astate->locals, var_id, NULL);
+	if (!av) {
+		av = dom->val_new_top();
+		if (!av) {
+			rz_warn_if_reached();
+			return;
+		}
+		if (!ht_up_insert(astate->locals, var_id, av)) {
+			dom->val_free(av);
+			return;
+		}
+	}
+	dom->copy(av, data);
 }
 
 static bool read_var_from_state(RzAbsIntInstance *inst,
@@ -260,14 +283,27 @@ static bool read_var_from_state(RzAbsIntInstance *inst,
 	RzILVarKind kind,
 	ut64 var_id,
 	RZ_OUT RzAbsIntVal *data) {
+	const RzAbsIntValueDomain *dom = val_domain(inst);
+	if (kind == RZ_IL_VAR_KIND_GLOBAL) {
+		RzAbsIntVal *av = ht_up_size(astate->globals) ? ht_up_find(astate->globals, var_id, NULL) : NULL;
+		if (av) {
+			dom->copy(data, av);
+			return true;
+		}
+		if (!ht_up_find(inst->var_name_hashes, var_id, NULL)) {
+			// Variable doesn't exist.
+			// This should never happen and is a bug.
+			rz_warn_if_reached();
+			return false;
+		}
+		dom->set_top(data);
+		return true;
+	}
 	HtUP *ht_vals;
 	switch (kind) {
 	default:
 		rz_warn_if_reached();
 		return false;
-	case RZ_IL_VAR_KIND_GLOBAL:
-		ht_vals = astate->globals;
-		break;
 	case RZ_IL_VAR_KIND_LOCAL:
 		ht_vals = astate->locals;
 		break;
@@ -282,7 +318,7 @@ static bool read_var_from_state(RzAbsIntInstance *inst,
 		rz_warn_if_reached();
 		return false;
 	}
-	val_domain(inst)->copy(data, av);
+	dom->copy(data, av);
 	return true;
 }
 
@@ -673,19 +709,11 @@ map_to_top:
 #undef EVAL_SUB_OR_RETURN
 }
 
-static bool eval_call_set_top_cb(void *user, const ut64 k, const void *v) {
-	const RzAbsIntValueDomain *dom = user;
-	if (v) {
-		dom->set_top((RzAbsIntVal *)v);
-	}
-	return true;
-}
-
 static void eval_call(RzAbsIntRunContext *ctx) {
 	// For calls, assume control flow will continue like fallthrough.
 	// But any data that may be modified by the callee must be set to top.
 	// TODO: this should depend on the ABI, some data may be preserved.
-	ht_up_foreach(ctx->astate->globals, eval_call_set_top_cb, (void *)val_domain(ctx->inst));
+	rz_absint_state_clear_globals(ctx->inst, ctx->astate);
 }
 
 // Set every variable \p effect may write to top. Returns false when \p effect
@@ -698,17 +726,24 @@ static bool set_written_vars_to_top(RzAbsIntRunContext *ctx, const RzILOpEffect 
 	bool all = true;
 	switch (effect->code) {
 	case RZ_IL_OP_SET: {
-		HtUP *ht_vals = effect->op.set.is_local ? ctx->astate->locals : ctx->astate->globals;
-		RzAbsIntVal *av = ht_up_find(ht_vals, effect->op.set.hash, NULL);
-		if (av) {
-			val_domain(ctx->inst)->set_top(av);
-		} else if (effect->op.set.is_local) {
-			av = val_domain(ctx->inst)->val_new_top();
-			if (av && !ht_up_insert(ht_vals, effect->op.set.hash, av)) {
-				val_domain(ctx->inst)->val_free(av);
+		if (!effect->op.set.is_local) {
+			if (ht_up_size(ctx->astate->globals)) {
+				RzAbsIntVal *av = ht_up_find(ctx->astate->globals, effect->op.set.hash, NULL);
+				if (av) {
+					val_domain(ctx->inst)->val_free(av);
+					ht_up_delete(ctx->astate->globals, effect->op.set.hash);
+				}
 			}
 		} else {
-			RZ_LOG_WARN("New global variable created: 0x%" PFMT64x "\n", effect->op.set.hash)
+			RzAbsIntVal *av = ht_up_find(ctx->astate->locals, effect->op.set.hash, NULL);
+			if (av) {
+				val_domain(ctx->inst)->set_top(av);
+			} else {
+				av = val_domain(ctx->inst)->val_new_top();
+				if (av && !ht_up_insert(ctx->astate->locals, effect->op.set.hash, av)) {
+					val_domain(ctx->inst)->val_free(av);
+				}
+			}
 		}
 		break;
 	}
