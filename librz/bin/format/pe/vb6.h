@@ -24,7 +24,7 @@ typedef struct {
 	ut16 constants; ///< Entries in the constant pool
 	ut64 paddr;
 	ut64 pool; ///< File offset of the constant pool
-	bool is_fallback; ///< true if name is synthesized (<object>.proc_<N>)
+	bool is_fallback; ///< true if name is synthesized (`<object>.proc_<N>`)
 	char *name;
 } Vb6Procedure;
 
@@ -37,15 +37,53 @@ typedef struct {
 	bool is_iat; ///< true for PE IAT jmp stub, false for Declare DllFunctionCall
 	bool is_dup_import; ///< true if another entry already exported the same Declare import
 	char *dll; ///< Library name
-	char *name; ///< Function name (or Ordinal_<N>)
+	char *name; ///< Function name (or `Ordinal_<N>`)
 } Vb6ExternalApi;
+
+typedef struct {
+	char *name;
+	char *value;
+	ut32 vaddr; ///< VA of string property payload (0 for scalars)
+	ut64 paddr; ///< File offset of string property payload (UT64_MAX for scalars)
+	ut32 size; ///< Serialized byte length
+	bool is_string; ///< true if string property suitable for `iz`
+	bool is_utf16; ///< true for UTF-16LE Tag/Connect strings
+} Vb6FormProp;
+
+typedef struct {
+	char *name;
+	const char *type_name; ///< Intrinsic control class name or `ActiveX`
+	char *prog_id; ///< Hosted ActiveX/UserControl ProgID (`cType == 0xFF`), NULL otherwise
+	ut32 prog_id_va;
+	ut64 prog_id_paddr;
+	ut32 prog_id_size;
+	ut8 ctype; ///< Authoritative `cType` byte
+	ut8 cid; ///< Control ID
+	ut16 depth; ///< Nesting depth in form hierarchy
+	st32 array_index; ///< Control array index, or -1 if not an array member
+	RzVector /*<Vb6FormProp>*/ props;
+} Vb6FormControl;
+
+typedef struct {
+	char *name;
+	const char *type_name; ///< `Form`, `MDIForm`, `UserControl`, `PropertyPage`, `UserDocument`
+	ut8 ctype;
+	ut32 data_va; ///< FormData blob VA
+	ut32 data_size; ///< FormData blob size
+	ut32 object_type; ///< GUITableInfo.dwObjectType
+	RzVector /*<Vb6FormProp>*/ props;
+	RzVector /*<Vb6FormControl>*/ controls;
+} Vb6Form;
 
 typedef struct vb6_project_t {
 	RzVector /*<Vb6Procedure>*/ procedures; ///< Sorted by address, without overlaps
 	RzVector /*<Vb6ExternalApi>*/ externals; ///< Sorted by vaddr (0 = declare-only)
+	RzVector /*<Vb6Form>*/ forms; ///< GUITable FormData descriptors and controls
 	ut32 header; ///< VBHeader
 	ut32 project; ///< ProjectInfo
 	ut32 table; ///< ObjectTable
+	ut32 gui_table; ///< VBHeader.gui_table VA
+	ut16 gui_form_count; ///< VBHeader.form_count
 	ut16 objects;
 	ut16 build; ///< Runtime build
 	ut32 main_desc; ///< ProcDscInfo (P-code) or code VA (native) of Sub Main, 0 if none
@@ -54,6 +92,7 @@ typedef struct vb6_project_t {
 	ut32 control_count; ///< Form/UserControl child controls parsed
 	ut32 event_count; ///< Control event handlers resolved
 	bool is_native; ///< true for native-compiled VB6 PE32 (ProjectInfo.native_code != 0)
+	bool is_vb5; ///< true when the binary imports msvbvm50.dll (Visual Basic 5)
 	char *name;
 } Vb6Project;
 
@@ -151,5 +190,9 @@ RZ_IPI void vb6_append_imports(RZ_NONNULL const Vb6Project *vb, RZ_NONNULL RzPVe
 RZ_IPI bool vb6_append_symbols(RZ_NONNULL const Vb6Project *vb, RZ_NONNULL RzPVector /*<RzBinSymbol *>*/ *symbols);
 RZ_IPI RZ_OWN RzPVector /*<RzBinClass *>*/ *vb6_build_classes(RZ_NONNULL const Vb6Project *vb);
 RZ_IPI bool vb6_native_main_addr(RZ_NONNULL const Vb6Project *vb, RZ_NONNULL RZ_OUT ut64 *vaddr, RZ_NONNULL RZ_OUT ut64 *paddr);
+RZ_IPI void vb6_form_fini(void *elem, void *user);
+RZ_IPI void vb6_read_gui_table(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNULL RzBuffer *b, RZ_NONNULL Vb6Project *vb);
+RZ_IPI void vb6_gui_structure_populate(RZ_NONNULL const Vb6Project *vb, RZ_NONNULL RzStructuredData *map);
+RZ_IPI void vb6_append_form_strings(RZ_NONNULL const Vb6Project *vb, RZ_NONNULL RzPVector /*<RzBinString *>*/ *out);
 
 #endif
