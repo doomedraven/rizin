@@ -20,7 +20,7 @@ LEAD_BASE = 0xFA
 LAST_TABLE_END = 0x47
 
 TYPES = {
-    "bos": "NOP",
+    "bos": "NULL",
     "load_lit": "PUSH",
     "convert": "CAST",
     "compare": "CMP",

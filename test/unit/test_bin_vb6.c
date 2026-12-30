@@ -3,6 +3,7 @@
 
 #include <rz_analysis.h>
 #include <rz_bin.h>
+#include <rz_core.h>
 #include <rz_io.h>
 #include <rz_util.h>
 #include "minunit.h"
@@ -910,11 +911,227 @@ static bool test_vb6_native_pe_metadata(void) {
 	mu_end;
 }
 
+static void write_bstr_ascii(ut8 *img, ut32 data_rel, const char *s) {
+	ut32 len = (ut32)strlen(s);
+	w32(img, DATA_OFF + data_rel - 4, len * 2);
+	for (ut32 i = 0; i < len; i++) {
+		w16(img, DATA_OFF + data_rel + i * 2, (ut8)s[i]);
+	}
+	w16(img, DATA_OFF + data_rel + len * 2, 0);
+}
+
+static bool has_string(const RzPVector *strings, const char *needle) {
+	if (!strings) {
+		return false;
+	}
+	void **it;
+	rz_pvector_foreach (strings, it) {
+		const RzBinString *s = *it;
+		if (s->string && RZ_STR_EQ(s->string, needle)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool test_vb6_bos_aa_and_multiline_bstr(void) {
+	ut8 *img = make_base_pe32(DATA_PTR(0x000), NULL);
+	mu_assert_notnull(img, "alloc image");
+
+	// VBHeader at DATA+0x000
+	memcpy(img + DATA_OFF + 0x000, "VB5!", 4);
+	w16(img, DATA_OFF + 0x004, 8176);
+	w32(img, DATA_OFF + 0x02c, TEXT_PTR(0x20)); // sub_main thunk
+	w32(img, DATA_OFF + 0x030, DATA_PTR(0x080)); // project_info
+
+	// ProjectInfo at DATA+0x080 (P-code)
+	w32(img, DATA_OFF + 0x080 + 0x04, DATA_PTR(0x300));
+	w32(img, DATA_OFF + 0x080 + 0x20, 0);
+
+	// ObjectTable at DATA+0x300
+	w16(img, DATA_OFF + 0x300 + 0x2a, 1);
+	w32(img, DATA_OFF + 0x300 + 0x30, DATA_PTR(0x360));
+	w32(img, DATA_OFF + 0x300 + 0x40, DATA_PTR(0x480));
+
+	// PublicObjectDescriptor at DATA+0x360
+	w32(img, DATA_OFF + 0x360 + 0x00, DATA_PTR(0x3a0));
+	w32(img, DATA_OFF + 0x360 + 0x18, DATA_PTR(0x490));
+	w32(img, DATA_OFF + 0x360 + 0x1c, 1);
+	w32(img, DATA_OFF + 0x360 + 0x28, 0x18001);
+
+	// ObjectInfo at DATA+0x3a0
+	w32(img, DATA_OFF + 0x3a0 + 0x04, DATA_PTR(0x300));
+	w32(img, DATA_OFF + 0x3a0 + 0x18, DATA_PTR(0x360));
+	w16(img, DATA_OFF + 0x3a0 + 0x20, 1);
+	w32(img, DATA_OFF + 0x3a0 + 0x24, DATA_PTR(0x400));
+	w16(img, DATA_OFF + 0x3a0 + 0x28, 2); // 2 constant pool BSTRs
+	w32(img, DATA_OFF + 0x3a0 + 0x34, DATA_PTR(0x420));
+
+	wstr(img, DATA_OFF + 0x480, "BosTest");
+	wstr(img, DATA_OFF + 0x490, "Module1");
+
+	// Multi-line BSTR with \r, \n, \t (accepted) and control-char BSTR (rejected)
+	write_bstr_ascii(img, 0x504, "line1\r\nline2\tcol");
+	write_bstr_ascii(img, 0x544, "bad\x01str");
+	w32(img, DATA_OFF + 0x420 + 0, DATA_PTR(0x504));
+	w32(img, DATA_OFF + 0x420 + 4, DATA_PTR(0x544));
+
+	// Sub Main starts with LargeBos (0x00 0x04), followed by LitStr pool[0], LargeBos, ExitProc
+	const ut8 pcode[] = {
+		0x00,
+		0x04, // LargeBos 0x4
+		0x1b,
+		0x00,
+		0x00, // LitStr pool[0x0]
+		0x02,
+		0x08, // LargeBos 0x8
+		0x14, // ExitProc
+	};
+	ut32 proc_va = TEXT_PTR(0x40);
+	ut32 proc_dsc_va = proc_va + sizeof(pcode);
+	write_pcode_proc(img, 0x40, pcode, sizeof(pcode), DATA_PTR(0x3a0));
+	w32(img, DATA_OFF + 0x400, proc_dsc_va);
+
+	// Sub Main thunk at .text+0x20: `mov edx, proc_dsc_va; mov ecx, ...; jmp ...`
+	img[TEXT_OFF + 0x20] = 0xba;
+	w32(img, TEXT_OFF + 0x21, proc_dsc_va);
+	img[TEXT_OFF + 0x25] = 0xb9;
+	w32(img, TEXT_OFF + 0x26, 0);
+	img[TEXT_OFF + 0x2a] = 0xe9;
+	w32(img, TEXT_OFF + 0x2b, 0);
+
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "core");
+	RzCoreFile *cf = rz_core_file_open(core, "malloc://0x1000", RZ_PERM_RWX, 0);
+	mu_assert_notnull(cf, "open malloc");
+	mu_assert_eq(rz_io_fd_write_at(core->io, cf->fd, 0, img, IMG_SIZE), IMG_SIZE, "write image");
+	mu_assert_true(rz_core_bin_load(core, NULL, UT64_MAX), "load vb6");
+
+	RzBinFile *bf = rz_bin_cur(core->bin);
+	mu_assert_notnull(bf, "cur bf");
+	mu_assert_streq(bf->o->plugin->name, "vb6", "vb6 plugin");
+
+	// Multi-line BSTR preserved, control-char BSTR still rejected
+	const RzPVector *strings = rz_bin_object_get_strings(bf->o);
+	mu_assert_true(has_string(strings, "line1\r\nline2\tcol"), "multi-line BSTR preserved");
+	mu_assert_false(has_string(strings, "bad\x01str"), "control-char BSTR rejected");
+
+	// aa with default analysis.nopskip=true must keep full function at proc_va
+	mu_assert_true(rz_analysis_get_options(core->analysis)->nopskip, "nopskip enabled by default");
+	rz_core_analysis_all(core);
+	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, proc_va);
+	mu_assert_notnull(fcn, "function stays at LargeBos entry");
+	mu_assert_eq(rz_analysis_function_linear_size(fcn), sizeof(pcode), "function not truncated to 2 bytes");
+	mu_assert_eq(rz_analysis_function_list_size(core->analysis), 1, "function not split into separate fcn.*");
+
+	rz_core_free(core);
+	free(img);
+	mu_end;
+}
+
+static bool test_vb6_dll_custom_dllmain(void) {
+	ut8 *img = make_base_pe32(DATA_PTR(0x000), NULL);
+	mu_assert_notnull(img, "alloc image");
+
+	// Mark PE as DLL with custom/patched DllMain (push ebp; mov ebp, esp; xor eax, eax; ret 0xc)
+	w16(img, 0x96, 0x2102); // PE_IMAGE_FILE_DLL | Executable | 32-bit
+	const ut8 custom_dllmain[] = { 0x55, 0x8b, 0xec, 0x33, 0xc0, 0xc2, 0x0c, 0x00 };
+	memcpy(img + TEXT_OFF + 0x00, custom_dllmain, sizeof(custom_dllmain));
+
+	// Export directory at DATA+0x700 -> 1 export pointing to COM export stub at .text+0x10
+	w32(img, 0x98 + 0x60 + 0, DATA_RVA + 0x700); // Export Directory RVA
+	w32(img, 0x98 + 0x60 + 4, 40); // Size
+	w32(img, DATA_OFF + 0x700 + 20, 1); // NumberOfFunctions
+	w32(img, DATA_OFF + 0x700 + 28, DATA_RVA + 0x740); // AddressOfFunctions
+	w32(img, DATA_OFF + 0x740, TEXT_RVA + 0x10); // Export[0] RVA
+
+	// COM export stub at .text+0x10: pop eax; push <VBHeader>; push eax; jmp rel32
+	img[TEXT_OFF + 0x10] = 0x58;
+	img[TEXT_OFF + 0x11] = 0x68;
+	w32(img, TEXT_OFF + 0x12, DATA_PTR(0x000));
+	img[TEXT_OFF + 0x16] = 0x50;
+	img[TEXT_OFF + 0x17] = 0xe9;
+	w32(img, TEXT_OFF + 0x18, 0);
+
+	// VBHeader + ProjectInfo + ObjectTable + 1 P-code procedure
+	memcpy(img + DATA_OFF + 0x000, "VB5!", 4);
+	w16(img, DATA_OFF + 0x004, 8176);
+	w32(img, DATA_OFF + 0x030, DATA_PTR(0x080));
+	w32(img, DATA_OFF + 0x080 + 0x04, DATA_PTR(0x300));
+	w32(img, DATA_OFF + 0x080 + 0x20, 0); // P-code
+	w16(img, DATA_OFF + 0x300 + 0x2a, 1);
+	w32(img, DATA_OFF + 0x300 + 0x30, DATA_PTR(0x360));
+	w32(img, DATA_OFF + 0x300 + 0x40, DATA_PTR(0x480));
+	w32(img, DATA_OFF + 0x360 + 0x00, DATA_PTR(0x3a0));
+	w32(img, DATA_OFF + 0x360 + 0x18, DATA_PTR(0x490));
+	w32(img, DATA_OFF + 0x360 + 0x1c, 1);
+	w32(img, DATA_OFF + 0x360 + 0x28, 0x18003); // COM class
+	w32(img, DATA_OFF + 0x3a0 + 0x04, DATA_PTR(0x300));
+	w32(img, DATA_OFF + 0x3a0 + 0x18, DATA_PTR(0x360));
+	w16(img, DATA_OFF + 0x3a0 + 0x20, 1);
+	w32(img, DATA_OFF + 0x3a0 + 0x24, DATA_PTR(0x400));
+	wstr(img, DATA_OFF + 0x480, "CustomDll");
+	wstr(img, DATA_OFF + 0x490, "Class1");
+
+	const ut8 pcode[] = { 0x13 }; // ExitProcHresult
+	write_pcode_proc(img, 0x40, pcode, sizeof(pcode), DATA_PTR(0x3a0));
+	w32(img, DATA_OFF + 0x400, TEXT_PTR(0x40) + sizeof(pcode));
+
+	RzBin *bin = rz_bin_new();
+	RzIO *io = rz_io_new();
+	rz_io_bind(io, &bin->iob);
+	RzBuffer *buf = rz_buf_new_with_bytes(img, IMG_SIZE);
+	RzBinOptions opt;
+	rz_bin_options_init(&opt, -1, UT64_MAX, 0, false);
+	opt.filename = "custom_dllmain.ocx";
+	RzBinFile *bf = rz_bin_open_buf(bin, buf, &opt);
+	mu_assert_notnull(bf, "open P-code DLL with custom DllMain");
+	mu_assert_streq(bf->o->plugin->name, "vb6", "P-code DLL detected via COM export fallback");
+
+	// Native-compiled DLL with custom DllMain also exposes VB6 metadata under pe
+	rz_bin_file_delete(bin, bf);
+	rz_buf_free(buf);
+	w32(img, DATA_OFF + 0x080 + 0x20, DATA_PTR(0x600)); // native_code != 0
+	buf = rz_buf_new_with_bytes(img, IMG_SIZE);
+	bf = rz_bin_open_buf(bin, buf, &opt);
+	mu_assert_notnull(bf, "open native DLL with custom DllMain");
+	mu_assert_streq(bf->o->plugin->name, "pe", "native DLL stays pe");
+	RzStructuredData *sd = bf->o->plugin->bin_structure(bf);
+	mu_assert_notnull(sd, "native DLL bin_structure");
+	char *yaml = rz_structured_data_to_yaml(sd);
+	mu_assert_notnull(yaml, "yaml");
+	mu_assert_notnull(strstr(yaml, "ProjectName: \"CustomDll\""), "native DLL VB6 metadata loaded");
+	free(yaml);
+	rz_structured_data_free(sd);
+
+	// Negative test: non-VB6 DLL (no VB5! magic) with custom DllMain stays plain pe without VB6 metadata
+	rz_bin_file_delete(bin, bf);
+	rz_buf_free(buf);
+	memset(img + DATA_OFF + 0x000, 0, 4);
+	buf = rz_buf_new_with_bytes(img, IMG_SIZE);
+	bf = rz_bin_open_buf(bin, buf, &opt);
+	mu_assert_notnull(bf, "open plain DLL");
+	mu_assert_streq(bf->o->plugin->name, "pe", "plain DLL stays pe");
+	sd = bf->o->plugin->bin_structure(bf);
+	yaml = rz_structured_data_to_yaml(sd);
+	mu_assert_null(strstr(yaml, "VB6:"), "no VB6 header on plain DLL");
+	free(yaml);
+	rz_structured_data_free(sd);
+
+	rz_buf_free(buf);
+	rz_bin_free(bin);
+	rz_io_free(io);
+	free(img);
+	mu_end;
+}
+
 int all_tests(void) {
 	mu_run_test(test_vb6_pcode_external_apis);
 	mu_run_test(test_vb6_pcode_controls_and_events);
 	mu_run_test(test_vb6_external_api_malformed);
 	mu_run_test(test_vb6_native_pe_metadata);
+	mu_run_test(test_vb6_bos_aa_and_multiline_bstr);
+	mu_run_test(test_vb6_dll_custom_dllmain);
 	return tests_passed != tests_run;
 }
 

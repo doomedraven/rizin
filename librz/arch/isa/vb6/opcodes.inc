@@ -8,9 +8,9 @@
 // https://github.com/ATRAPSLLC/visualbasic-rs/blob/638ab384fa2ed395b2eb827ae89adfd4e6417e49/data/opcodes.csv
 // clang-format off
 	{ // Primary
-		/* 00 */ OP("LargeBos", NOP, "1"),
+		/* 00 */ OP("LargeBos", NULL, "1"),
 		/* 01 */ { 0 },
-		/* 02 */ OP("LargeBos", NOP, "1"),
+		/* 02 */ OP("LargeBos", NULL, "1"),
 		/* 03 */ { 0 },
 		/* 04 */ OP("FLdRfVar", LOAD, "a"),
 		/* 05 */ OP("ImpAdLdRf", LOAD, "c"),
@@ -720,7 +720,7 @@
 		/* c1 */ OP("Error", TRAP, ""),
 		/* c2 */ OP("Stop", TRAP, ""),
 		/* c3 */ OP("Erase", UNK, ""),
-		/* c4 */ OP("LargeBos", NOP, "1"),
+		/* c4 */ OP("LargeBos", NULL, "1"),
 		/* c5 */ { 0 },
 		/* c6 */ { 0 },
 		/* c7 */ { 0 },
@@ -1326,7 +1326,7 @@
 		/* 19 */ OP("PutRecOwn4", IO, "s"),
 		/* 1a */ OP("LitI2_Byte", PUSH, "1"),
 		/* 1b */ OP("CBoolVarNull", CAST, ""),
-		/* 1c */ OP("LargeBos", NOP, "1"),
+		/* 1c */ OP("LargeBos", NULL, "1"),
 		/* 1d */ { 0 },
 		/* 1e */ OP("ImpAdCallNonVirt", UCALL, "x2"),
 		/* 1f */ { 0 },

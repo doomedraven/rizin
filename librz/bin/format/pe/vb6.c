@@ -56,6 +56,10 @@
 #define VB6_DLLFUNC_UNCACHED_SIZE     12
 #define VB6_FORM_EVENT_LOAD           6
 #define VB6_FORM_EVENT_INITIALIZE     23
+#define VB6_EXPORT_DIR_SIZE           40
+#define VB6_EXPORT_NUM_FUNCS_OFF      20
+#define VB6_EXPORT_ADDR_FUNCS_OFF     28
+#define VB6_EXPORT_STUB_SIZE          8
 
 /// VBHeader up to the project name offset
 typedef struct {
@@ -573,21 +577,6 @@ static bool exe_entry_stub(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNULL RzBu
 		in_section(pe, va, start, offset);
 }
 
-/// `pop edx; push <imm32>; push <imm32>` of DllMain
-static bool dll_entry_stub(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNULL RzBuffer *b, ut64 va) {
-	ut64 start = vb6_paddr(pe, va, 1);
-	ut64 offset = start;
-	ut8 pop, push[2];
-	ut32 values[RZ_ARRAY_SIZE(push)];
-	return start != UT64_MAX &&
-		rz_buf_read8_offset(b, &offset, &pop) && pop == VB6_X86_POP_EDX &&
-		rz_buf_read8_offset(b, &offset, &push[0]) && push[0] == VB6_X86_PUSH_IMM32 &&
-		rz_buf_read_le32_offset(b, &offset, &values[0]) &&
-		rz_buf_read8_offset(b, &offset, &push[1]) && push[1] == VB6_X86_PUSH_IMM32 &&
-		rz_buf_read_le32_offset(b, &offset, &values[1]) &&
-		in_section(pe, va, start, offset);
-}
-
 /// DllCanUnloadNow and the other COM exports: `pop eax; push <VBHeader>; push eax; jmp <runtime>`
 static bool export_stub(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNULL RzBuffer *b, ut64 va, RZ_NONNULL RZ_OUT ut32 *header) {
 	ut64 start = vb6_paddr(pe, va, 1);
@@ -640,13 +629,13 @@ static bool imports_runtime(RZ_NONNULL const PeObj *pe) {
 static bool read_project(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNULL RzBuffer *b, RZ_NONNULL RZ_OUT Vb6Project *vb, bool want_native) {
 	ut64 entry = (ut64)pe->optional_header->ImageBase + pe->optional_header->AddressOfEntryPoint;
 	Vb6Header header;
-	if (exe_entry_stub(pe, b, entry, &vb->header)) {
-		if (!read_header(pe, b, vb->header, &header)) {
-			return false;
-		}
-	} else if ((pe->nt_headers->file_header.Characteristics & PE_IMAGE_FILE_DLL) && dll_entry_stub(pe, b, entry)) {
+	bool has_header = exe_entry_stub(pe, b, entry, &vb->header) &&
+		read_header(pe, b, vb->header, &header);
+	if (!has_header && (pe->nt_headers->file_header.Characteristics & PE_IMAGE_FILE_DLL)) {
 		vb->header = dll_header(pe, b, &header);
-	} else {
+		has_header = vb->header != 0;
+	}
+	if (!has_header) {
 		return false;
 	}
 	Vb6ProjectInfo project;
@@ -1742,6 +1731,63 @@ static ut64 raw_paddr(RZ_BORROW RZ_NONNULL RzBuffer *b, RZ_NONNULL const Vb6RawI
 	return UT64_MAX;
 }
 
+/** \brief Check COM export stubs of a PE32 DLL/OCX when DllMain is custom or patched. */
+static bool raw_dll_export_stub(RZ_BORROW RZ_NONNULL RzBuffer *b, RZ_NONNULL const Vb6RawImage *img) {
+	const PE_(image_optional_header) *opt = &img->nt.optional_header;
+	const size_t dir_off = sizeof(*opt) - sizeof(opt->DataDirectory);
+	const bool has_export_dir = opt->NumberOfRvaAndSizes > PE_IMAGE_DIRECTORY_ENTRY_EXPORT ||
+		img->nt.file_header.SizeOfOptionalHeader >= dir_off + sizeof(PE_(image_data_directory));
+	if (!has_export_dir) {
+		return false;
+	}
+	ut32 exp_rva = opt->DataDirectory[PE_IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress;
+	if (!exp_rva || exp_rva > UT32_MAX - opt->ImageBase) {
+		return false;
+	}
+	ut64 exp_off = raw_paddr(b, img, (ut64)opt->ImageBase + exp_rva, VB6_EXPORT_DIR_SIZE);
+	if (exp_off == UT64_MAX) {
+		return false;
+	}
+	ut32 num_funcs = 0;
+	ut32 addr_funcs = 0;
+	ut64 off = exp_off + VB6_EXPORT_NUM_FUNCS_OFF;
+	if (!rz_buf_read_le32_offset(b, &off, &num_funcs) || !num_funcs || num_funcs > UT16_MAX) {
+		return false;
+	}
+	off = exp_off + VB6_EXPORT_ADDR_FUNCS_OFF;
+	if (!rz_buf_read_le32_offset(b, &off, &addr_funcs) || !addr_funcs || addr_funcs > UT32_MAX - opt->ImageBase) {
+		return false;
+	}
+	ut64 tbl_off = raw_paddr(b, img, (ut64)opt->ImageBase + addr_funcs, (ut64)num_funcs * sizeof(ut32));
+	if (tbl_off == UT64_MAX) {
+		return false;
+	}
+	for (ut32 i = 0; i < num_funcs; i++) {
+		ut32 fn_rva = 0;
+		if (!rz_buf_read_le32_offset(b, &tbl_off, &fn_rva) || !fn_rva || fn_rva > UT32_MAX - opt->ImageBase) {
+			continue;
+		}
+		ut64 stub_off = raw_paddr(b, img, (ut64)opt->ImageBase + fn_rva, VB6_EXPORT_STUB_SIZE);
+		if (stub_off == UT64_MAX) {
+			continue;
+		}
+		ut8 stub[VB6_EXPORT_STUB_SIZE];
+		if (!rz_buf_read_offset(b, &stub_off, stub, sizeof(stub)) ||
+			stub[0] != VB6_X86_POP_EAX || stub[1] != VB6_X86_PUSH_IMM32 ||
+			stub[6] != VB6_X86_PUSH_EAX || stub[7] != VB6_X86_JMP_REL32) {
+			continue;
+		}
+		ut32 header = rz_read_le32(stub + 2);
+		ut8 magic[sizeof(VB6_MAGIC) - 1];
+		ut64 hdr_off = raw_paddr(b, img, header, sizeof(magic));
+		if (hdr_off != UT64_MAX && rz_buf_read_offset(b, &hdr_off, magic, sizeof(magic)) &&
+			!memcmp(magic, VB6_MAGIC, sizeof(magic))) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /**
  * \brief Tell whether the entry point of an i386 PE32 image is a VB6 startup stub.
  *
@@ -1750,6 +1796,9 @@ static ut64 raw_paddr(RZ_BORROW RZ_NONNULL RzBuffer *b, RZ_NONNULL const Vb6RawI
  */
 static bool raw_startup_stub(RZ_BORROW RZ_NONNULL RzBuffer *b) {
 	Vb6RawImage img = { .size = rz_buf_size(b) };
+	if (img.size == UT64_MAX) {
+		return false;
+	}
 	ut8 dos[PE_SIGNATURE_SIZE];
 	ut32 lfanew;
 	ut64 offset = 0;
@@ -1764,27 +1813,33 @@ static bool raw_startup_stub(RZ_BORROW RZ_NONNULL RzBuffer *b) {
 	if (!PE_(read_nt_headers)(b, &offset, &img.nt) ||
 		img.nt.Signature != rz_read_le32((const ut8 *)VB6_NT_MAGIC) ||
 		img.nt.file_header.Machine != PE_IMAGE_FILE_MACHINE_I386 ||
+		img.nt.file_header.NumberOfSections > VB6_PE_MAX_SECTIONS ||
 		img.nt.optional_header.Magic != PE_IMAGE_FILE_TYPE_PE32) {
 		return false;
 	}
 	img.sections = (ut64)lfanew + PE_NT_SIGNATURE_FIELD_SIZE + PE_IMAGE_SIZEOF_FILE_HEADER +
 		img.nt.file_header.SizeOfOptionalHeader;
-	offset = raw_paddr(b, &img, img.nt.optional_header.ImageBase + img.nt.optional_header.AddressOfEntryPoint, 1);
+	offset = raw_paddr(b, &img, (ut64)img.nt.optional_header.ImageBase + img.nt.optional_header.AddressOfEntryPoint, 1);
 	ut8 op;
 	ut32 header;
 	ut8 magic[sizeof(VB6_MAGIC) - 1];
-	if (offset == UT64_MAX || !rz_buf_read8_offset(b, &offset, &op)) {
-		return false;
+	if (offset != UT64_MAX && rz_buf_read8_offset(b, &offset, &op)) {
+		if (op == VB6_X86_POP_EDX && (img.nt.file_header.Characteristics & PE_IMAGE_FILE_DLL)) {
+			// A DLL passes the VBHeader through its exports.
+			return true;
+		}
+		if (op == VB6_X86_PUSH_IMM32 && rz_buf_read_le32_offset(b, &offset, &header)) {
+			ut64 hdr_off = raw_paddr(b, &img, header, sizeof(magic));
+			if (hdr_off != UT64_MAX && rz_buf_read_offset(b, &hdr_off, magic, sizeof(magic)) &&
+				!memcmp(magic, VB6_MAGIC, sizeof(magic))) {
+				return true;
+			}
+		}
 	}
-	if (op == VB6_X86_POP_EDX) {
-		// A DLL passes the VBHeader through its exports.
-		return img.nt.file_header.Characteristics & PE_IMAGE_FILE_DLL;
+	if (img.nt.file_header.Characteristics & PE_IMAGE_FILE_DLL) {
+		return raw_dll_export_stub(b, &img);
 	}
-	offset = op == VB6_X86_PUSH_IMM32 && rz_buf_read_le32_offset(b, &offset, &header)
-		? raw_paddr(b, &img, header, sizeof(magic))
-		: UT64_MAX;
-	return offset != UT64_MAX && rz_buf_read_offset(b, &offset, magic, sizeof(magic)) &&
-		!memcmp(magic, VB6_MAGIC, sizeof(magic));
+	return false;
 }
 
 /**
@@ -1821,12 +1876,12 @@ RZ_IPI void vb6_free(RZ_NULLABLE RZ_OWN Vb6Project *vb) {
 	free(vb);
 }
 
-/// String literals have no control characters, and the whole literal must decode.
+/// String literals allow tabs and line breaks, and the whole literal must decode.
 static bool is_literal(RZ_NONNULL const ut8 *raw, ut32 bytes) {
 	for (ut32 i = 0; i < bytes;) {
 		RzCodePoint ch;
 		size_t n = rz_utf16le_decode(raw + i, bytes - i, &ch, true);
-		if (!n || (!rz_unicode_code_point_is_printable(ch) && ch != '\t')) {
+		if (!n || (!rz_unicode_code_point_is_printable(ch) && ch != '\t' && ch != '\r' && ch != '\n')) {
 			return false;
 		}
 		i += n;
