@@ -1,0 +1,35 @@
+NAME=VB6 RzIL lifting on branch.exe
+FILE=bins/vb6/branch.exe
+CMDS=<<EOF
+aoi 6 @ 0x401040
+EOF
+EXPECT=<<EOF
+0x401040 (seq (set esp (- (var esp) (bv 32 0x4))) (storew 0 (var esp) (bv 32 0x1)))
+0x401042 (seq (set c (loadw 0 32 (var esp))) (set esp (+ (var esp) (bv 32 0x4))) (branch (is_zero (cast 16 false (var c))) (jmp (bv 32 0x40104d)) nop))
+0x401045 (seq (set esp (- (var esp) (bv 32 0x4))) (storew 0 (var esp) (bv 32 0x40104a)) (jmp (bv 32 0x401090)))
+0x40104a (jmp (bv 32 0x40104f))
+0x40104d nop
+0x40104f (seq (set eax (loadw 0 32 (- (var ebp) (bv 32 0x88)))) (set ret (loadw 0 32 (var esp))) (set esp (+ (var esp) (bv 32 0x4))) (jmp (var ret)))
+EOF
+RUN
+
+NAME=VB6 RzIL VM emulation of arithmetic, comparison, branch and frame store
+FILE=malloc://64
+CMDS=<<EOF
+e asm.arch=vb6
+e analysis.arch=vb6
+e asm.bits=32
+wx f40af414aaf41ec71c1300f42a70fcff1e1800f40070fcfffcc8 @ 0x0
+ar esi=0x0
+ar esp=0x3c
+ar ebp=0x30
+aezi
+aezs 9
+pxw 4 @ 0x2c
+ar esi
+EOF
+EXPECT=<<EOF
+0x0000002c  0x0000002a                                   *...
+esi = 0x00000018
+EOF
+RUN
