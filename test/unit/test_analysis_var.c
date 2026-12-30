@@ -1190,6 +1190,10 @@ static bool test_rz_analysis_rarg_ctx(void) {
 	rz_analysis_op_fini(&op);
 
 	// ucomisd xmm0, xmm0 (66 0f 2e c0) must still set SIMD|CMP and populate operands without ESIL mask
+	mu_assert_true(rz_analysis_cc_set(core->analysis, "rax amd64_sse(rdi, rsi, rdx, rcx, r8, r9, xmm0)"), "set amd64_sse cc");
+	rz_analysis_function_set_cc(core->analysis, fcn, "amd64_sse");
+	rz_analysis_rarg_ctx_fini(&ctx);
+	rz_analysis_rarg_ctx_init(core->analysis, fcn, &ctx);
 	const ut8 ucomisd_xmm0[] = { 0x66, 0x0f, 0x2e, 0xc0 };
 	rz_analysis_op_init(&op);
 	mu_assert_eq(rz_analysis_op(core->analysis, &op, 0x106, ucomisd_xmm0, sizeof(ucomisd_xmm0), RZ_ANALYSIS_OP_MASK_VAL), 4, "decode ucomisd xmm0");
