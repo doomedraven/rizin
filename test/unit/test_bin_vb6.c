@@ -1368,6 +1368,157 @@ static bool test_vb6_gui_table_malformed(void) {
 	mu_end;
 }
 
+static bool test_vb5_pcode_and_native(void) {
+	ut32 iat_msgbox = 0;
+	ut8 *img = make_base_pe32(DATA_PTR(0x000), &iat_msgbox);
+	mu_assert_notnull(img, "alloc image");
+	// Switch imported runtime DLL from MSVBVM60.DLL to MSVBVM50.DLL (same 12-char length).
+	wstr(img, DATA_OFF + 0x860, "MSVBVM50.DLL");
+
+	// VBHeader at DATA+0x000 with VB5 runtime_build (4395 = VB5 SP3) and 1 form
+	memcpy(img + DATA_OFF + 0x000, "VB5!", 4);
+	w16(img, DATA_OFF + 0x004, 4395);
+	w32(img, DATA_OFF + 0x02c, TEXT_PTR(0x040)); // sub_main
+	w32(img, DATA_OFF + 0x030, DATA_PTR(0x080)); // ProjectInfo
+	w16(img, DATA_OFF + 0x044, 1); // form_count
+	w32(img, DATA_OFF + 0x04c, DATA_PTR(0x280)); // gui_table
+
+	// ProjectInfo at DATA+0x080 (P-code: native_code=0)
+	w32(img, DATA_OFF + 0x080 + 0x04, DATA_PTR(0x100)); // ObjectTable
+
+	// ObjectTable at DATA+0x100 (1 object)
+	w16(img, DATA_OFF + 0x100 + 0x2a, 1);
+	w32(img, DATA_OFF + 0x100 + 0x30, DATA_PTR(0x160));
+	w32(img, DATA_OFF + 0x100 + 0x40, DATA_PTR(0x240));
+	wstr(img, DATA_OFF + 0x240, "Vb5Proj");
+
+	// PublicObject at DATA+0x160
+	w32(img, DATA_OFF + 0x160 + 0x00, DATA_PTR(0x1a0));
+	w32(img, DATA_OFF + 0x160 + 0x18, DATA_PTR(0x250));
+	w32(img, DATA_OFF + 0x160 + 0x1c, 1);
+	w32(img, DATA_OFF + 0x160 + 0x28, 0x18001);
+	wstr(img, DATA_OFF + 0x250, "Module1");
+
+	// ObjectInfo at DATA+0x1a0 with constant pool referencing rtcMsgBox IAT jmp stub
+	w32(img, DATA_OFF + 0x1a0 + 0x04, DATA_PTR(0x100));
+	w32(img, DATA_OFF + 0x1a0 + 0x18, DATA_PTR(0x160));
+	w16(img, DATA_OFF + 0x1a0 + 0x20, 1);
+	w32(img, DATA_OFF + 0x1a0 + 0x24, DATA_PTR(0x200));
+	w16(img, DATA_OFF + 0x1a0 + 0x28, 1); // constants = 1
+	w32(img, DATA_OFF + 0x1a0 + 0x34, DATA_PTR(0x220)); // pool
+
+	// IAT jmp stub at TEXT+0x060: jmp dword ptr [iat_msgbox]
+	img[TEXT_OFF + 0x060] = 0xff;
+	img[TEXT_OFF + 0x061] = 0x25;
+	w32(img, TEXT_OFF + 0x062, iat_msgbox);
+	w32(img, DATA_OFF + 0x220, TEXT_PTR(0x060));
+
+	// P-code Sub Main at TEXT+0x080
+	const ut8 pcode[] = { 0xf4, 0x01, 0x14 };
+	write_pcode_proc(img, 0x080, pcode, sizeof(pcode), DATA_PTR(0x1a0));
+	w32(img, DATA_OFF + 0x200, TEXT_PTR(0x080 + sizeof(pcode)));
+	// Sub Main thunk at TEXT+0x040
+	img[TEXT_OFF + 0x040] = 0xba;
+	w32(img, TEXT_OFF + 0x041, TEXT_PTR(0x080 + sizeof(pcode)));
+	img[TEXT_OFF + 0x045] = 0xb9;
+	w32(img, TEXT_OFF + 0x046, 0x66000000);
+	img[TEXT_OFF + 0x04a] = 0xff;
+	img[TEXT_OFF + 0x04b] = 0xe1;
+
+	// Minimal FormData blob at DATA+0x300
+	ut8 *fb = img + DATA_OFF + 0x300;
+	rz_write_le16(fb + 0x00, 0xccff);
+	rz_write_le16(fb + 0x02, 0x0031);
+	size_t fp = 0x61;
+	fp = append_u8(fb, fp, 0);
+	fp = append_u16(fb, fp, 5);
+	memcpy(fb + fp, "FrmV5", 6);
+	fp += 6;
+	fp = append_u8(fb, fp, 13);
+	fp = append_ascii_prop(fb, fp, 1, "VB5 Caption");
+	fp = append_u8(fb, fp, 0xff);
+	fp = append_u8(fb, fp, 0x04);
+	w32(img, DATA_OFF + 0x280 + 0x00, 0x50);
+	w32(img, DATA_OFF + 0x280 + 0x40, (ut32)fp);
+	w32(img, DATA_OFF + 0x280 + 0x48, DATA_PTR(0x300));
+
+	RzBin *bin = rz_bin_new();
+	RzIO *io = rz_io_new();
+	rz_io_bind(io, &bin->iob);
+	RzBuffer *buf = rz_buf_new_with_bytes(img, IMG_SIZE);
+	RzBinOptions opt;
+	rz_bin_options_init(&opt, -1, UT64_MAX, 0, false);
+	opt.filename = "vb5_pcode_test.exe";
+	RzBinFile *bf = rz_bin_open_buf(bin, buf, &opt);
+	mu_assert_notnull(bf, "open vb5 pcode");
+	mu_assert_streq(bf->o->plugin->name, "vb6", "vb6 plugin handles vb5 pcode");
+	const RzBinInfo *info = rz_bin_object_get_info(bf->o);
+	mu_assert_notnull(info, "vb5 pcode info");
+	mu_assert_streq(info->machine, "Visual Basic 5 P-code", "vb5 machine");
+	mu_assert_streq(info->lang, "vb", "vb5 lang");
+	RzStructuredData *sd = bf->o->plugin->bin_structure(bf);
+	mu_assert_notnull(sd, "vb5 pcode structure");
+	char *yaml = rz_structured_data_to_yaml(sd);
+	mu_assert_notnull(strstr(yaml, "ProjectName: \"Vb5Proj\""), "vb5 project name");
+	mu_assert_notnull(strstr(yaml, "Runtime: \"VB5\""), "vb5 runtime marker");
+	mu_assert_notnull(strstr(yaml, "Caption: \"VB5 Caption\""), "vb5 form caption");
+	free(yaml);
+	rz_structured_data_free(sd);
+	const RzPVector *syms = rz_bin_object_get_symbols(bf->o);
+	mu_assert_notnull(find_symbol(syms, "Module1.Main", false), "vb5 Sub Main symbol");
+	const RzBinSymbol *s_msgbox = find_symbol(syms, "rtcMsgBox", true);
+	mu_assert_notnull(s_msgbox, "vb5 IAT thunk symbol");
+	mu_assert_streq(s_msgbox->libname, "MSVBVM50.DLL", "vb5 IAT thunk libname");
+	const RzPVector *strings = rz_bin_object_get_strings(bf->o);
+	mu_assert_notnull(find_string(strings, "VB5 Caption"), "vb5 form string in iz");
+
+	// Switch to VB5 native PE32 (native_code != 0, Sub Main = native code VA)
+	rz_bin_file_delete(bin, bf);
+	rz_buf_free(buf);
+	w32(img, DATA_OFF + 0x080 + 0x20, DATA_PTR(0x260));
+	w32(img, DATA_OFF + 0x02c, TEXT_PTR(0x080));
+	buf = rz_buf_new_with_bytes(img, IMG_SIZE);
+	opt.filename = "vb5_native_test.exe";
+	bf = rz_bin_open_buf(bin, buf, &opt);
+	mu_assert_notnull(bf, "open vb5 native");
+	mu_assert_streq(bf->o->plugin->name, "pe", "pe plugin handles vb5 native");
+	info = rz_bin_object_get_info(bf->o);
+	mu_assert_notnull(info, "vb5 native info");
+	mu_assert_streq(info->lang, "vb", "vb5 native lang");
+	sd = bf->o->plugin->bin_structure(bf);
+	yaml = rz_structured_data_to_yaml(sd);
+	mu_assert_notnull(strstr(yaml, "Runtime: \"VB5\""), "vb5 native runtime marker");
+	mu_assert_notnull(strstr(yaml, "Mode: \"native\""), "vb5 native mode marker");
+	mu_assert_notnull(strstr(yaml, "Caption: \"VB5 Caption\""), "vb5 native form caption");
+	free(yaml);
+	rz_structured_data_free(sd);
+	strings = rz_bin_object_get_strings(bf->o);
+	mu_assert_notnull(find_string(strings, "VB5 Caption"), "vb5 native form string in iz");
+
+	// Negative test: PE importing MSVBVM50.DLL without VB5! header stays plain PE
+	rz_bin_file_delete(bin, bf);
+	rz_buf_free(buf);
+	memcpy(img + DATA_OFF + 0x000, "NOPE", 4);
+	buf = rz_buf_new_with_bytes(img, IMG_SIZE);
+	opt.filename = "vb5_no_header.exe";
+	bf = rz_bin_open_buf(bin, buf, &opt);
+	mu_assert_notnull(bf, "open plain msvbvm50 pe");
+	mu_assert_streq(bf->o->plugin->name, "pe", "plain pe plugin");
+	info = rz_bin_object_get_info(bf->o);
+	mu_assert_streq(info->lang, "vb", "plain msvbvm50 lang");
+	sd = bf->o->plugin->bin_structure(bf);
+	yaml = rz_structured_data_to_yaml(sd);
+	mu_assert_null(strstr(yaml, "VB6:"), "no VB6 header without VB5! magic");
+	free(yaml);
+	rz_structured_data_free(sd);
+
+	rz_buf_free(buf);
+	rz_bin_free(bin);
+	rz_io_free(io);
+	free(img);
+	mu_end;
+}
+
 int all_tests(void) {
 	mu_run_test(test_vb6_pcode_external_apis);
 	mu_run_test(test_vb6_pcode_controls_and_events);
@@ -1375,6 +1526,7 @@ int all_tests(void) {
 	mu_run_test(test_vb6_native_pe_metadata);
 	mu_run_test(test_vb6_gui_table_and_properties);
 	mu_run_test(test_vb6_gui_table_malformed);
+	mu_run_test(test_vb5_pcode_and_native);
 	return tests_passed != tests_run;
 }
 

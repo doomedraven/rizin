@@ -19,6 +19,7 @@
 
 #define VB6_NT_MAGIC    "PE\0\0"
 #define VB6_MAGIC       "VB5!"
+#define VB5_RUNTIME_DLL "msvbvm50.dll"
 #define VB6_RUNTIME_DLL "msvbvm60.dll"
 /// The Windows loader accepts at most 96 PE sections.
 #define VB6_PE_MAX_SECTIONS 96
@@ -622,16 +623,30 @@ static ut32 dll_header(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNULL RzBuffer
 	return header;
 }
 
-static bool imports_runtime(RZ_NONNULL const PeObj *pe) {
+static bool imports_runtime(RZ_NONNULL const PeObj *pe, RZ_NULLABLE RZ_OUT bool *is_vb5) {
 	const RzPVector *libs = PE_(bin_pe_get_libs)(pe);
 	if (!libs) {
 		return false;
 	}
+	bool has_vb5 = false;
 	void **it;
 	rz_pvector_foreach (libs, it) {
-		if (RZ_STR_EQ((const char *)*it, VB6_RUNTIME_DLL)) {
+		const char *lib = *it;
+		if (RZ_STR_EQ(lib, VB6_RUNTIME_DLL)) {
+			if (is_vb5) {
+				*is_vb5 = false;
+			}
 			return true;
 		}
+		if (RZ_STR_EQ(lib, VB5_RUNTIME_DLL)) {
+			has_vb5 = true;
+		}
+	}
+	if (has_vb5) {
+		if (is_vb5) {
+			*is_vb5 = true;
+		}
+		return true;
 	}
 	return false;
 }
@@ -650,15 +665,17 @@ static bool read_project(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNULL RzBuff
 		return false;
 	}
 	Vb6ProjectInfo project;
-	if (!vb->header || !imports_runtime(pe) ||
+	bool is_vb5 = false;
+	if (!vb->header || !imports_runtime(pe, &is_vb5) ||
 		!read_project_info(pe, b, header.project_info, &project)) {
 		return false;
 	}
-	// P-code projects have native_code == 0; native-compiled VB6 binaries have native_code != 0.
+	// P-code projects have native_code == 0; native-compiled VB5/VB6 binaries have native_code != 0.
 	if (want_native ? !project.native_code : project.native_code != 0) {
 		return false;
 	}
 	vb->is_native = want_native;
+	vb->is_vb5 = is_vb5;
 	vb->build = header.runtime_build;
 	vb->project = header.project_info;
 	vb->table = project.object_table;
@@ -1520,7 +1537,7 @@ RZ_IPI RZ_OWN Vb6Project *vb6_new_native(RZ_NONNULL const PeObj *pe, RZ_BORROW R
 	if (!pe->sections || !pe->optional_header || pe->num_sections > VB6_PE_MAX_SECTIONS ||
 		pe->optional_header->Magic != PE_IMAGE_FILE_TYPE_PE32 ||
 		pe->nt_headers->file_header.Machine != PE_IMAGE_FILE_MACHINE_I386 ||
-		!imports_runtime(pe)) {
+		!imports_runtime(pe, NULL)) {
 		return NULL;
 	}
 	Vb6Project project = { 0 };
@@ -1549,6 +1566,9 @@ RZ_IPI void vb6_structure_populate(RZ_NONNULL const Vb6Project *vb, RZ_NONNULL R
 	rz_return_if_fail(vb && map);
 	if (vb->name) {
 		rz_structured_data_map_add_string(map, "ProjectName", vb->name);
+	}
+	if (vb->is_vb5) {
+		rz_structured_data_map_add_string(map, "Runtime", "VB5");
 	}
 	if (vb->is_native) {
 		rz_structured_data_map_add_string(map, "Mode", "native");
