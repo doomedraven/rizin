@@ -180,7 +180,7 @@ static bool test_assemble_roundtrip(void) {
 			rz_asm_op_init(&dec2);
 			int n2 = rz_asm_disassemble(a, &dec2, rz_asm_op_get_buf(&enc), enc.size);
 			mu_assert_eq(n2, enc.size, text1);
-			mu_assert_streq(rz_asm_op_get_asm(&dec2), text1, text1);
+			mu_assert_streq(rz_asm_op_get_asm(&dec2), text1, "round-trip disasm");
 
 			rz_asm_op_fini(&dec2);
 			rz_asm_op_fini(&enc);
