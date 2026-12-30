@@ -179,6 +179,13 @@ jobs:
           repository: rizinorg/rizin-testbins
           path: test/bins
 
+      - name: Overlay pending rizin-testbins#338 (VB6 fixtures)
+        run: |
+          if [ ! -d test/bins/vb6 ]; then
+            git -C test/bins fetch --depth 1 origin refs/pull/338/head
+            git -C test/bins checkout FETCH_HEAD -- vb6
+          fi
+
       - name: Run integration tests
         env:
           ASAN_OPTIONS: ${{ matrix.asan_options }}
@@ -300,6 +307,14 @@ jobs:
           repository: rizinorg/rizin-testbins
           path: test/bins
 
+      - name: Overlay pending rizin-testbins#338 (VB6 fixtures)
+        if: steps.diff.outputs.has_diff == 'true'
+        run: |
+          if [ ! -d test/bins/vb6 ]; then
+            git -C test/bins fetch --depth 1 origin refs/pull/338/head
+            git -C test/bins checkout FETCH_HEAD -- vb6
+          fi
+
       - name: Collect LSan logs
         if: steps.diff.outputs.has_diff == 'true'
         run: |
@@ -398,6 +413,13 @@ jobs:
         with:
           repository: rizinorg/rizin-testbins
           path: test/bins
+
+      - name: Overlay pending rizin-testbins#338 (VB6 fixtures)
+        run: |
+          if [ ! -d test/bins/vb6 ]; then
+            git -C test/bins fetch --depth 1 origin refs/pull/338/head
+            git -C test/bins checkout FETCH_HEAD -- vb6
+          fi
 
       - name: Run integration tests
         run: meson test -C build --suite integration --print-errorlogs --no-rebuild
