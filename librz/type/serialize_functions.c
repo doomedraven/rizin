@@ -113,6 +113,12 @@ static RzCallable *get_callable_type(RzTypeDB *typedb, Sdb *sdb, const char *nam
 	// Optional "noreturn" attribute
 	callable->noret = sdb_bool_get(sdb, rz_strbuf_setf(&key, "func.%s.noreturn", name));
 
+	// Optional "cc" attribute
+	const char *cc = sdb_const_get(sdb, rz_strbuf_setf(&key, "func.%s.cc", name));
+	if (RZ_STR_ISNOTEMPTY(cc)) {
+		callable->cc = rz_str_dup(cc);
+	}
+
 	rz_strbuf_fini(&key);
 	rz_list_free(cache_newly_added);
 	return callable;
@@ -234,6 +240,13 @@ static void save_callable(const RzTypeDB *typedb, Sdb *sdb, const RzCallable *ca
 		char *noreturn_key = rz_str_newf("func.%s.noreturn", cname);
 		sdb_bool_set(sdb, noreturn_key, true);
 		free(noreturn_key);
+	}
+
+	// Optional "cc" attribute
+	if (RZ_STR_ISNOTEMPTY(callable->cc)) {
+		char *cc_key = rz_str_newf("func.%s.cc", cname);
+		sdb_set(sdb, cc_key, callable->cc);
+		free(cc_key);
 	}
 }
 

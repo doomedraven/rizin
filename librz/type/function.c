@@ -318,8 +318,8 @@ RZ_API bool rz_type_func_cc_set(RzTypeDB *typedb, const char *name, const char *
 	if (!callable) {
 		return false;
 	}
-	char *new_cc = rz_str_dup(cc);
-	if (cc && !new_cc) {
+	char *new_cc = RZ_STR_ISNOTEMPTY(cc) ? rz_str_dup(cc) : NULL;
+	if (RZ_STR_ISNOTEMPTY(cc) && !new_cc) {
 		return false;
 	}
 	free(callable->cc);
