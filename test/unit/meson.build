@@ -30,7 +30,7 @@ if get_option('enable_tests')
     'analysis_prelude': [rz_arch_dep, rz_search_dep],
     'analysis_rtti_delphi': all_unit_deps,
     'analysis_var': all_unit_deps,
-    'analysis_vb6': [rz_arch_dep],
+    'analysis_vb6': [rz_arch_dep, rz_core_dep, rz_il_dep, rz_io_dep, rz_reg_dep],
     'analysis_xrefs': [rz_arch_dep],
     'assembler': [rz_arch_dep],
     'annotated_code': [rz_cons_dep, rz_core_dep],

@@ -3,6 +3,7 @@
 
 #include <rz_analysis.h>
 #include "vb6/vb6.h"
+#include "vb6/vb6_il.h"
 
 /** \brief On GoTo and On GoSub use one-based indices. Out-of-range selectors fall through. */
 static void vb6_switch(RZ_NONNULL RzAnalysisOp *op, RZ_NONNULL const Vb6Instruction *insn, ut64 addr) {
@@ -114,6 +115,9 @@ static int vb6_analyze(RzAnalysis *analysis, RzAnalysisOp *op, ut64 addr,
 		vb6_format(&insn, &text);
 		op->mnemonic = rz_strbuf_drain_nofree(&text);
 	}
+	if (mask & RZ_ANALYSIS_OP_MASK_IL) {
+		op->il_op = vb6_il_lift(&insn, addr);
+	}
 	return op->size;
 }
 
@@ -155,4 +159,5 @@ RzAnalysisPlugin rz_analysis_plugin_vb6 = {
 	.op = vb6_analyze,
 	.archinfo = vb6_archinfo,
 	.get_reg_profile = vb6_reg_profile,
+	.il_config = vb6_il_config,
 };
