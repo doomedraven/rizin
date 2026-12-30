@@ -135,7 +135,7 @@ def main():
     print("// clang-format off")
     for ctype, index, kind, name in rows:
         print(f'\tVB6_PROP({ctype}, {index}, {kind}, "{name}"),')
-    print("// clang-format on")
+    print("\t// clang-format on")
 
 
 if __name__ == "__main__":

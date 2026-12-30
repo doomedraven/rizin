@@ -1102,4 +1102,4 @@
 	VB6_PROP(255, 72, BYTE, "CausesValidation"),
 	VB6_PROP(255, 73, FLAG, "DataBindings"),
 	VB6_PROP(255, 74, STR, "ToolTipText"),
-// clang-format on
+	// clang-format on
