@@ -137,6 +137,14 @@ static bool is_printable_utf16(RZ_NONNULL const ut8 *data, size_t bytes) {
 		return false;
 	}
 	for (size_t i = 0; i < bytes;) {
+		if (!data[i + 1] && data[i] < 0x80) {
+			ut8 lo = data[i];
+			if ((lo >= 0x20 && lo < 0x7f) || lo == '\t' || lo == '\r' || lo == '\n') {
+				i += 2;
+				continue;
+			}
+			return false;
+		}
 		RzCodePoint ch;
 		size_t n = rz_utf16le_decode(data + i, bytes - i, &ch, true);
 		if (!n || (!rz_unicode_code_point_is_printable(ch) && ch != '\t' && ch != '\r' && ch != '\n')) {
@@ -863,7 +871,8 @@ RZ_IPI void vb6_append_form_strings(RZ_NONNULL const Vb6Project *vb, RZ_NONNULL 
 	if (rz_vector_empty(&vb->forms)) {
 		return;
 	}
-	HtUP *by_paddr = ht_up_new(NULL, NULL);
+	size_t existing_count = rz_pvector_len(out);
+	HtUP *by_paddr = existing_count ? ht_up_new_size((ut32)RZ_MIN(existing_count, (size_t)UT32_MAX), NULL, NULL) : ht_up_new(NULL, NULL);
 	if (!by_paddr) {
 		return;
 	}

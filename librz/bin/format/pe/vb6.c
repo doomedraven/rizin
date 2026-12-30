@@ -552,9 +552,18 @@ static const Vb6ControlDesc *vb6_control_desc_from_guid(RZ_NONNULL const ut8 gui
 	}
 	// VB6.OLB assigns coclass (base+0), events IID (base+2), and control-array IID (base+3).
 	ut32 base = rz_read_le32(guid) & ~3u;
-	for (size_t i = 0; i < RZ_ARRAY_SIZE(vb6_olb_ctrl_descs); i++) {
-		if (vb6_olb_ctrl_descs[i].base_data1 == base) {
-			return &vb6_olb_ctrl_descs[i];
+	size_t lo = 0;
+	size_t hi = RZ_ARRAY_SIZE(vb6_olb_ctrl_descs);
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+		ut32 cur = vb6_olb_ctrl_descs[mid].base_data1;
+		if (cur == base) {
+			return &vb6_olb_ctrl_descs[mid];
+		}
+		if (cur < base) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
 		}
 	}
 	return NULL;
@@ -762,25 +771,27 @@ static void read_object_controls(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNUL
 		return;
 	}
 	*ctrl_budget -= ctrl_count;
+	HtUP *proc_by_desc = NULL;
+	if (proc_start < proc_end) {
+		proc_by_desc = ht_up_new_size((ut32)(proc_end - proc_start), NULL, NULL);
+		for (size_t pi = proc_start; proc_by_desc && pi < proc_end; pi++) {
+			const Vb6Procedure *proc = rz_vector_index_ptr(&vb->procedures, pi);
+			ht_up_insert(proc_by_desc, (ut64)proc->vaddr + proc->size, (void *)(uintptr_t)(pi + 1));
+		}
+	}
 	for (ut32 c = 0; c < ctrl_count; c++) {
 		ut32 ctrl_va = ctrls_va + c * VB6_CONTROL_INFO_SIZE;
 		ut64 coff = ctrls_off + (ut64)c * VB6_CONTROL_INFO_SIZE;
-		ut16 ctrl_type = 0, ev_count = 0;
-		ut32 inst_off = 0, guid_va = 0, pad0 = 0, pad1 = 0, pad2 = 0, ev_tbl_va = 0, pad3 = 0, name_va = 0;
-		if (!rz_buf_read_le16_offset(b, &coff, &ctrl_type) ||
-			!rz_buf_read_le16_offset(b, &coff, &ev_count) ||
-			!rz_buf_read_le32_offset(b, &coff, &inst_off) ||
-			!rz_buf_read_le32_offset(b, &coff, &guid_va) ||
-			!rz_buf_read_le32_offset(b, &coff, &pad0) ||
-			!rz_buf_read_le32_offset(b, &coff, &pad1) ||
-			!rz_buf_read_le32_offset(b, &coff, &pad2) ||
-			!rz_buf_read_le32_offset(b, &coff, &ev_tbl_va) ||
-			!rz_buf_read_le32_offset(b, &coff, &pad3) ||
-			!rz_buf_read_le32_offset(b, &coff, &name_va)) {
+		ut8 raw_ctrl[VB6_CONTROL_INFO_SIZE];
+		if (!rz_buf_read_offset(b, &coff, raw_ctrl, sizeof(raw_ctrl))) {
 			break;
 		}
+		ut16 ev_count = rz_read_le16(raw_ctrl + 2);
+		ut32 guid_va = rz_read_le32(raw_ctrl + 8);
+		ut32 ev_tbl_va = rz_read_le32(raw_ctrl + 24);
+		ut32 name_va = rz_read_le32(raw_ctrl + 32);
 		vb->control_count++;
-		if (!ev_count || ev_count > VB6_MAX_CONTROL_EVENTS || !ev_tbl_va || proc_start >= proc_end) {
+		if (!ev_count || ev_count > VB6_MAX_CONTROL_EVENTS || !ev_tbl_va || !proc_by_desc) {
 			continue;
 		}
 		ut64 tbl_size = VB6_EVENT_TABLE_HEADER_SIZE + (ut64)ev_count * sizeof(ut32);
@@ -788,12 +799,16 @@ static void read_object_controls(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNUL
 		if (ev_off == UT64_MAX) {
 			continue;
 		}
-		ut32 ev_null = 0, ev_ctrl = 0, ev_obj = 0;
+		ut8 ev_hdr[12];
 		ut64 hoff = ev_off;
-		if (!rz_buf_read_le32_offset(b, &hoff, &ev_null) ||
-			!rz_buf_read_le32_offset(b, &hoff, &ev_ctrl) ||
-			!rz_buf_read_le32_offset(b, &hoff, &ev_obj) ||
-			ev_ctrl != ctrl_va || ev_obj != object->object_info) {
+		if (!rz_buf_read_offset(b, &hoff, ev_hdr, sizeof(ev_hdr)) ||
+			rz_read_le32(ev_hdr + 4) != ctrl_va ||
+			rz_read_le32(ev_hdr + 8) != object->object_info) {
+			continue;
+		}
+		ut32 slots[VB6_MAX_CONTROL_EVENTS];
+		ut64 slots_off = ev_off + VB6_EVENT_TABLE_HEADER_SIZE;
+		if (!rz_buf_read_le32_array_offset(b, &slots_off, slots, ev_count)) {
 			continue;
 		}
 		ut8 guid[VB6_UUID_SIZE];
@@ -801,46 +816,45 @@ static void read_object_controls(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNUL
 			? vb6_control_desc_from_guid(guid)
 			: NULL;
 		char *ctrl_name = vb6_name(pe, b, name_va);
-		ut64 slots_off = ev_off + VB6_EVENT_TABLE_HEADER_SIZE;
 		for (ut16 slot = 0; slot < ev_count; slot++) {
-			ut32 thunk_va = 0;
-			if (!rz_buf_read_le32_offset(b, &slots_off, &thunk_va) || !thunk_va) {
+			ut32 thunk_va = slots[slot];
+			if (!thunk_va) {
 				continue;
 			}
 			ut32 proc_dsc = parse_pcode_event_thunk(pe, b, thunk_va);
 			if (!proc_dsc) {
 				continue;
 			}
-			for (size_t pi = proc_start; pi < proc_end; pi++) {
-				Vb6Procedure *proc = rz_vector_index_ptr(&vb->procedures, pi);
-				if (proc->vaddr + proc->size != proc_dsc) {
-					continue;
+			bool found = false;
+			uintptr_t idx1 = (uintptr_t)ht_up_find(proc_by_desc, proc_dsc, &found);
+			if (!found || !idx1) {
+				continue;
+			}
+			Vb6Procedure *proc = rz_vector_index_ptr(&vb->procedures, idx1 - 1);
+			if (desc && desc->is_form) {
+				if (slot == VB6_FORM_EVENT_LOAD && !vb->form_load_desc) {
+					vb->form_load_desc = proc_dsc;
+				} else if (slot == VB6_FORM_EVENT_INITIALIZE && !*form_init_desc) {
+					*form_init_desc = proc_dsc;
 				}
-				if (desc && desc->is_form) {
-					if (slot == VB6_FORM_EVENT_LOAD && !vb->form_load_desc) {
-						vb->form_load_desc = proc_dsc;
-					} else if (slot == VB6_FORM_EVENT_INITIALIZE && !*form_init_desc) {
-						*form_init_desc = proc_dsc;
-					}
+			}
+			if (proc->is_fallback) {
+				const char *cname = ctrl_name ? ctrl_name : "Control";
+				const char *ename = vb6_event_name(desc, slot);
+				char *renamed = ename
+					? rz_str_newf("%s.%s_%s", obj_name, cname, ename)
+					: rz_str_newf("%s.%s_Event%u", obj_name, cname, slot);
+				if (renamed) {
+					free(proc->name);
+					proc->name = renamed;
+					proc->is_fallback = false;
+					vb->event_count++;
 				}
-				if (proc->is_fallback) {
-					const char *cname = ctrl_name ? ctrl_name : "Control";
-					const char *ename = vb6_event_name(desc, slot);
-					char *renamed = ename
-						? rz_str_newf("%s.%s_%s", obj_name, cname, ename)
-						: rz_str_newf("%s.%s_Event%u", obj_name, cname, slot);
-					if (renamed) {
-						free(proc->name);
-						proc->name = renamed;
-						proc->is_fallback = false;
-						vb->event_count++;
-					}
-				}
-				break;
 			}
 		}
 		free(ctrl_name);
 	}
+	ht_up_free(proc_by_desc);
 }
 
 /** \brief Parse a DllFunctionCall descriptor (CallApiStub) at \p desc_va. */
@@ -891,16 +905,17 @@ static ut32 parse_dllfunc_thunk(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNULL
 	static const ut8 cached_mid[6] = { 0x0b, 0xc0, 0x74, 0x02, 0xff, 0xe0 };
 	static const ut8 call_tail[4] = { 0xff, 0xd0, 0xff, 0xe0 };
 	ut8 stub[VB6_DLLFUNC_THUNK_SIZE];
-	if (vb6_read(pe, b, thunk_va, stub, sizeof(stub)) &&
+	bool has_full = vb6_read(pe, b, thunk_va, stub, sizeof(stub));
+	if (has_full &&
 		stub[0] == VB6_X86_MOV_EAX_MOFFS32 &&
-		!memcmp(stub + 5, cached_mid, sizeof(cached_mid)) &&
 		stub[11] == VB6_X86_PUSH_IMM32 &&
 		stub[16] == VB6_X86_MOV_EAX_IMM32 &&
+		!memcmp(stub + 5, cached_mid, sizeof(cached_mid)) &&
 		!memcmp(stub + 21, call_tail, sizeof(call_tail))) {
 		*stub_size = VB6_DLLFUNC_THUNK_SIZE;
 		return rz_read_le32(stub + 12);
 	}
-	if (vb6_read(pe, b, thunk_va, stub, VB6_DLLFUNC_UNCACHED_SIZE) &&
+	if ((has_full || vb6_read(pe, b, thunk_va, stub, VB6_DLLFUNC_UNCACHED_SIZE)) &&
 		stub[0] == VB6_X86_PUSH_IMM32 &&
 		stub[5] == VB6_X86_MOV_EAX_IMM32 &&
 		!memcmp(stub + 10, call_tail, 2)) {
@@ -1118,24 +1133,32 @@ static void read_native_externals(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNU
 				break;
 			}
 			size_t limit = (size_t)got - VB6_DLLFUNC_THUNK_SIZE;
-			for (size_t i = 0; i <= limit; i++) {
-				if (chunk[i] != VB6_X86_MOV_EAX_MOFFS32 ||
-					memcmp(chunk + i + 5, cached_mid, sizeof(cached_mid)) ||
-					chunk[i + 11] != VB6_X86_PUSH_IMM32 ||
+			const ut8 *scan = chunk;
+			const ut8 *scan_end = chunk + limit + 1;
+			while (scan < scan_end) {
+				const ut8 *hit = memchr(scan, VB6_X86_MOV_EAX_MOFFS32, (size_t)(scan_end - scan));
+				if (!hit) {
+					break;
+				}
+				size_t i = (size_t)(hit - chunk);
+				if (chunk[i + 11] != VB6_X86_PUSH_IMM32 ||
 					chunk[i + 16] != VB6_X86_MOV_EAX_IMM32 ||
+					memcmp(chunk + i + 5, cached_mid, sizeof(cached_mid)) ||
 					memcmp(chunk + i + 21, call_tail, sizeof(call_tail))) {
+					scan = hit + 1;
 					continue;
 				}
 				ut32 desc_va = rz_read_le32(chunk + i + 12);
 				if (!ht_up_find(by_desc, desc_va, NULL)) {
+					scan = hit + 1;
 					continue;
 				}
 				ut64 va64 = base + s->vaddr + pos + i;
-				if (va64 > UT32_MAX || rz_set_u_contains(seen_va, va64)) {
-					continue;
+				if (va64 <= UT32_MAX && !rz_set_u_contains(seen_va, va64)) {
+					rz_set_u_add(seen_va, va64);
+					bind_dllfunc_thunk(vb, by_desc, (ut32)va64, s->paddr + pos + i, VB6_DLLFUNC_THUNK_SIZE, desc_va, NULL);
 				}
-				rz_set_u_add(seen_va, va64);
-				bind_dllfunc_thunk(vb, by_desc, (ut32)va64, s->paddr + pos + i, VB6_DLLFUNC_THUNK_SIZE, desc_va, NULL);
+				scan = hit + VB6_DLLFUNC_THUNK_SIZE;
 			}
 			if (pos + (ut64)got >= to_scan) {
 				break;
@@ -1154,12 +1177,13 @@ cleanup:
 static ut32 parse_native_event_thunk(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNULL RzBuffer *b, ut32 thunk_va) {
 	ut8 stub[VB6_NATIVE_EVENT_THUNK_LONG];
 	ut32 target = 0;
-	if (vb6_read(pe, b, thunk_va, stub, sizeof(stub)) &&
+	bool has_long = vb6_read(pe, b, thunk_va, stub, sizeof(stub));
+	if (has_long &&
 		stub[0] == 0x81 && stub[1] == 0x6c && stub[2] == 0x24 && stub[3] == 0x04 &&
 		stub[8] == VB6_X86_JMP_REL32) {
 		ut32 rel = rz_read_le32(stub + 9);
 		target = thunk_va + VB6_NATIVE_EVENT_THUNK_LONG + rel;
-	} else if (vb6_read(pe, b, thunk_va, stub, VB6_NATIVE_EVENT_THUNK_SHORT) &&
+	} else if ((has_long || vb6_read(pe, b, thunk_va, stub, VB6_NATIVE_EVENT_THUNK_SHORT)) &&
 		stub[0] == 0x83 && stub[1] == 0x6c && stub[2] == 0x24 && stub[3] == 0x04 &&
 		stub[5] == VB6_X86_JMP_REL32) {
 		ut32 rel = rz_read_le32(stub + 6);
@@ -1214,20 +1238,14 @@ static void read_native_object_optional(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ
 			for (ut32 c = 0; c < ctrl_count; c++) {
 				ut32 ctrl_va = ctrls_va + c * VB6_CONTROL_INFO_SIZE;
 				ut64 coff = ctrls_off + (ut64)c * VB6_CONTROL_INFO_SIZE;
-				ut16 ctrl_type = 0, ev_count = 0;
-				ut32 inst_off = 0, guid_va = 0, pad0 = 0, pad1 = 0, pad2 = 0, ev_tbl_va = 0, pad3 = 0, name_va = 0;
-				if (!rz_buf_read_le16_offset(b, &coff, &ctrl_type) ||
-					!rz_buf_read_le16_offset(b, &coff, &ev_count) ||
-					!rz_buf_read_le32_offset(b, &coff, &inst_off) ||
-					!rz_buf_read_le32_offset(b, &coff, &guid_va) ||
-					!rz_buf_read_le32_offset(b, &coff, &pad0) ||
-					!rz_buf_read_le32_offset(b, &coff, &pad1) ||
-					!rz_buf_read_le32_offset(b, &coff, &pad2) ||
-					!rz_buf_read_le32_offset(b, &coff, &ev_tbl_va) ||
-					!rz_buf_read_le32_offset(b, &coff, &pad3) ||
-					!rz_buf_read_le32_offset(b, &coff, &name_va)) {
+				ut8 raw_ctrl[VB6_CONTROL_INFO_SIZE];
+				if (!rz_buf_read_offset(b, &coff, raw_ctrl, sizeof(raw_ctrl))) {
 					break;
 				}
+				ut16 ev_count = rz_read_le16(raw_ctrl + 2);
+				ut32 guid_va = rz_read_le32(raw_ctrl + 8);
+				ut32 ev_tbl_va = rz_read_le32(raw_ctrl + 24);
+				ut32 name_va = rz_read_le32(raw_ctrl + 32);
 				vb->control_count++;
 				if (!ev_count || ev_count > VB6_MAX_CONTROL_EVENTS || !ev_tbl_va) {
 					continue;
@@ -1236,12 +1254,16 @@ static void read_native_object_optional(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ
 				if (ev_off == UT64_MAX) {
 					continue;
 				}
-				ut32 ev_null = 0, ev_ctrl = 0, ev_obj = 0;
+				ut8 ev_hdr[12];
 				ut64 hoff = ev_off;
-				if (!rz_buf_read_le32_offset(b, &hoff, &ev_null) ||
-					!rz_buf_read_le32_offset(b, &hoff, &ev_ctrl) ||
-					!rz_buf_read_le32_offset(b, &hoff, &ev_obj) ||
-					ev_ctrl != ctrl_va || ev_obj != object->object_info) {
+				if (!rz_buf_read_offset(b, &hoff, ev_hdr, sizeof(ev_hdr)) ||
+					rz_read_le32(ev_hdr + 4) != ctrl_va ||
+					rz_read_le32(ev_hdr + 8) != object->object_info) {
+					continue;
+				}
+				ut32 slots[VB6_MAX_CONTROL_EVENTS];
+				ut64 slots_off = ev_off + VB6_EVENT_TABLE_HEADER_SIZE;
+				if (!rz_buf_read_le32_array_offset(b, &slots_off, slots, ev_count)) {
 					continue;
 				}
 				ut8 guid[VB6_UUID_SIZE];
@@ -1249,10 +1271,9 @@ static void read_native_object_optional(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ
 					? vb6_control_desc_from_guid(guid)
 					: NULL;
 				char *ctrl_name = vb6_name(pe, b, name_va);
-				ut64 slots_off = ev_off + VB6_EVENT_TABLE_HEADER_SIZE;
 				for (ut16 slot = 0; slot < ev_count; slot++) {
-					ut32 thunk_va = 0;
-					if (!rz_buf_read_le32_offset(b, &slots_off, &thunk_va) || !thunk_va) {
+					ut32 thunk_va = slots[slot];
+					if (!thunk_va) {
 						continue;
 					}
 					ut32 handler_va = parse_native_event_thunk(pe, b, thunk_va);
@@ -1702,41 +1723,44 @@ fail:
 RZ_IPI bool vb6_native_main_addr(RZ_NONNULL const Vb6Project *vb, RZ_NONNULL RZ_OUT ut64 *vaddr, RZ_NONNULL RZ_OUT ut64 *paddr) {
 	rz_return_val_if_fail(vb && vaddr && paddr, false);
 	ut32 target = vb->main_desc ? vb->main_desc : vb->form_load_desc;
-	if (!target) {
+	if (!target || rz_vector_empty(&vb->procedures)) {
 		return false;
 	}
-	const Vb6Procedure *proc;
-	rz_vector_foreach (&vb->procedures, proc) {
-		if (proc->vaddr == target) {
-			*vaddr = proc->vaddr;
-			*paddr = proc->paddr;
-			return true;
-		}
+	size_t idx = 0;
+	rz_vector_lower_bound(&vb->procedures, (ut64)target, idx, vb6_compare_address);
+	if (idx >= rz_vector_len(&vb->procedures)) {
+		return false;
 	}
-	return false;
+	const Vb6Procedure *proc = rz_vector_index_ptr(&vb->procedures, idx);
+	if (proc->vaddr != target) {
+		return false;
+	}
+	*vaddr = proc->vaddr;
+	*paddr = proc->paddr;
+	return true;
 }
 
-/// The headers vb6_paddr() maps through, read without the PE parser
+typedef struct {
+	ut32 vaddr;
+	ut64 paddr;
+	ut64 span;
+} Vb6RawSection;
+
+/// The headers vb6_paddr() maps through, read once without the PE parser.
 typedef struct {
 	Pe32_image_nt_headers nt;
-	ut64 sections;
 	ut64 size;
+	ut16 num_sections;
+	Vb6RawSection sections[VB6_PE_MAX_SECTIONS];
 } Vb6RawImage;
 
-/**
- * \brief Map \p va like vb6_paddr(), but from the raw section headers.
- *
- * The sizes and offsets are normalized as by PE_(bin_pe_parse_sections)().
- */
-static ut64 raw_paddr(RZ_BORROW RZ_NONNULL RzBuffer *b, RZ_NONNULL const Vb6RawImage *img, ut64 va, ut64 size) {
+static void raw_load_sections(RZ_BORROW RZ_NONNULL RzBuffer *b, RZ_NONNULL RZ_INOUT Vb6RawImage *img, ut64 sec_off) {
 	const PE_(image_optional_header) *opt = &img->nt.optional_header;
-	if (va < opt->ImageBase || va > UT32_MAX || !size || size - 1 > UT32_MAX - va) {
-		return UT64_MAX;
-	}
-	ut64 rva = va - opt->ImageBase;
 	Pe32_image_section_header s;
-	ut64 header = img->sections;
-	for (ut16 i = 0; i < img->nt.file_header.NumberOfSections; i++) {
+	ut64 header = sec_off;
+	ut16 count = RZ_MIN(img->nt.file_header.NumberOfSections, (ut16)VB6_PE_MAX_SECTIONS);
+	img->num_sections = 0;
+	for (ut16 i = 0; i < count; i++) {
 		if (!PE_(read_image_section_header)(b, &header, &s)) {
 			break;
 		}
@@ -1745,12 +1769,29 @@ static ut64 raw_paddr(RZ_BORROW RZ_NONNULL RzBuffer *b, RZ_NONNULL const Vb6RawI
 			vsize += opt->SectionAlignment - vsize % opt->SectionAlignment;
 		}
 		ut64 misalign = opt->FileAlignment ? s.PointerToRawData % opt->FileAlignment : 0;
-		ut64 paddr = s.PointerToRawData - misalign;
-		ut64 span = RZ_MIN(vsize, (ut64)s.SizeOfRawData + misalign);
-		if (rva < s.VirtualAddress || size > span || rva - s.VirtualAddress > span - size) {
+		img->sections[img->num_sections++] = (Vb6RawSection){
+			.vaddr = s.VirtualAddress,
+			.paddr = s.PointerToRawData - misalign,
+			.span = RZ_MIN(vsize, (ut64)s.SizeOfRawData + misalign),
+		};
+	}
+}
+
+/**
+ * \brief Map \p va like vb6_paddr(), using the cached raw section headers.
+ */
+static ut64 raw_paddr(RZ_NONNULL const Vb6RawImage *img, ut64 va, ut64 size) {
+	const PE_(image_optional_header) *opt = &img->nt.optional_header;
+	if (va < opt->ImageBase || va > UT32_MAX || !size || size - 1 > UT32_MAX - va) {
+		return UT64_MAX;
+	}
+	ut64 rva = va - opt->ImageBase;
+	for (ut16 i = 0; i < img->num_sections; i++) {
+		const Vb6RawSection *s = &img->sections[i];
+		if (rva < s->vaddr || size > s->span || rva - s->vaddr > s->span - size) {
 			continue;
 		}
-		ut64 offset = paddr + (rva - s.VirtualAddress);
+		ut64 offset = s->paddr + (rva - s->vaddr);
 		if (offset <= img->size && size <= img->size - offset) {
 			return offset;
 		}
@@ -1771,7 +1812,7 @@ static bool raw_dll_export_stub(RZ_BORROW RZ_NONNULL RzBuffer *b, RZ_NONNULL con
 	if (!exp_rva || exp_rva > UT32_MAX - opt->ImageBase) {
 		return false;
 	}
-	ut64 exp_off = raw_paddr(b, img, (ut64)opt->ImageBase + exp_rva, VB6_EXPORT_DIR_SIZE);
+	ut64 exp_off = raw_paddr(img, (ut64)opt->ImageBase + exp_rva, VB6_EXPORT_DIR_SIZE);
 	if (exp_off == UT64_MAX) {
 		return false;
 	}
@@ -1785,32 +1826,40 @@ static bool raw_dll_export_stub(RZ_BORROW RZ_NONNULL RzBuffer *b, RZ_NONNULL con
 	if (!rz_buf_read_le32_offset(b, &off, &addr_funcs) || !addr_funcs || addr_funcs > UT32_MAX - opt->ImageBase) {
 		return false;
 	}
-	ut64 tbl_off = raw_paddr(b, img, (ut64)opt->ImageBase + addr_funcs, (ut64)num_funcs * sizeof(ut32));
+	ut64 tbl_off = raw_paddr(img, (ut64)opt->ImageBase + addr_funcs, (ut64)num_funcs * sizeof(ut32));
 	if (tbl_off == UT64_MAX) {
 		return false;
 	}
-	for (ut32 i = 0; i < num_funcs; i++) {
-		ut32 fn_rva = 0;
-		if (!rz_buf_read_le32_offset(b, &tbl_off, &fn_rva) || !fn_rva || fn_rva > UT32_MAX - opt->ImageBase) {
-			continue;
+	ut32 rvas[256];
+	for (ut32 done = 0; done < num_funcs;) {
+		ut32 batch = RZ_MIN(num_funcs - done, (ut32)RZ_ARRAY_SIZE(rvas));
+		if (!rz_buf_read_le32_array_offset(b, &tbl_off, rvas, batch)) {
+			break;
 		}
-		ut64 stub_off = raw_paddr(b, img, (ut64)opt->ImageBase + fn_rva, VB6_EXPORT_STUB_SIZE);
-		if (stub_off == UT64_MAX) {
-			continue;
+		for (ut32 i = 0; i < batch; i++) {
+			ut32 fn_rva = rvas[i];
+			if (!fn_rva || fn_rva > UT32_MAX - opt->ImageBase) {
+				continue;
+			}
+			ut64 stub_off = raw_paddr(img, (ut64)opt->ImageBase + fn_rva, VB6_EXPORT_STUB_SIZE);
+			if (stub_off == UT64_MAX) {
+				continue;
+			}
+			ut8 stub[VB6_EXPORT_STUB_SIZE];
+			if (!rz_buf_read_offset(b, &stub_off, stub, sizeof(stub)) ||
+				stub[0] != VB6_X86_POP_EAX || stub[1] != VB6_X86_PUSH_IMM32 ||
+				stub[6] != VB6_X86_PUSH_EAX || stub[7] != VB6_X86_JMP_REL32) {
+				continue;
+			}
+			ut32 header = rz_read_le32(stub + 2);
+			ut8 magic[sizeof(VB6_MAGIC) - 1];
+			ut64 hdr_off = raw_paddr(img, header, sizeof(magic));
+			if (hdr_off != UT64_MAX && rz_buf_read_offset(b, &hdr_off, magic, sizeof(magic)) &&
+				!memcmp(magic, VB6_MAGIC, sizeof(magic))) {
+				return true;
+			}
 		}
-		ut8 stub[VB6_EXPORT_STUB_SIZE];
-		if (!rz_buf_read_offset(b, &stub_off, stub, sizeof(stub)) ||
-			stub[0] != VB6_X86_POP_EAX || stub[1] != VB6_X86_PUSH_IMM32 ||
-			stub[6] != VB6_X86_PUSH_EAX || stub[7] != VB6_X86_JMP_REL32) {
-			continue;
-		}
-		ut32 header = rz_read_le32(stub + 2);
-		ut8 magic[sizeof(VB6_MAGIC) - 1];
-		ut64 hdr_off = raw_paddr(b, img, header, sizeof(magic));
-		if (hdr_off != UT64_MAX && rz_buf_read_offset(b, &hdr_off, magic, sizeof(magic)) &&
-			!memcmp(magic, VB6_MAGIC, sizeof(magic))) {
-			return true;
-		}
+		done += batch;
 	}
 	return false;
 }
@@ -1844,9 +1893,10 @@ static bool raw_startup_stub(RZ_BORROW RZ_NONNULL RzBuffer *b) {
 		img.nt.optional_header.Magic != PE_IMAGE_FILE_TYPE_PE32) {
 		return false;
 	}
-	img.sections = (ut64)lfanew + PE_NT_SIGNATURE_FIELD_SIZE + PE_IMAGE_SIZEOF_FILE_HEADER +
+	ut64 sec_off = (ut64)lfanew + PE_NT_SIGNATURE_FIELD_SIZE + PE_IMAGE_SIZEOF_FILE_HEADER +
 		img.nt.file_header.SizeOfOptionalHeader;
-	offset = raw_paddr(b, &img, (ut64)img.nt.optional_header.ImageBase + img.nt.optional_header.AddressOfEntryPoint, 1);
+	raw_load_sections(b, &img, sec_off);
+	offset = raw_paddr(&img, (ut64)img.nt.optional_header.ImageBase + img.nt.optional_header.AddressOfEntryPoint, 1);
 	ut8 op;
 	ut32 header;
 	ut8 magic[sizeof(VB6_MAGIC) - 1];
@@ -1856,7 +1906,7 @@ static bool raw_startup_stub(RZ_BORROW RZ_NONNULL RzBuffer *b) {
 			return true;
 		}
 		if (op == VB6_X86_PUSH_IMM32 && rz_buf_read_le32_offset(b, &offset, &header)) {
-			ut64 hdr_off = raw_paddr(b, &img, header, sizeof(magic));
+			ut64 hdr_off = raw_paddr(&img, header, sizeof(magic));
 			if (hdr_off != UT64_MAX && rz_buf_read_offset(b, &hdr_off, magic, sizeof(magic)) &&
 				!memcmp(magic, VB6_MAGIC, sizeof(magic))) {
 				return true;
@@ -1907,6 +1957,14 @@ RZ_IPI void vb6_free(RZ_NULLABLE RZ_OWN Vb6Project *vb) {
 /// String literals allow tabs and line breaks, and the whole literal must decode.
 static bool is_literal(RZ_NONNULL const ut8 *raw, ut32 bytes) {
 	for (ut32 i = 0; i < bytes;) {
+		if (i + 1 < bytes && !raw[i + 1] && raw[i] < 0x80) {
+			ut8 lo = raw[i];
+			if ((lo >= 0x20 && lo < 0x7f) || lo == '\t' || lo == '\r' || lo == '\n') {
+				i += 2;
+				continue;
+			}
+			return false;
+		}
 		RzCodePoint ch;
 		size_t n = rz_utf16le_decode(raw + i, bytes - i, &ch, true);
 		if (!n || (!rz_unicode_code_point_is_printable(ch) && ch != '\t' && ch != '\r' && ch != '\n')) {

@@ -125,13 +125,8 @@ static const Vb6Procedure *find_proc_by_desc(RZ_NONNULL const Vb6Project *vb, ut
 	if (!desc) {
 		return NULL;
 	}
-	const Vb6Procedure *candidate;
-	rz_vector_foreach (&vb->procedures, candidate) {
-		if (candidate->vaddr + candidate->size == desc) {
-			return candidate;
-		}
-	}
-	return NULL;
+	const Vb6Procedure *candidate = vb6_find_procedure(vb, desc - 1);
+	return candidate && candidate->vaddr + candidate->size == desc ? candidate : NULL;
 }
 
 static RzBinAddr *vb6_binsym(RzBinFile *bf, RzBinSpecialSymbol type) {

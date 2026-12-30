@@ -140,9 +140,12 @@ static void resolve_pool(RZ_NONNULL Vb6Instruction *insn, RZ_NONNULL RzBinObject
 		}
 		insn->ptr = va;
 		if (fmt[i] == 'x') {
-			insn->callee = local_callee(obj, pe, b, value);
-			if (insn->callee == UT64_MAX && vb6_find_external(pe->vb6, value)) {
+			// Check pre-indexed external API / IAT thunks first (O(log E), zero I/O);
+			// their opcodes (A1/68/FF 25) are disjoint from local ProcCallEngine thunks (BA).
+			if (vb6_find_external(pe->vb6, value)) {
 				insn->callee = va;
+			} else {
+				insn->callee = local_callee(obj, pe, b, value);
 			}
 		}
 		return;
@@ -504,12 +507,27 @@ static RzAsmAssembleStatus parse_operand(char kind, const char **p, RZ_NULLABLE 
 	}
 }
 
+static inline ut8 ascii_lower(ut8 c) {
+	return (c >= 'A' && c <= 'Z') ? (ut8)(c + ('a' - 'A')) : c;
+}
+
 static bool find_opcode_by_name(RZ_NONNULL const char *name, size_t len, RZ_OUT unsigned *table_out, RZ_OUT unsigned *index_out) {
+	if (!len) {
+		return false;
+	}
+	ut8 first = ascii_lower((ut8)name[0]);
 	for (unsigned t = 0; t < VB6_TABLE_COUNT; t++) {
 		unsigned limit = t ? VB6_TABLE_SIZE : VB6_LEAD_FIRST;
 		for (unsigned idx = 0; idx < limit; idx++) {
 			const char *opname = opcodes[t][idx].name;
-			if (opname && strlen(opname) == len && !rz_str_ncasecmp(opname, name, len)) {
+			if (!opname || ascii_lower((ut8)opname[0]) != first) {
+				continue;
+			}
+			size_t i = 1;
+			while (i < len && opname[i] && ascii_lower((ut8)opname[i]) == ascii_lower((ut8)name[i])) {
+				i++;
+			}
+			if (i == len && !opname[i]) {
 				*table_out = t;
 				*index_out = idx;
 				return true;
