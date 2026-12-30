@@ -872,12 +872,66 @@ static bool test_x86_takeover_stack_vars(void) {
 	mu_end;
 }
 
+static bool test_x86_takeover_same_fcn_var_overlap(void) {
+	// Regression test for block takeover when a successor block is already attached to our_fcn:
+	// 1. Shifting a non-atomic stack var's offset triggers rz_analysis_var_resolve_overlaps(),
+	//    which can delete other_var (and invalidate its access pointer) inside set_var().
+	// 2. Keeping a var at an unchanged offset (our_var == other_var) must not remove its access.
+	const char *bytes = "e805000000e8050000005685c0751a5589e58b450c8b4d048945fc85c074048b44240c8b5424105dc35ec3";
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "core");
+	rz_config_set(core->config, "asm.arch", "x86");
+	rz_config_set_i(core->config, "asm.bits", 32);
+	mu_assert_true(rz_core_file_open_load(core, "malloc://64", 0, RZ_PERM_RWX, true), "file");
+	rz_core_cmdf(core, "wx %s", bytes);
+	rz_core_cmd0(core, "af @ 0xa");
+
+	RzAnalysisBlock *succ = rz_analysis_get_block_at(core->analysis, 0x23);
+	mu_assert_notnull(succ, "successor block");
+	RzAnalysisFunction *fcn = rz_analysis_create_function(core->analysis, "fcn.0000000f", 0xf, RZ_ANALYSIS_FCN_TYPE_FCN);
+	mu_assert_notnull(fcn, "taking-over function");
+	rz_analysis_function_add_block(fcn, succ);
+
+	// Non-atomic stack var at -0x8 with an ebp access at reg_addend = -0x8.
+	// Once takeover discovers fcn->bp_off == 4, takeover_stack_off() shifts it to -0xc,
+	// so the 8-byte array at [-0xc, -0x4) overlaps and deletes the old var at -0x8.
+	RzAnalysisVarStorage stor_overlap = {
+		.type = RZ_ANALYSIS_VAR_STORAGE_STACK,
+		.stack_off = -0x8,
+	};
+	RzAnalysisVar *overlap = set_var_str(fcn, &stor_overlap, "uint8_t[8]", 8, "var_8h");
+	mu_assert_notnull(overlap, "overlap var");
+	rz_analysis_var_set_access(overlap, "ebp", 0x23, RZ_ANALYSIS_VAR_ACCESS_TYPE_READ, -0x8);
+
+	// Stack var at -0x20 whose sp-relative offset stays -0x20 (our_var == other_var).
+	RzAnalysisVarStorage stor_keep = {
+		.type = RZ_ANALYSIS_VAR_STORAGE_STACK,
+		.stack_off = -0x20,
+	};
+	RzAnalysisVar *keep = set_var_str(fcn, &stor_keep, "int32_t", 4, "keep_var");
+	mu_assert_notnull(keep, "keep var");
+	rz_analysis_var_set_access(keep, "esp", 0x23, RZ_ANALYSIS_VAR_ACCESS_TYPE_READ, -0x1c);
+
+	rz_analysis_fcn(core->analysis, fcn, 0xf, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL);
+
+	RzAnalysisVar *moved = rz_analysis_function_get_stack_var_at(fcn, -0xc);
+	mu_assert_notnull(moved, "shifted overlap var created at -0xc");
+	mu_assert_notnull(rz_analysis_var_get_access_at(moved, 0x23), "shifted var kept its access");
+	RzAnalysisVar *kept = rz_analysis_function_get_var_byname(fcn, "keep_var");
+	mu_assert_notnull(kept, "unchanged var not deleted when our_var == other_var");
+	mu_assert_notnull(rz_analysis_var_get_access_at(kept, 0x23), "unchanged var kept its access");
+	assert_sane(core->analysis);
+	rz_core_free(core);
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_extract_vars_stack_pointer);
 	mu_run_test(test_arm_frame_pointer_vars);
 	mu_run_test(test_x86_stack_var_recovery);
 	mu_run_test(test_x86_chkstk_stack_delta);
 	mu_run_test(test_x86_takeover_stack_vars);
+	mu_run_test(test_x86_takeover_same_fcn_var_overlap);
 #if !ASAN
 	mu_run_test(test_rz_analysis_var);
 #endif
