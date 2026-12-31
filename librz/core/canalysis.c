@@ -1716,6 +1716,9 @@ static bool analysis_block_cb(RzAnalysisBlock *bb, BlockRecurseCtx *ctx) {
 	memcpy(reg_set, parent_reg_set, REG_SET_SIZE * sizeof(int));
 	rz_pvector_push(&ctx->reg_set, reg_set);
 	RzAnalysisFunction *fcn = ctx->fcn;
+	if (rz_analysis_block_is_golang_morestack(fcn, bb)) {
+		return true;
+	}
 	RzStackAddr sp = bb->sp_entry;
 	RzAnalysisSpTrack sp_track = { 0 };
 	if (ctx->argonly && reg_set_all_clobbered(reg_set, ctx->rarg_slots)) {
@@ -1770,6 +1773,7 @@ static bool analysis_block_cb(RzAnalysisBlock *bb, BlockRecurseCtx *ctx) {
 		}
 		int opsize = op->size;
 		int optype = op->type;
+		ut32 masked_optype = optype & RZ_ANALYSIS_OP_TYPE_MASK;
 		if (op == &stack_op) {
 			rz_analysis_op_fini(&stack_op);
 		} else {
@@ -1778,7 +1782,8 @@ static bool analysis_block_cb(RzAnalysisBlock *bb, BlockRecurseCtx *ctx) {
 		if (opsize < 1) {
 			break;
 		}
-		if (optype == RZ_ANALYSIS_OP_TYPE_CALL) {
+		if (optype == RZ_ANALYSIS_OP_TYPE_CALL ||
+			(masked_optype == RZ_ANALYSIS_OP_TYPE_UCALL && fcn->cc && !strcmp(fcn->cc, "golang"))) {
 			int max_count = ctx->rarg.max_count;
 			for (int i = 0; i < max_count && i < REG_SET_SIZE; i++) {
 				reg_set[i] = 2;

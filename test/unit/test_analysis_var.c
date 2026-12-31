@@ -1788,6 +1788,198 @@ static bool test_x86_takeover_same_fcn_var_overlap(void) {
 	rz_core_free(core);
 	mu_end;
 }
+
+static bool test_golang_morestack_and_spill_vars(void) {
+	// 1. Go ABIInternal x86-64 function with prologue stack check, body spill of rbx to stack+0x10,
+	//    test rax, rax, reload of rbx, and cold morestack tail spilling rax/rbx/rcx/rdi to stack+0x8..0x20.
+	{
+		RzCore *core = rz_core_new();
+		mu_assert_notnull(core, "core");
+		rz_config_set(core->config, "asm.arch", "x86");
+		rz_config_set_i(core->config, "asm.bits", 64);
+		mu_assert_true(rz_core_file_open_load(core, "malloc://256", 0, RZ_PERM_RWX, true), "file");
+		rz_core_analysis_cc_init_by_path(core, TEST_BUILD_TYPES_DIR, NULL);
+		rz_config_set(core->config, "analysis.cc", "golang");
+		rz_core_cmd0(core,
+			"wx 493b66107620554889e54883ec2048895c24384885c07408488b00488b5c24384883c4205dc3"
+			"488944240848895c241048894c241848897c2420e821000000488b442408488b5c2410488b4c2418488b7c2420ebab @ 0");
+		rz_core_cmd0(core, "wx c3 @ 0x60");
+		rz_flag_set(core->flags, "sym.go.runtime.morestack_noctxt", 0x60, 1);
+		rz_core_cmd0(core, "af @ 0");
+		RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, 0);
+		mu_assert_notnull(fcn, "go abiinternal function");
+		mu_assert_streq(fcn->cc, "golang", "golang cc");
+
+		RzAnalysisBlock *entry_bb = rz_analysis_get_block_at(core->analysis, 0);
+		RzAnalysisBlock *tail_bb = rz_analysis_get_block_at(core->analysis, 0x26);
+		mu_assert_notnull(entry_bb, "entry block");
+		mu_assert_notnull(tail_bb, "morestack tail block");
+		mu_assert_false(rz_analysis_block_is_golang_morestack(fcn, entry_bb), "entry is not morestack");
+		mu_assert_true(rz_analysis_block_is_golang_morestack(fcn, tail_bb), "tail is morestack");
+
+		for (int pass = 0; pass < 2; pass++) {
+			// Register args must be recovered from body uses, not morestack-only spills.
+			RzAnalysisVar *arg1 = rz_analysis_function_get_reg_var_at(fcn, "rax");
+			RzAnalysisVar *arg2 = rz_analysis_function_get_reg_var_at(fcn, "rbx");
+			mu_assert_notnull(arg1, "arg1 @ rax recovered");
+			mu_assert_notnull(arg2, "arg2 @ rbx recovered");
+			mu_assert_true(rz_analysis_var_is_arg(arg1), "rax is arg");
+			mu_assert_true(rz_analysis_var_is_arg(arg2), "rbx is arg");
+			mu_assert_notnull(rz_analysis_var_get_access_at(arg1, 0x13), "test rax, rax records arg1 read");
+			mu_assert_notnull(rz_analysis_var_get_access_at(arg2, 0x0e), "body spill records arg2 read");
+			mu_assert_streq(rz_meta_get_string(core->analysis, RZ_META_TYPE_VARTYPE, 0x13), "arg1", "vartype on test rax, rax");
+			mu_assert_null(rz_meta_get_string(core->analysis, RZ_META_TYPE_VARTYPE, 0x26), "no vartype in morestack tail");
+			mu_assert_null(rz_analysis_function_get_reg_var_at(fcn, "rcx"), "morestack-only rcx not created");
+			mu_assert_null(rz_analysis_function_get_reg_var_at(fcn, "rdi"), "morestack-only rdi not created");
+
+			// Morestack-only stack spill slots must not exist; body spill slot must be a local var.
+			mu_assert_null(rz_analysis_function_get_stack_var_at(fcn, 0x08), "no morestack-only arg_8h");
+			mu_assert_null(rz_analysis_function_get_stack_var_at(fcn, 0x18), "no morestack-only arg_18h");
+			mu_assert_null(rz_analysis_function_get_stack_var_at(fcn, 0x20), "no morestack-only arg_20h");
+			RzAnalysisVar *spill = rz_analysis_function_get_stack_var_at(fcn, 0x10);
+			mu_assert_notnull(spill, "body spill slot exists as local var");
+			mu_assert_false(rz_analysis_var_is_arg(spill), "body spill slot is local var, not arg");
+			mu_assert_streq(spill->name, "var_s10h", "body spill slot uses var_s prefix");
+			mu_assert_null(rz_analysis_var_get_access_at(spill, 0x2b), "no access recorded from morestack tail");
+			mu_assert_eq(rz_analysis_arg_count(fcn), 2, "exact 2 register args");
+			assert_sane(core->analysis);
+			if (!pass) {
+				rz_core_cmd0(core, "afva @ 0");
+			}
+		}
+		rz_core_free(core);
+	}
+
+	// 2. Go ABIInternal with self (r14), all 9 integer register args (rax..r11),
+	//    1 genuine read-only stack arg (stack+0x8), and 1 body write-first spill slot (stack+0x10).
+	{
+		RzCore *core = rz_core_new();
+		mu_assert_notnull(core, "core");
+		rz_config_set(core->config, "asm.arch", "x86");
+		rz_config_set_i(core->config, "asm.bits", 64);
+		mu_assert_true(rz_core_file_open_load(core, "malloc://256", 0, RZ_PERM_RWX, true), "file");
+		rz_core_analysis_cc_init_by_path(core, TEST_BUILD_TYPES_DIR, NULL);
+		rz_config_set(core->config, "analysis.cc", "golang");
+		rz_core_cmd0(core,
+			"wx 493b6610764a554889e54883ec2048895c24384801d84801c84801f84801f0"
+			"4c01c04c01c84c01d04c01d848034424304883c4205dc3 @ 0");
+		rz_core_cmd0(core, "wx e80b000000eba9 @ 0x50");
+		rz_core_cmd0(core, "wx c3 @ 0x60");
+		rz_core_cmd0(core, "af @ 0");
+		RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, 0);
+		mu_assert_notnull(fcn, "9-arg go function");
+		mu_assert_notnull(rz_analysis_function_get_reg_var_at(fcn, "r14"), "self @ r14 present");
+		mu_assert_notnull(rz_analysis_function_get_reg_var_at(fcn, "r11"), "arg9 @ r11 not dropped by self");
+		RzAnalysisVar *stack_arg = rz_analysis_function_get_stack_var_at(fcn, 0x08);
+		mu_assert_notnull(stack_arg, "genuine stack arg at +0x8");
+		mu_assert_true(rz_analysis_var_is_arg(stack_arg), "read-first positive slot is stack arg");
+		RzAnalysisVar *spill = rz_analysis_function_get_stack_var_at(fcn, 0x10);
+		mu_assert_notnull(spill, "body spill slot at +0x10");
+		mu_assert_false(rz_analysis_var_is_arg(spill), "write-first positive slot is local spill var");
+		mu_assert_eq(rz_analysis_arg_count(fcn), 10, "9 reg args + 1 stack arg");
+		assert_sane(core->analysis);
+		rz_core_free(core);
+	}
+
+	// 3. Go ABIInternal indirect call (`call rcx`) clobbers argument registers so post-call
+	//    return values in rbx are not misclassified as incoming arg2.
+	{
+		RzCore *core = rz_core_new();
+		mu_assert_notnull(core, "core");
+		rz_config_set(core->config, "asm.arch", "x86");
+		rz_config_set_i(core->config, "asm.bits", 64);
+		mu_assert_true(rz_core_file_open_load(core, "malloc://64", 0, RZ_PERM_RWX, true), "file");
+		rz_core_analysis_cc_init_by_path(core, TEST_BUILD_TYPES_DIR, NULL);
+		rz_config_set(core->config, "analysis.cc", "golang");
+		// push rbp; mov rbp, rsp; sub rsp, 0x10; mov rcx, [rax]; call rcx; mov r9, rbx; add rsp, 0x10; pop rbp; ret
+		rz_core_cmd0(core, "wx 554889e54883ec10488b08ffd14989d94883c4105dc3 @ 0");
+		rz_core_cmd0(core, "af @ 0");
+		RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, 0);
+		mu_assert_notnull(fcn, "indirect call go function");
+		mu_assert_notnull(rz_analysis_function_get_reg_var_at(fcn, "rax"), "arg1 @ rax");
+		mu_assert_null(rz_analysis_function_get_reg_var_at(fcn, "rbx"), "post-ucall rbx not arg2");
+		rz_core_free(core);
+	}
+
+	// 4. Negative tests: plain C (amd64 & cdecl) and golang_abi0 must keep normal stack args
+	//    and non-morestack calls must not be classified as Go morestack blocks.
+	{
+		// 4a. Plain C amd64 writing then reading [rbp + 0x10] (stack + 0x8) stays arg_8h.
+		RzCore *core = rz_core_new();
+		mu_assert_notnull(core, "core");
+		rz_config_set(core->config, "asm.arch", "x86");
+		rz_config_set_i(core->config, "asm.bits", 64);
+		mu_assert_true(rz_core_file_open_load(core, "malloc://128", 0, RZ_PERM_RWX, true), "file");
+		rz_core_analysis_cc_init_by_path(core, TEST_BUILD_TYPES_DIR, NULL);
+		rz_config_set(core->config, "analysis.cc", "amd64");
+		rz_core_cmd0(core, "wx 554889e548897d10488b45105dc3 @ 0");
+		rz_core_cmd0(core, "af @ 0");
+		RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, 0);
+		mu_assert_notnull(fcn, "amd64 c function");
+		RzAnalysisVar *arg = rz_analysis_function_get_stack_var_at(fcn, 0x08);
+		mu_assert_notnull(arg, "amd64 stack arg at +0x8");
+		mu_assert_true(rz_analysis_var_is_arg(arg), "amd64 write-then-read stack slot remains arg");
+		mu_assert_streq(arg->name, "arg_8h", "amd64 stack arg keeps arg_8h name");
+
+		// 4b. Non-Go function with call + jmp fcn->addr is not a Go morestack block.
+		rz_core_cmd0(core, "wx 85ff7401c3e806000000ebf4 @ 0x30");
+		rz_core_cmd0(core, "wx c3 @ 0x40");
+		rz_core_cmd0(core, "af @ 0x30");
+		RzAnalysisFunction *c_tail = rz_analysis_get_function_at(core->analysis, 0x30);
+		mu_assert_notnull(c_tail, "amd64 tail function");
+		RzAnalysisBlock *c_tail_bb = rz_analysis_get_block_at(core->analysis, 0x35);
+		mu_assert_notnull(c_tail_bb, "amd64 tail block");
+		mu_assert_false(rz_analysis_block_is_golang_morestack(c_tail, c_tail_bb), "non-Go cc never matches morestack");
+
+		// 4c. Go function whose tail block calls a named non-morestack symbol is rejected.
+		rz_flag_set(core->flags, "sym.go.fmt.Println", 0x40, 1);
+		rz_analysis_function_set_cc(core->analysis, c_tail, "golang");
+		mu_assert_false(rz_analysis_block_is_golang_morestack(c_tail, c_tail_bb), "named non-morestack callee rejected");
+
+		// 4d. golang_abi0 stack-only ABI keeps positive stack writes as stack args.
+		rz_config_set(core->config, "analysis.cc", "golang_abi0");
+		rz_core_cmd0(core, "wx 554889e548894510488b45105dc3 @ 0x50");
+		rz_core_cmd0(core, "af @ 0x50");
+		RzAnalysisFunction *abi0 = rz_analysis_get_function_at(core->analysis, 0x50);
+		mu_assert_notnull(abi0, "golang_abi0 function");
+		RzAnalysisVar *abi0_arg = rz_analysis_function_get_stack_var_at(abi0, 0x08);
+		mu_assert_notnull(abi0_arg, "golang_abi0 stack slot");
+		mu_assert_true(rz_analysis_var_is_arg(abi0_arg), "golang_abi0 positive slot stays arg");
+
+		// 4e. Win64 (ms) 5th stack arg at [rsp + 0x28] (above 0x20 shadow store + ret addr) stays arg.
+		rz_config_set(core->config, "analysis.cc", "ms");
+		// mov [rsp + 0x28], rcx; mov rax, [rsp + 0x28]; ret
+		rz_core_cmd0(core, "wx 48894c2428488b442428c3 @ 0x60");
+		rz_core_cmd0(core, "af @ 0x60");
+		RzAnalysisFunction *ms_fcn = rz_analysis_get_function_at(core->analysis, 0x60);
+		mu_assert_notnull(ms_fcn, "ms x64 function");
+		RzAnalysisVar *ms_arg = rz_analysis_function_get_stack_var_at(ms_fcn, 0x28);
+		mu_assert_notnull(ms_arg, "ms 5th stack arg at +0x28");
+		mu_assert_true(rz_analysis_var_is_arg(ms_arg), "ms +0x28 remains stack arg");
+		rz_core_free(core);
+
+		// 4f. Plain x86-32 cdecl stack arg at [esp + 8] / [ebp + 8] stays arg.
+		RzCore *core32 = rz_core_new();
+		mu_assert_notnull(core32, "core32");
+		rz_config_set(core32->config, "asm.arch", "x86");
+		rz_config_set_i(core32->config, "asm.bits", 32);
+		mu_assert_true(rz_core_file_open_load(core32, "malloc://64", 0, RZ_PERM_RWX, true), "file32");
+		rz_core_analysis_cc_init_by_path(core32, TEST_BUILD_TYPES_DIR, NULL);
+		rz_config_set(core32->config, "analysis.cc", "cdecl");
+		// push ebp; mov ebp, esp; mov [ebp + 8], eax; mov eax, [ebp + 8]; pop ebp; ret
+		rz_core_cmd0(core32, "wx 5589e58945088b45085dc3 @ 0x10");
+		rz_core_cmd0(core32, "af @ 0x10");
+		RzAnalysisFunction *cdecl_fcn = rz_analysis_get_function_at(core32->analysis, 0x10);
+		mu_assert_notnull(cdecl_fcn, "cdecl function");
+		RzAnalysisVar *cdecl_arg = rz_analysis_function_get_stack_var_at(cdecl_fcn, 0x04);
+		mu_assert_notnull(cdecl_arg, "cdecl stack arg at +0x4");
+		mu_assert_true(rz_analysis_var_is_arg(cdecl_arg), "cdecl +0x4 remains stack arg");
+		rz_core_free(core32);
+	}
+
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_rz_analysis_var_byname_index);
 	mu_run_test(test_rz_analysis_rarg_ctx);
@@ -1800,6 +1992,7 @@ int all_tests() {
 	mu_run_test(test_x86_takeover_stack_vars);
 	mu_run_test(test_refine_lea_stack_var_width);
 	mu_run_test(test_x86_takeover_same_fcn_var_overlap);
+	mu_run_test(test_golang_morestack_and_spill_vars);
 #if !ASAN
 	mu_run_test(test_rz_analysis_var);
 #endif

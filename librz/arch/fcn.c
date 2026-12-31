@@ -1794,6 +1794,28 @@ static inline void fcn_bb_flush_size(RZ_NULLABLE RzAnalysisBlock *bb, RZ_NONNULL
 	}
 }
 
+static void clear_morestack_bb_vars(RZ_NONNULL RzAnalysisFunction *fcn, RZ_NONNULL RzAnalysisBlock *bb) {
+	if (rz_pvector_empty(&fcn->vars) || !bb->size || UT64_ADD_OVFCHK(bb->addr, bb->size)) {
+		return;
+	}
+	ut64 end = bb->addr + bb->size;
+	for (size_t i = rz_pvector_len(&fcn->vars); i > 0; i--) {
+		RzAnalysisVar *var = rz_pvector_at(&fcn->vars, i - 1);
+		bool removed_any = false;
+		for (size_t j = var->accesses.len; j > 0; j--) {
+			RzAnalysisVarAccess *acc = rz_vector_index_ptr(&var->accesses, j - 1);
+			ut64 acc_addr = fcn->addr + (ut64)acc->offset;
+			if (acc_addr >= bb->addr && acc_addr < end) {
+				rz_analysis_var_remove_access_at(var, acc_addr);
+				removed_any = true;
+			}
+		}
+		if (removed_any && rz_vector_empty(&var->accesses) &&
+			var->origin.kind == RZ_ANALYSIS_VAR_ORIGIN_NONE) {
+			rz_analysis_function_delete_var(fcn, var);
+		}
+	}
+}
 /**
  * \brief Analyses the given task item \p item for branches.
  *
@@ -2865,6 +2887,9 @@ beach:
 	if (bb) {
 		fcn_bb_flush_size(bb, &bb_flushed_size);
 		if (bb->size) {
+			if (analysis->opt.vars && !varset && rz_analysis_block_is_golang_morestack(fcn, bb)) {
+				clear_morestack_bb_vars(fcn, bb);
+			}
 			rz_analysis_block_update_hash(bb);
 		} else {
 			rz_analysis_function_remove_block(fcn, bb);
@@ -3882,6 +3907,9 @@ static bool analize_descendents(RzAnalysisBlock *bb, void *user) {
 }
 
 static void update_vars_analysis(RzAnalysisFunction *fcn, RzAnalysisBlock *block, int align, ut64 from, ut64 to) {
+	if (block && rz_analysis_block_is_golang_morestack(fcn, block)) {
+		return;
+	}
 	RzAnalysis *analysis = fcn->analysis;
 	ut64 cur_addr;
 	int opsz;

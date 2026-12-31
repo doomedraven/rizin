@@ -1066,8 +1066,19 @@ static bool analyse_golang_symgo_function(RzFlagItem *fi, void *user) {
 		const char *target_cc = (ctx->abi0_cc && rz_core_analysis_is_golang_abi0_addr(core, fi->offset))
 			? ctx->abi0_cc
 			: ctx->cc;
-		if (target_cc) {
+		if (target_cc && (!fcn->cc || strcmp(fcn->cc, target_cc))) {
 			fcn->cc = target_cc;
+			if (!fcn->has_debuginfo && rz_analysis_get_options(core->analysis)->vars) {
+				rz_analysis_function_delete_all_vars(fcn);
+				void **it;
+				rz_pvector_foreach (fcn->bbs, it) {
+					RzAnalysisBlock *bb = *it;
+					if (bb && bb->size) {
+						rz_meta_del(core->analysis, RZ_META_TYPE_VARTYPE, bb->addr, bb->size);
+					}
+				}
+				rz_core_recover_vars(core, fcn, false);
+			}
 		}
 	}
 	return true;
