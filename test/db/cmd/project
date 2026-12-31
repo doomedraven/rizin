@@ -424,6 +424,7 @@ Detailed project load info:
   project migrated from version 26 to 27.
   project migrated from version 27 to 28.
   project migrated from version 28 to 29.
+  project migrated from version 29 to 30.
 EOF
 RUN
 
@@ -540,6 +541,65 @@ e prj.compress
 EOF
 EXPECT=<<EOF
 false
+EOF
+EXPECT_ERR=
+RUN
+
+NAME=io cache patches persist across save and load
+FILE=bins/elf/crackme0x05
+CMDS=<<EOF
+e io.cache=true
+wx 90909090 @ 0x080483d8
+wx cc @ 0x080483d9
+p8 4 @ 0x080483d8
+Ps .tmp_io_cache.rzdb
+o--
+Po .tmp_io_cache.rzdb
+rm .tmp_io_cache.rzdb
+p8 4 @ 0x080483d8
+wc-*
+p8 4 @ 0x080483d8
+EOF
+EXPECT=<<EOF
+90cc9090
+90cc9090
+50545268
+EOF
+EXPECT_ERR=
+RUN
+
+NAME=io.cache.read and io.cache.write persist across save and load
+FILE=bins/elf/crackme0x05
+CMDS=<<EOF
+e io.cache.read=true
+e io.cache.write=true
+wx 9090 @ 0x080483d8
+Ps .tmp_io_cache_rw.rzdb
+o--
+Po .tmp_io_cache_rw.rzdb
+rm .tmp_io_cache_rw.rzdb
+p8 2 @ 0x080483d8
+EOF
+EXPECT=<<EOF
+9090
+EOF
+EXPECT_ERR=
+RUN
+
+NAME=io cache patches persist with Poo on top of file
+FILE=bins/elf/crackme0x05
+CMDS=<<EOF
+e io.cache=true
+wx 90909090 @ 0x080483d8
+Ps .tmp_io_cache_poo.rzdb
+o--
+o bins/elf/crackme0x05
+Poo .tmp_io_cache_poo.rzdb
+rm .tmp_io_cache_poo.rzdb
+p8 4 @ 0x080483d8
+EOF
+EXPECT=<<EOF
+90909090
 EOF
 EXPECT_ERR=
 RUN
