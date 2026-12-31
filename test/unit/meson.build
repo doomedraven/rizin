@@ -47,6 +47,7 @@ if get_option('enable_tests')
     'bin_cf_dict': [rz_bin_dep],
     'bin_cfstring': [rz_bin_dep],
     'bin_mach0': [rz_bin_dep],
+    'bin_pe': [rz_bin_dep, rz_io_dep],
     'bin_vb6': all_unit_deps,
     'bitvector': [],
     'bits': [],
