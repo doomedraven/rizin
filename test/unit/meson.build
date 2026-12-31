@@ -54,7 +54,7 @@ if get_option('enable_tests')
     'marks': [rz_mark_dep],
     'buf': [rz_io_dep],
     'cmd': [rz_cons_dep, rz_core_dep],
-    'compare': [rz_core_dep, rz_io_dep],
+    'compare': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_io_dep],
     'config': [rz_config_dep],
     'cons': [rz_cons_dep],
     'cons_bar': [rz_cons_dep],

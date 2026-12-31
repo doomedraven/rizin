@@ -1584,12 +1584,12 @@ static int compare_scanned_proc(const void *a, const void *b, void *user) {
 	return cmp ? cmp : RZ_NUM_CMP(left->size, right->size);
 }
 
-/** \brief Append a validated P-code procedure descriptor, deduplicating by descriptor VA. */
-static bool add_pcode_proc(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNULL RzBuffer *b, RZ_NONNULL Vb6Project *vb, RZ_NONNULL RzSetU *seen_desc, RZ_NONNULL const Vb6PublicObject *object, ut32 object_va, RZ_NONNULL const Vb6ObjectInfo *info, ut64 pool, RZ_NONNULL const char *obj_name, RZ_NULLABLE const ut32 *names, ut32 index, ut32 desc_va, RZ_NULLABLE RZ_OUT bool *added_out) {
+/** \brief Append a validated P-code procedure descriptor, optionally deduplicating by descriptor VA. */
+static bool add_pcode_proc(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNULL RzBuffer *b, RZ_NONNULL Vb6Project *vb, RZ_NONNULL RzSetU *seen_desc, RZ_NONNULL const Vb6PublicObject *object, ut32 object_va, RZ_NONNULL const Vb6ObjectInfo *info, ut64 pool, RZ_NONNULL const char *obj_name, RZ_NULLABLE const ut32 *names, ut32 index, ut32 desc_va, bool dedup_seen, RZ_NULLABLE RZ_OUT bool *added_out) {
 	if (added_out) {
 		*added_out = false;
 	}
-	if (!desc_va || rz_set_u_contains(seen_desc, desc_va)) {
+	if (!desc_va || (dedup_seen && rz_set_u_contains(seen_desc, desc_va))) {
 		return true;
 	}
 	Vb6ProcDscInfo desc;
@@ -1663,7 +1663,7 @@ static bool read_methods_from_links(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NON
 			continue;
 		}
 		bool added = false;
-		if (!add_pcode_proc(pe, b, vb, seen_desc, object, object_va, info, pool, obj_name, slot_names, k, desc_va, &added)) {
+		if (!add_pcode_proc(pe, b, vb, seen_desc, object, object_va, info, pool, obj_name, slot_names, k, desc_va, true, &added)) {
 			ok = false;
 			break;
 		}
@@ -1843,7 +1843,7 @@ static bool read_methods(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNULL RzBuff
 	ut32 *names = named ? read_address_table(pe, b, object->method_names, named) : NULL;
 	bool ok = true;
 	for (ut32 i = 0; i < count; i++) {
-		if (!add_pcode_proc(pe, b, vb, seen_desc, object, object_va, info, pool, name, i < named ? names : NULL, i, methods[i], NULL)) {
+		if (!add_pcode_proc(pe, b, vb, seen_desc, object, object_va, info, pool, name, i < named ? names : NULL, i, methods[i], false, NULL)) {
 			ok = false;
 			break;
 		}
@@ -1919,7 +1919,7 @@ static bool read_objects(RZ_NONNULL const PeObj *pe, RZ_BORROW RZ_NONNULL RzBuff
 				// Seed Sub Main early when it belongs to this unmapped object so it wins over corrupt overlaps.
 				if (ok && vb->main_desc) {
 					bool main_added = false;
-					ok = add_pcode_proc(pe, b, vb, seen_desc, &object, va, &info, pool, name, NULL, link_added, vb->main_desc, &main_added);
+					ok = add_pcode_proc(pe, b, vb, seen_desc, &object, va, &info, pool, name, NULL, link_added, vb->main_desc, true, &main_added);
 					if (main_added) {
 						link_added++;
 					}

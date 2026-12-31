@@ -41,12 +41,15 @@ fl~explicit_panic
 fl~rust_utf8
 EOF
 EXPECT=<<EOF
-strings: 177 (data: 122, code: 55)
+strings: 192 (data: 122, code: 70)
 panic_locations: 190 (source_files: 59, user_files: 1, crates: 4)
 main: 0x140001490 (sym.rust.main)
-noreturn_panics: 15
+noreturn_panics: 19
 user_files:
   src/rust_stripped.rs
+user_functions:
+  0x140001490 fcn.140001490 (src/rust_stripped.rs)
+  0x14000235e fcn.14000235e (src/rust_stripped.rs)
 crates:
   addr2line-0.25.0
   gimli-0.32.0
