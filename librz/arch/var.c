@@ -1252,6 +1252,21 @@ static const char *get_regname(RzAnalysis *analysis, RzAnalysisValue *value) {
 	return name;
 }
 
+static RZ_OWN char *guess_fcn_type_name(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL const RzAnalysisFunction *fcn, RZ_NULLABLE const char *fcn_name) {
+	const char *name = fcn_name ? fcn_name : fcn->name;
+	if (!name) {
+		return NULL;
+	}
+	if (fcn->cc && rz_str_startswith(fcn->cc, "golang")) {
+		RzCallable *callable = rz_type_func_get(analysis->typedb, name);
+		if (callable && ((callable->cc && rz_str_startswith(callable->cc, "golang")) || rz_str_startswith(name, "sym.go."))) {
+			return rz_str_dup(name);
+		}
+		return NULL;
+	}
+	return rz_analysis_function_name_guess(analysis->typedb, (char *)name);
+}
+
 static inline bool is_not_read_nor_write(const RzAnalysisOpDirection direction) {
 	return direction != RZ_ANALYSIS_OP_DIR_READ && direction != RZ_ANALYSIS_OP_DIR_WRITE;
 }
@@ -1558,7 +1573,7 @@ static void extract_stack_var(RzAnalysis *analysis, RzAnalysisFunction *fcn, RzA
 		if (isarg) {
 			const char *place = fcn->cc ? rz_analysis_cc_arg(analysis, fcn->cc, ST32_MAX) : NULL;
 			bool stack_rev = place ? !strcmp(place, "stack_rev") : false;
-			char *fname = rz_analysis_function_name_guess(analysis->typedb, fcn->name);
+			char *fname = guess_fcn_type_name(analysis, fcn, NULL);
 			if (fname) {
 				ut64 sum_sz = 0;
 				size_t from, to, i;
@@ -1786,7 +1801,7 @@ RZ_API void rz_analysis_rarg_ctx_init(RZ_NONNULL RzAnalysis *analysis, RZ_NONNUL
 	}
 	ctx->selfreg = rz_analysis_cc_self(analysis, fcn->cc);
 	ctx->errorreg = rz_analysis_cc_error(analysis, fcn->cc);
-	ctx->fname = fcn->name ? rz_analysis_function_name_guess(analysis->typedb, fcn->name) : NULL;
+	ctx->fname = fcn->name ? guess_fcn_type_name(analysis, fcn, NULL) : NULL;
 	if (ctx->fname) {
 		ctx->argc = rz_type_func_args_count(analysis->typedb, ctx->fname);
 	}
@@ -1844,7 +1859,7 @@ RZ_API void rz_analysis_extract_rarg_cached(RZ_NONNULL RzAnalysis *analysis, RZ_
 				}
 			}
 		} else if (!f->is_variadic && f->cc && !strcmp(fcn->cc, f->cc)) {
-			callee = rz_analysis_function_name_guess(analysis->typedb, f->name);
+			callee = guess_fcn_type_name(analysis, f, NULL);
 			if (callee) {
 				callee_rargs = RZ_MIN((size_t)max_count, rz_type_func_args_count(analysis->typedb, callee));
 			}
@@ -2228,7 +2243,7 @@ RZ_API char *rz_analysis_fcn_format_sig(RZ_NONNULL RzAnalysis *analysis, RZ_NONN
 		}
 	}
 
-	char *type_fcn_name = rz_analysis_function_name_guess(analysis->typedb, fcn_name);
+	char *type_fcn_name = guess_fcn_type_name(analysis, fcn, fcn_name);
 	if (type_fcn_name && rz_type_func_exist(analysis->typedb, type_fcn_name)) {
 		RzType *ret_type = rz_type_func_ret(analysis->typedb, type_fcn_name);
 		if (ret_type) {
