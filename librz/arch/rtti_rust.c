@@ -65,6 +65,18 @@ static int rust_section_interval_addr_cmp(ut64 addr, const void *b) {
 }
 
 /**
+ * \brief Check whether \p sec holds executable code rather than Mach-O `__TEXT` constant data.
+ *
+ * Mach-O sections such as `.__TEXT.__const` and `.__TEXT.__cstring` inherit `RZ_PERM_X`
+ * from the `__TEXT` segment even though they contain non-executable data.
+ */
+static bool section_is_rust_exec(RZ_NULLABLE const RzBinSection *sec) {
+	return sec && (sec->perm & RZ_PERM_X) &&
+		!rz_bin_section_is_rodata(sec) &&
+		!(sec->name && rz_str_endswith(sec->name, ".__cstring"));
+}
+
+/**
  * \brief Initialize a sorted executable-section interval table from \p sections.
  *
  * Falls back to uncached `get_vsect_at()` queries when an executable section overlaps
@@ -94,7 +106,7 @@ static void rust_exec_cache_init(
 		if (!sec || sec->is_segment || !sec->vsize) {
 			continue;
 		}
-		bool is_exec = (sec->perm & RZ_PERM_X) != 0;
+		bool is_exec = section_is_rust_exec(sec);
 		ut64 from = rz_bin_object_addr_with_base(obj, sec->vaddr);
 		if (UT64_ADD_OVFCHK(from, sec->vsize)) {
 			cache->overlaps = true;
@@ -311,7 +323,7 @@ static bool addr_has_reloc(RzBin *bin, const RzBinObject *obj, ut64 addr) {
 
 static bool addr_in_text_section(RzAnalysis *analysis, ut64 addr) {
 	RzBinSection *section = analysis->binb.get_vsect_at(analysis->binb.bin, addr);
-	return section && (section->perm & RZ_PERM_X);
+	return section_is_rust_exec(section);
 }
 
 static bool rust_exec_cache_contains(
