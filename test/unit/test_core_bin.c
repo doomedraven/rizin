@@ -1461,7 +1461,6 @@ static bool test_golang_rtti_seq_127_layout(void) {
 	td += 80 + 5 * 24;
 
 	// 7) main.PreExisting struct (80 + 1*24 = 104 bytes) — must not overwrite existing typedb entry
-	const ut64 td_pre = td;
 	const ut64 pre_fields = td + 80;
 	rz_write_le64(mem + td + 0, 4);
 	mem[td + 20] = 0x04;
@@ -1761,10 +1760,31 @@ static bool test_golang_rtti_126_epclntab_bfs_and_bounds(void) {
 	RzFlagItem *f_hidden = rz_flag_get(core->flags, "go.type.main.Hidden");
 	mu_assert_notnull(f_hidden, "BFS discovered unlinked main.Hidden flag");
 	mu_assert_eq(f_hidden->offset, td_hidden, "main.Hidden flag addr");
+	ut64 meta_sz = 0;
+	mu_assert_notnull(rz_meta_get_at(core->analysis, td_hidden, RZ_META_TYPE_DATA, &meta_sz),
+		"go.type.* registers RZ_META_TYPE_DATA");
+	mu_assert_eq(meta_sz, 32, "32-bit abi.Type data meta size");
 
 	RzFlagItem *f_itab = rz_flag_get(core->flags, "go.itab.main.Hidden.main.Runner");
 	mu_assert_notnull(f_itab, "go.itab.main.Hidden.main.Runner flag");
 	mu_assert_eq(f_itab->offset, itab_va, "itab flag addr");
+	meta_sz = 0;
+	mu_assert_notnull(rz_meta_get_at(core->analysis, itab_va, RZ_META_TYPE_DATA, &meta_sz),
+		"go.itab.* registers RZ_META_TYPE_DATA");
+	mu_assert_eq(meta_sz, 16, "32-bit itab data meta size");
+
+	// Verify disasm suppresses raw-byte string previews on RZ_META_TYPE_DATA RTTI targets.
+	ut8 printable_sz[4];
+	rz_write_le32(printable_sz, 0x50); // byte 0 == 'P'
+	rz_io_write_at(core->io, td_hidden, printable_sz, sizeof(printable_sz));
+	// mov eax, imm32 (b8 <td_hidden>) at text_va
+	ut8 insn[5] = { 0xb8, 0, 0, 0, 0 };
+	rz_write_le32(insn + 1, (ut32)td_hidden);
+	rz_io_write_at(core->io, text_va, insn, sizeof(insn));
+	char *dis = rz_core_cmd_strf(core, "pd 1 @ 0x%" PFMT64x, text_va);
+	mu_assert_notnull(dis, "pd 1 output");
+	mu_assert_null(strstr(dis, "\"P\""), "data-typed go.type.* must not emit spurious \"P\" comment");
+	free(dis);
 
 	RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
 	RzBaseType *hbt = rz_type_db_get_struct(typedb, "main.Hidden");

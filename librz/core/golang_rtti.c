@@ -841,7 +841,9 @@ static void go_rtti_set_type_flag(GoRttiCtx *ctx, ut64 td_raw, const char *name)
 	if (rz_flag_get(ctx->core->flags, flag_name)) {
 		return;
 	}
-	rz_flag_set(ctx->core->flags, flag_name, io_va, go_rtti_abi_type_size(ctx));
+	ut64 type_sz = go_rtti_abi_type_size(ctx);
+	rz_flag_set(ctx->core->flags, flag_name, io_va, type_sz);
+	rz_meta_set(ctx->core->analysis, RZ_META_TYPE_DATA, io_va, type_sz, NULL);
 	ctx->n_types_flagged++;
 }
 
@@ -1148,7 +1150,7 @@ static void go_rtti_register_struct(GoRttiCtx *ctx, RzTypeDB *typedb, ut64 td_ra
 	}
 }
 
-static void go_rtti_flag_itab(GoRttiCtx *ctx, ut64 itab_raw, ut64 inter_raw, ut64 concrete_raw) {
+static void go_rtti_flag_itab(GoRttiCtx *ctx, ut64 itab_raw, ut64 inter_raw, ut64 concrete_raw, ut64 itab_sz) {
 	ut64 io_va = 0;
 	if (!go_rtti_to_io(ctx, itab_raw, &io_va)) {
 		return;
@@ -1176,7 +1178,9 @@ static void go_rtti_flag_itab(GoRttiCtx *ctx, ut64 itab_raw, ut64 inter_raw, ut6
 	if (rz_flag_get(ctx->core->flags, flag_name)) {
 		return;
 	}
-	rz_flag_set(ctx->core->flags, flag_name, io_va, ctx->ptrsize * 3);
+	ut64 sz = itab_sz ? itab_sz : (ctx->ptrsize * 3);
+	rz_flag_set(ctx->core->flags, flag_name, io_va, sz);
+	rz_meta_set(ctx->core->analysis, RZ_META_TYPE_DATA, io_va, sz, NULL);
 	ctx->n_itabs_flagged++;
 }
 
@@ -1225,7 +1229,7 @@ static void go_rtti_recover_itabs(GoRttiCtx *ctx) {
 					}
 					step += extra;
 				}
-				go_rtti_flag_itab(ctx, cur, inter_raw, concrete_raw);
+				go_rtti_flag_itab(ctx, cur, inter_raw, concrete_raw, step);
 			}
 			if (step > end - cur) {
 				break;
@@ -1249,7 +1253,7 @@ static void go_rtti_recover_itabs(GoRttiCtx *ctx) {
 			!go_rtti_read_raw_word(ctx, itab_raw + ctx->ptrsize, &concrete_raw)) {
 			continue;
 		}
-		go_rtti_flag_itab(ctx, itab_raw, inter_raw, concrete_raw);
+		go_rtti_flag_itab(ctx, itab_raw, inter_raw, concrete_raw, ctx->ptrsize * 4);
 	}
 }
 

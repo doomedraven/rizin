@@ -4461,6 +4461,11 @@ static void ds_print_ptr(RzDisasmState *ds, int len, int idx) {
 #endif
 		f = rz_flag_get_i(core->flags, refaddr);
 		if (f) {
+			if (print_msg &&
+				(rz_str_startswith(f->name, "go.type.") || rz_str_startswith(f->name, "go.itab.")) &&
+				!rz_meta_get_at(core->analysis, refaddr, RZ_META_TYPE_STRING, NULL)) {
+				print_msg = false;
+			}
 			if (strlen(msg) != 1) {
 				char *msg2 = rz_str_dup(msg);
 				if (msg2) {
