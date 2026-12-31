@@ -9,6 +9,7 @@
  *
  * /
  *   /config => see config.c
+ *   /io_cache => see io/serialize_io.c
  *   /flags => see flag.c
  *   /marks => see mark.c
  *   /analysis => see analysis.c
@@ -158,6 +159,7 @@ static const char *config_exclude_load[] = {
 RZ_API void rz_serialize_core_save(RZ_NONNULL Sdb *db, RZ_NONNULL RzCore *core, RZ_NULLABLE const char *prj_file) {
 	file_save(sdb_ns(db, "file", true), core, prj_file);
 	rz_serialize_config_save(sdb_ns(db, "config", true), core->config, config_exclude_save);
+	rz_serialize_io_cache_save(sdb_ns(db, "io_cache", true), core->io);
 	rz_serialize_flag_save(sdb_ns(db, "flags", true), core->flags);
 	rz_serialize_mark_save(sdb_ns(db, "marks", true), core->marks);
 	rz_serialize_analysis_save(sdb_ns(db, "analysis", true), core->analysis);
@@ -186,6 +188,20 @@ RZ_API bool rz_serialize_core_load(RZ_NONNULL Sdb *db, RZ_NONNULL RzCore *core, 
 		SUB("file", file_load(subdb, core, prj_file, res));
 	}
 	SUB("config", rz_serialize_config_load(subdb, core->config, config_exclude_load));
+	// Reconcile io.cache, io.cache.read, and io.cache.write deterministically
+	// because sdb_foreach iterates config keys in unspecified hash order.
+	int cached = 0;
+	if (rz_config_get_b(core->config, "io.cache")) {
+		cached |= RZ_PERM_R | RZ_PERM_W;
+	}
+	if (rz_config_get_b(core->config, "io.cache.read")) {
+		cached |= RZ_PERM_R;
+	}
+	if (rz_config_get_b(core->config, "io.cache.write")) {
+		cached |= RZ_PERM_W;
+	}
+	core->io->cached = cached;
+	SUB("io_cache", rz_serialize_io_cache_load(subdb, core->io, res));
 	SUB("flags", rz_serialize_flag_load(subdb, core->flags, res));
 	SUB("marks", rz_serialize_mark_load(subdb, core->marks, res));
 	SUB("analysis", rz_serialize_analysis_load(subdb, core->analysis, res));
@@ -216,7 +232,7 @@ RZ_API bool rz_serialize_core_load(RZ_NONNULL Sdb *db, RZ_NONNULL RzCore *core, 
 /* these file functions are a high-level serialization of RBin and RIO, i.e. for loading the project's underlying binary.
  * It only supports a subset of possible RBin and RIO configurations:
  *  - Only a single binary, loaded as a regular file
- *  - No IO cache (if there is cache, it will be discarded on save)
+ *  - IO write cache patches are persisted separately under /core/io_cache
  *  - No custom IO mappings, etc.
  * Thus it will eventually be replaced by more in-depth serialization of RBin and RIO.
  *
