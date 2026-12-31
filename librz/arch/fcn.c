@@ -1263,6 +1263,64 @@ static inline bool op_is_known_reg_jump(const RzAnalysisOp *op, bool last_is_reg
 		op->reg && last_reg_mov_lea_name && RZ_STR_EQ(op->reg, last_reg_mov_lea_name);
 }
 
+static bool cfg_repair_fcn_multiblock_pass(RzAnalysis *analysis, RzAnalysisFunction *fcn, RzVector *tasks) {
+	if (!analysis->opt.deobf_cfg || !fcn->bbs || !analysis->iob.io) {
+		return false;
+	}
+	bool added = false;
+	/* Snapshot existing blocks because resolving targets adds new blocks on next task run */
+	size_t n_bbs = rz_pvector_len(fcn->bbs);
+	for (size_t i = 0; i < n_bbs; i++) {
+		RzAnalysisBlock *bb = rz_pvector_at(fcn->bbs, i);
+		if (!bb || !bb->ninstr || bb->switch_op || bb->jump != UT64_MAX || bb->fail != UT64_MAX) {
+			continue;
+		}
+		ut64 last_addr = rz_analysis_block_get_op_addr(bb, bb->ninstr - 1);
+		if (last_addr == UT64_MAX) {
+			continue;
+		}
+		ut8 buf[32] = { 0 };
+		int nread = analysis->iob.nread_at
+			? analysis->iob.nread_at(analysis->iob.io, last_addr, buf, sizeof(buf))
+			: (analysis->iob.read_at && analysis->iob.read_at(analysis->iob.io, last_addr, buf, sizeof(buf)) ? (int)sizeof(buf) : 0);
+		if (nread <= 0) {
+			continue;
+		}
+		RzAnalysisOp op = { 0 };
+		rz_analysis_op_init(&op);
+		int sz = rz_analysis_op(analysis, &op, last_addr, buf, nread, RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_IL);
+		ut32 op_type = op.type & RZ_ANALYSIS_OP_TYPE_MASK;
+		bool is_indirect = sz > 0 && (op_type == RZ_ANALYSIS_OP_TYPE_UJMP || op_type == RZ_ANALYSIS_OP_TYPE_RJMP || op_type == RZ_ANALYSIS_OP_TYPE_MJMP || op_type == RZ_ANALYSIS_OP_TYPE_IJMP || op_type == RZ_ANALYSIS_OP_TYPE_IRJMP);
+		if (is_indirect) {
+			RzVector resolved;
+			rz_vector_init(&resolved, sizeof(ut64), NULL, NULL);
+			if (rz_analysis_cfg_repair_resolve_indirect(analysis, fcn, bb, &op, &resolved)) {
+				size_t n_targets = rz_vector_len(&resolved);
+				if (n_targets == 1) {
+					ut64 target = *(ut64 *)rz_vector_index_ptr(&resolved, 0);
+					bb->jump = target;
+					bb->fail = UT64_MAX;
+					rz_analysis_hint_set_jump(analysis, op.addr, target);
+					rz_analysis_xrefs_set(analysis, op.addr, target, RZ_ANALYSIS_XREF_TYPE_CODE);
+					rz_analysis_task_item_new(analysis, tasks, fcn, NULL, target, bb->sp_entry);
+					added = true;
+				} else if (n_targets >= 2) {
+					for (size_t ti = 0; ti < n_targets; ti++) {
+						ut64 target = *(ut64 *)rz_vector_index_ptr(&resolved, ti);
+						rz_analysis_block_add_switch_case(bb, op.addr, ti, target);
+						rz_analysis_xrefs_set(analysis, op.addr, target, RZ_ANALYSIS_XREF_TYPE_CODE);
+						rz_analysis_task_item_new(analysis, tasks, fcn, NULL, target, bb->sp_entry);
+					}
+					added = true;
+				}
+			}
+			rz_vector_fini(&resolved);
+		}
+		rz_analysis_op_fini(&op);
+	}
+	return added;
+}
+
 static int analyze_function_locally(RzAnalysis *analysis, RzAnalysisFunction *fcn, ut64 address) {
 	rz_return_val_if_fail(analysis && fcn, RZ_ANALYSIS_RET_ERROR);
 	RzVector tasks;
@@ -1271,6 +1329,12 @@ static int analyze_function_locally(RzAnalysis *analysis, RzAnalysisFunction *fc
 	rz_vector_push(&tasks, &item);
 	int saved_stack = fcn->stack; // TODO: DO NOT use fcn->stack to keep track of stack during analysis
 	int ret = rz_analysis_run_tasks(&tasks);
+	for (int round = 0; round < 4 && analysis->opt.deobf_cfg; round++) {
+		if (!cfg_repair_fcn_multiblock_pass(analysis, fcn, &tasks)) {
+			break;
+		}
+		ret = rz_analysis_run_tasks(&tasks);
+	}
 	cfg_repair_fcn_opaque_pass(analysis, fcn);
 	rz_vector_fini(&tasks);
 	fcn->stack = saved_stack;
@@ -2565,6 +2629,12 @@ RZ_API int rz_analysis_fcn(RzAnalysis *analysis, RzAnalysisFunction *fcn, ut64 a
 	rz_vector_init(&tasks, sizeof(RzAnalysisTaskItem), NULL, NULL);
 	rz_analysis_task_item_new(analysis, &tasks, fcn, NULL, addr, 0);
 	int ret = run_analysis_tasks(&tasks, reftype == RZ_ANALYSIS_XREF_TYPE_CALL);
+	for (int round = 0; round < 4 && analysis->opt.deobf_cfg; round++) {
+		if (!cfg_repair_fcn_multiblock_pass(analysis, fcn, &tasks)) {
+			break;
+		}
+		ret = run_analysis_tasks(&tasks, false);
+	}
 	cfg_repair_fcn_opaque_pass(analysis, fcn);
 	rz_vector_fini(&tasks);
 	return ret;

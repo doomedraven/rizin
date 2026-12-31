@@ -410,6 +410,108 @@ bool test_cfg_repair_trampoline_folding_x86(void) {
 	mu_end;
 }
 
+bool test_cfg_repair_multiblock_diamond_targets_x64(void) {
+	/*
+	 * 0x7000: test edi, edi           ; 85 ff
+	 * 0x7002: jz 0x7010               ; 74 0c
+	 * 0x7004: mov rax, 0x7030         ; 48 c7 c0 30 70 00 00
+	 * 0x700b: jmp 0x7020              ; eb 13
+	 * 0x7010: mov rax, 0x7040         ; 48 c7 c0 40 70 00 00
+	 * 0x7017: jmp 0x7020              ; eb 07
+	 * 0x7020: jmp rax                 ; ff e0  -> recovers {0x7030, 0x7040}
+	 * 0x7030: mov eax, 1; ret         ; b8 01 00 00 00 c3
+	 * 0x7040: mov eax, 2; ret         ; b8 02 00 00 00 c3
+	 */
+	ut8 code[0x60];
+	memset(code, 0x90, sizeof(code));
+	const ut8 b0[] = { 0x85, 0xff, 0x74, 0x0c };
+	const ut8 b1[] = { 0x48, 0xc7, 0xc0, 0x30, 0x70, 0x00, 0x00, 0xeb, 0x13 };
+	const ut8 b2[] = { 0x48, 0xc7, 0xc0, 0x40, 0x70, 0x00, 0x00, 0xeb, 0x07 };
+	const ut8 disp[] = { 0xff, 0xe0 };
+	const ut8 t1[] = { 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 t2[] = { 0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3 };
+	memcpy(code + 0x00, b0, sizeof(b0));
+	memcpy(code + 0x04, b1, sizeof(b1));
+	memcpy(code + 0x10, b2, sizeof(b2));
+	memcpy(code + 0x20, disp, sizeof(disp));
+	memcpy(code + 0x30, t1, sizeof(t1));
+	memcpy(code + 0x40, t2, sizeof(t2));
+
+	RzCore *core = setup_mem_core("x86", 64, 0x7000, code, sizeof(code), true);
+	mu_assert_notnull(core, "diamond core");
+	rz_core_analysis_fcn(core, 0x7000, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+
+	RzAnalysisBlock *db = rz_analysis_get_block_at(core->analysis, 0x7020);
+	mu_assert_notnull(db, "dispatch bb");
+	mu_assert_notnull(db->switch_op, "diamond switch_op created");
+	mu_assert_eq(rz_pvector_len(db->switch_op->cases), 2, "2 switch targets recovered");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0x7030), "target 0x7030 created");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0x7040), "target 0x7040 created");
+
+	rz_core_free(core);
+	mu_end;
+}
+
+bool test_cfg_repair_encrypted_jmptbl_x64(void) {
+	/*
+	 * Obfuscated XOR-encoded indirect branch table in RO memory:
+	 * 0x8000: cmp edi, 2                      ; 83 ff 02
+	 * 0x8003: ja 0x8050                       ; 77 4b
+	 * 0x8005: lea rax, [rip + 0x54]           ; 48 8d 05 54 00 00 00  -> 0x8060
+	 * 0x800c: mov rax, [rax + rdi*8]          ; 48 8b 04 f8
+	 * 0x8010: xor rax, 0x5555                 ; 48 35 55 55 00 00
+	 * 0x8016: jmp rax                         ; ff e0
+	 * 0x8030: mov eax, 1; ret
+	 * 0x8040: mov eax, 2; ret
+	 * 0x8050: mov eax, 3; ret
+	 * 0x8060: dq 0x8030^0x5555, 0x8040^0x5555, 0x8050^0x5555
+	 */
+	ut8 code[0x90];
+	memset(code, 0x90, sizeof(code));
+	const ut8 hdr[] = {
+		0x83, 0xff, 0x02,
+		0x77, 0x4b,
+		0x48, 0x8d, 0x05, 0x54, 0x00, 0x00, 0x00,
+		0x48, 0x8b, 0x04, 0xf8,
+		0x48, 0x35, 0x55, 0x55, 0x00, 0x00,
+		0xff, 0xe0
+	};
+	const ut8 t0[] = { 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 t1[] = { 0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 t2[] = { 0xb8, 0x03, 0x00, 0x00, 0x00, 0xc3 };
+	memcpy(code, hdr, sizeof(hdr));
+	memcpy(code + 0x30, t0, sizeof(t0));
+	memcpy(code + 0x40, t1, sizeof(t1));
+	memcpy(code + 0x50, t2, sizeof(t2));
+	rz_write_le64(code + 0x60, 0x8030ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x68, 0x8040ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x70, 0x8050ULL ^ 0x5555ULL);
+
+	RzCore *core = setup_mem_core("x86", 64, 0x8000, code, sizeof(code), true);
+	mu_assert_notnull(core, "enc jmptbl core");
+	rz_core_analysis_fcn(core, 0x8000, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+
+	RzAnalysisBlock *db = rz_analysis_get_block_at(core->analysis, 0x8005);
+	mu_assert_notnull(db, "dispatch bb");
+	mu_assert_notnull(db->switch_op, "XOR jmptbl switch_op created");
+	mu_assert_eq(rz_pvector_len(db->switch_op->cases), 3, "3 XOR-decoded targets recovered");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0x8030), "case 0 bb");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0x8040), "case 1 bb");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0x8050), "case 2 bb");
+	rz_core_free(core);
+
+	/* Negative fail-closed test: corrupt entry 1 to unmapped address -> must reject entire table */
+	rz_write_le64(code + 0x68, 0xdeadbeefULL ^ 0x5555ULL);
+	core = setup_mem_core("x86", 64, 0x8000, code, sizeof(code), true);
+	mu_assert_notnull(core, "corrupt jmptbl core");
+	rz_core_analysis_fcn(core, 0x8000, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	db = rz_analysis_get_block_at(core->analysis, 0x8005);
+	mu_assert_notnull(db, "corrupt dispatch bb");
+	mu_assert_null(db->switch_op, "corrupt table fails closed with no switch_op");
+	rz_core_free(core);
+	mu_end;
+}
+
 int all_tests(void) {
 	mu_run_test(test_cfg_repair_push_add_ret_x64);
 	mu_run_test(test_cfg_repair_call_getpc_indirect_jmp_x64);
@@ -419,6 +521,8 @@ int all_tests(void) {
 	mu_run_test(test_cfg_repair_ro_mem_and_thunk);
 	mu_run_test(test_cfg_repair_ucall_havoc_and_self_loop_x64);
 	mu_run_test(test_cfg_repair_trampoline_folding_x86);
+	mu_run_test(test_cfg_repair_multiblock_diamond_targets_x64);
+	mu_run_test(test_cfg_repair_encrypted_jmptbl_x64);
 	return tests_passed != tests_run;
 }
 
