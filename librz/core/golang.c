@@ -1815,6 +1815,7 @@ RZ_API bool rz_core_analysis_recover_golang_functions(RzCore *core) {
 	void **iter;
 	RzBinSection *section;
 	ut32 num_syms = 0;
+	ut64 text_size = 0;
 	GoPcLnTab pclntab = { 0 };
 	ut8 header[GO_PCLNTAB_HDR_PREFIX_SIZE] = { 0 };
 
@@ -1833,6 +1834,7 @@ RZ_API bool rz_core_analysis_recover_golang_functions(RzCore *core) {
 			(RZ_STR_EQ(section->name, ".text") || strstr(section->name, "__text"))) {
 			pclntab.file_text_start = section->vaddr;
 			pclntab.text_size = section->vsize;
+			text_size = section->vsize ? section->vsize : section->size;
 		}
 	}
 
@@ -1925,6 +1927,18 @@ RZ_API bool rz_core_analysis_recover_golang_functions(RzCore *core) {
 		}
 		analyse_golang_symbols(core);
 		rz_golang_load_types(core, orig_ptrsize);
+		GoRttiHint rtti_hint = {
+			.pclntab_vaddr = pclntab.vaddr,
+			.funcnametab = pclntab.funcnametab,
+			.functab = pclntab.functab,
+			.text_start = pclntab.text_start,
+			.text_size = text_size,
+			.nfunctab = pclntab.nfunctab,
+			.ptrsize = orig_ptrsize,
+			.version = pclntab.version,
+			.big_endian = pclntab.big_endian,
+		};
+		rz_core_analysis_recover_golang_rtti(core, &rtti_hint);
 		return true;
 	}
 

@@ -71,6 +71,7 @@ rz_core_sources = [
   'disasm.c',
   'fortune.c',
   'golang.c',
+  'golang_rtti.c',
   'ceh_lsda.c',
   'cbtf.c',
   'cswift.c',
