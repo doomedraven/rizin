@@ -34,6 +34,44 @@ typedef enum {
  */
 #define REPEAT_RUNS_MAX 0x1000
 
+static bool absint_pure_same_var(const RzILOpPure *a, const RzILOpPure *b) {
+	if (!a || !b || a->code != b->code) {
+		return false;
+	}
+	if (a->code == RZ_IL_OP_VAR) {
+		return a->op.var.kind == b->op.var.kind && a->op.var.hash == b->op.var.hash;
+	}
+	if (a->code == RZ_IL_OP_CAST) {
+		return a->op.cast.length == b->op.cast.length &&
+			absint_pure_same_var(a->op.cast.val, b->op.cast.val);
+	}
+	return false;
+}
+
+static EvalResult eval_pure_same_var_binop(RzAbsIntRunContext *ctx, RzILOpPureCode code,
+	const RzILOpPure *px, RzAbsIntVal *out) {
+	if (code == RZ_IL_OP_EQ || code == RZ_IL_OP_ULE || code == RZ_IL_OP_SLE) {
+		val_domain(ctx->inst)->set_const_bool(out, true);
+		return EVAL_RESULT_OK;
+	}
+	if (code == RZ_IL_OP_XOR) {
+		val_domain(ctx->inst)->set_const_bool(out, false);
+		return EVAL_RESULT_OK;
+	}
+	if (code == RZ_IL_OP_LOGXOR || code == RZ_IL_OP_SUB) {
+		ut32 width = px->code == RZ_IL_OP_CAST ? px->op.cast.length : ctx->inst->il_ctx->config->pc_size;
+		if (width > 0) {
+			RzBitVector *z = rz_bv_new_zero(width);
+			if (z) {
+				val_domain(ctx->inst)->set_const_bv(out, z);
+				rz_bv_free(z);
+				return EVAL_RESULT_OK;
+			}
+		}
+	}
+	return EVAL_RESULT_ERROR;
+}
+
 /**
  * \brief Adds a comment to \p addr.
  * If there is already a comment at this address \p cmt will be appended to it.
@@ -570,6 +608,13 @@ static EvalResult eval_pure(RzAbsIntRunContext *ctx, const RzILOpPure *pure, RZ_
 		} else {
 			px = pure->op.binop.x;
 			py = pure->op.binop.y;
+		}
+		if (absint_pure_same_var(px, py) &&
+			(pure->code == RZ_IL_OP_EQ || pure->code == RZ_IL_OP_ULE || pure->code == RZ_IL_OP_SLE ||
+				pure->code == RZ_IL_OP_XOR || pure->code == RZ_IL_OP_LOGXOR || pure->code == RZ_IL_OP_SUB)) {
+			if (eval_pure_same_var_binop(ctx, pure->code, px, out) == EVAL_RESULT_OK) {
+				break;
+			}
 		}
 		EVAL_SUB_OR_RETURN(px, out);
 		// Hint: As an optimization, we could short-circuit if out is top here.
@@ -1380,6 +1425,7 @@ RZ_API bool rz_absint_result_apply_to_analysis(RZ_NONNULL RzAbsIntResult *res, R
 }
 
 extern RZ_IPI RzAbsIntValueDomain rz_absint_value_domain_const;
+extern RZ_IPI RzAbsIntValueDomain rz_absint_value_domain_known_bits;
 
 /**
  * \brief Get the inquiry-builtin value domain by its id
@@ -1391,6 +1437,8 @@ RZ_API RZ_NULLABLE const RzAbsIntValueDomain *rz_absint_builtin_value_domain(RzA
 	switch (dom) {
 	case RZ_ABSINT_VALUE_DOMAIN_CONST:
 		return &rz_absint_value_domain_const;
+	case RZ_ABSINT_VALUE_DOMAIN_KNOWN_BITS:
+		return &rz_absint_value_domain_known_bits;
 	}
 	return NULL;
 }
