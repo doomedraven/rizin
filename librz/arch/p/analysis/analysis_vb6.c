@@ -146,7 +146,15 @@ static char *vb6_reg_profile(RzAnalysis *analysis) {
 		"gpr esp .32 4 0\n"
 		"gpr ebp .32 8 0\n"
 		"gpr pr .32 12 0\n"
-		"gpr eax .32 16 0\n");
+		"gpr eax .32 16 0\n"
+		"fpu st0 .64 0 0\n"
+		"fpu st1 .64 8 0\n"
+		"fpu st2 .64 16 0\n"
+		"fpu st3 .64 24 0\n"
+		"fpu st4 .64 32 0\n"
+		"fpu st5 .64 40 0\n"
+		"fpu st6 .64 48 0\n"
+		"fpu st7 .64 56 0\n");
 }
 
 RzAnalysisPlugin rz_analysis_plugin_vb6 = {
