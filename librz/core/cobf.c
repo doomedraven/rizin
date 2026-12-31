@@ -254,9 +254,9 @@ static void detect_fcn_cff(RzCore *core, RzAnalysisFunction *fcn, RzVector /*<Ob
 		ht_uu_inc(indeg, bb->jump);
 		ht_uu_inc(indeg, bb->fail);
 		if (bb->switch_op && bb->switch_op->cases) {
-			RzListIter *cit;
-			RzAnalysisCaseOp *cop;
-			rz_list_foreach (bb->switch_op->cases, cit, cop) {
+			void **cit;
+			rz_pvector_foreach (bb->switch_op->cases, cit) {
+				const RzAnalysisCaseOp *cop = *cit;
 				ht_uu_inc(indeg, cop->jump);
 			}
 		}
@@ -272,7 +272,7 @@ static void detect_fcn_cff(RzCore *core, RzAnalysisFunction *fcn, RzVector /*<Ob
 		if (!found || deg < OBF_CFF_MIN_INDEG || deg * 3 < nbbs) {
 			continue;
 		}
-		ut32 ncases = (bb->switch_op && bb->switch_op->cases) ? (ut32)rz_list_length(bb->switch_op->cases) : 0;
+		ut32 ncases = (bb->switch_op && bb->switch_op->cases) ? (ut32)rz_pvector_len(bb->switch_op->cases) : 0;
 		bool indirect = false;
 		bool is_branch = (bb->jump != UT64_MAX && bb->fail != UT64_MAX);
 		if (bb->ninstr > 0 && ncases < OBF_CFF_MIN_CASES) {

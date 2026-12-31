@@ -436,9 +436,9 @@ RZ_API bool rz_analysis_blocks_rebase(RZ_NONNULL RzAnalysis *analysis, RZ_NONNUL
 		}
 		if (bb->switch_op) {
 			bb->switch_op->addr += diff;
-			RzListIter *cit;
-			RzAnalysisCaseOp *cop;
-			rz_list_foreach (bb->switch_op->cases, cit, cop) {
+			void **cit;
+			rz_pvector_foreach (bb->switch_op->cases, cit) {
+				RzAnalysisCaseOp *cop = *cit;
 				cop->addr += diff;
 				cop->jump += diff;
 			}

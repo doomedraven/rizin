@@ -1163,7 +1163,7 @@ bool test_rz_analysis_rebase() {
 	mu_assert_eq(b1->jump, 0x1200, "rebased b1->jump");
 	mu_assert_eq(b1->fail, 0x1120, "rebased b1->fail");
 	mu_assert_eq(b1->switch_op->addr, 0x1104, "rebased switch_op->addr");
-	RzAnalysisCaseOp *cop = rz_list_first_val(b1->switch_op->cases);
+	RzAnalysisCaseOp *cop = rz_pvector_at(b1->switch_op->cases, 0);
 	mu_assert_eq(cop->addr, 0x1108, "rebased case addr");
 	mu_assert_eq(cop->jump, 0x1200, "rebased case jump");
 
@@ -3009,7 +3009,7 @@ bool test_delta_jmptbl_scan_cache(void) {
 	RzAnalysisBlock *dispatch = rz_analysis_get_block_at(core->analysis, 0x1005);
 	mu_assert_notnull(dispatch, "dispatch block exists");
 	mu_assert_notnull(dispatch->switch_op, "sliding cache must not hide later delta switch");
-	mu_assert_eq(rz_list_length(dispatch->switch_op->cases), 3, "expected 3 cases");
+	mu_assert_eq(rz_pvector_len(dispatch->switch_op->cases), 3, "expected 3 cases");
 
 	// Case 2: two LEAs before a JMP terminator, followed by a valid delta switch at 0x1120.
 	// 0x1100: lea r8, [rip + 0]; lea r9, [rip + 0]; jmp 0x1120
@@ -3040,7 +3040,7 @@ bool test_delta_jmptbl_scan_cache(void) {
 	RzAnalysisBlock *dispatch2 = rz_analysis_get_block_at(core->analysis, 0x1125);
 	mu_assert_notnull(dispatch2, "dispatch2 block exists");
 	mu_assert_notnull(dispatch2->switch_op, "terminated cache must not hide switch after jmp");
-	mu_assert_eq(rz_list_length(dispatch2->switch_op->cases), 3, "expected 3 cases in fcn_term");
+	mu_assert_eq(rz_pvector_len(dispatch2->switch_op->cases), 3, "expected 3 cases in fcn_term");
 
 	rz_core_free(core);
 	mu_end;

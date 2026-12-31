@@ -98,8 +98,8 @@ static bool test_flow(void) {
 	mu_assert_eq(rz_analysis_op(a, &op, 0x20, bytes, len, 0), 8, "On GoTo size");
 	mu_assert_notnull(op.switch_op, "missing jump table");
 	mu_assert_eq(op.switch_op->def_val, 0x28, "out-of-range selector");
-	mu_assert_eq(rz_list_length(op.switch_op->cases), 2, "cases");
-	RzAnalysisCaseOp *last = rz_list_get_n(op.switch_op->cases, 1);
+	mu_assert_eq(rz_pvector_len(op.switch_op->cases), 2, "cases");
+	RzAnalysisCaseOp *last = rz_pvector_at(op.switch_op->cases, 1);
 	mu_assert_eq(last->value, 2, "one-based selector");
 	mu_assert_eq(last->jump, 0x30, "second label");
 	rz_analysis_op_fini(&op);

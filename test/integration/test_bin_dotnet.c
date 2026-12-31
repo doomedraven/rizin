@@ -602,12 +602,12 @@ static bool test_dotnet_cil_switch_and_field_xrefs(void) {
 	mu_assert_eq(op.type, RZ_ANALYSIS_OP_TYPE_SWITCH, "switch op type");
 	mu_assert_eq(op.fail, 0x1011u, "switch default fallthrough");
 	mu_assert_notnull(op.switch_op, "switch_op populated");
-	mu_assert_eq(rz_list_length(op.switch_op->cases), 3, "3 switch cases");
+	mu_assert_eq(rz_pvector_len(op.switch_op->cases), 3, "3 switch cases");
 	const ut64 exp_targets[] = { 0x1015u, 0x1021u, 0x100fu };
-	RzListIter *it;
-	RzAnalysisCaseOp *cop;
+	void **it;
 	ut32 ci = 0;
-	rz_list_foreach (op.switch_op->cases, it, cop) {
+	rz_pvector_foreach (op.switch_op->cases, it) {
+		const RzAnalysisCaseOp *cop = *it;
 		mu_assert_eq(cop->value, ci, "switch case value");
 		mu_assert_eq(cop->jump, exp_targets[ci], "switch case jump target");
 		ci++;
@@ -648,10 +648,11 @@ static bool test_dotnet_cil_switch_and_field_xrefs(void) {
 	mu_assert_eq(op.type, RZ_ANALYSIS_OP_TYPE_SWITCH, "prefixed switch op type");
 	mu_assert_eq(op.fail, 0x100fu, "prefixed switch default fallthrough");
 	mu_assert_notnull(op.switch_op, "prefixed switch_op populated");
-	mu_assert_eq(rz_list_length(op.switch_op->cases), 2, "2 prefixed switch cases");
+	mu_assert_eq(rz_pvector_len(op.switch_op->cases), 2, "2 prefixed switch cases");
 	const ut64 exp_prefixed_targets[] = { 0x1017u, 0x100bu };
 	ci = 0;
-	rz_list_foreach (op.switch_op->cases, it, cop) {
+	rz_pvector_foreach (op.switch_op->cases, it) {
+		const RzAnalysisCaseOp *cop = *it;
 		mu_assert_eq(cop->value, ci, "prefixed switch case value");
 		mu_assert_eq(cop->jump, exp_prefixed_targets[ci], "prefixed switch case jump target");
 		ci++;
