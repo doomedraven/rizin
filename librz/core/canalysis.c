@@ -2659,12 +2659,14 @@ static void analysis_function_ranges(RzCore *core, RzBinFile *bf, int depth) {
 
 	bool want_va = core->io->va && (!o->info || o->info->has_va);
 	bool prev_hasnext = rz_config_get_bool(core->config, "analysis.hasnext");
+	bool prev_nopskip = rz_config_get_bool(core->config, "analysis.nopskip");
 	bool had_limits = rz_analysis_has_valid_limits(core->analysis);
 	ut64 prev_from = UT64_MAX, prev_to = UT64_MAX;
 	if (had_limits) {
 		rz_analysis_get_limits(core->analysis, &prev_from, &prev_to);
 	}
 	rz_config_set_bool(core->config, "analysis.hasnext", false);
+	rz_config_set_bool(core->config, "analysis.nopskip", false);
 
 	/* Pass 1: analyze each binary-provided range within its bounds at depth 1
 	 * so per-range limits cannot leak into callees or overshoot into neighbors. */
@@ -2750,6 +2752,7 @@ static void analysis_function_ranges(RzCore *core, RzBinFile *bf, int depth) {
 		rz_list_free(xrefs);
 	}
 	rz_vector_fini(&seeded_addrs);
+	rz_config_set_bool(core->config, "analysis.nopskip", prev_nopskip);
 	rz_config_set_bool(core->config, "analysis.hasnext", prev_hasnext);
 }
 
