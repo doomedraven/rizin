@@ -685,7 +685,25 @@ typedef struct {
 	RzCore *core;
 	const char *cc;
 	const char *abi0_cc;
+	const char *fcnpfx;
+	RzPVector /*<char *>*/ stale_fcn_flags;
 } GolangAnalyseCtx;
+
+static bool is_auto_fcn_name(RZ_NULLABLE const char *name, RZ_NULLABLE const char *fcnpfx) {
+	if (!name) {
+		return false;
+	}
+	if (rz_str_startswith(name, "fcn.") || rz_str_startswith(name, "sub.")) {
+		return true;
+	}
+	if (RZ_STR_ISNOTEMPTY(fcnpfx)) {
+		size_t pfx_len = strlen(fcnpfx);
+		if (!strncmp(name, fcnpfx, pfx_len) && name[pfx_len] == '.') {
+			return true;
+		}
+	}
+	return false;
+}
 
 static bool analyse_golang_symgo_function(RzFlagItem *fi, void *user) {
 	GolangAnalyseCtx *ctx = (GolangAnalyseCtx *)user;
@@ -693,12 +711,23 @@ static bool analyse_golang_symgo_function(RzFlagItem *fi, void *user) {
 
 	rz_core_analysis_fcn(core, fi->offset, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
 
-	const char *target_cc = (ctx->abi0_cc && rz_core_analysis_is_golang_abi0_addr(core, fi->offset))
-		? ctx->abi0_cc
-		: ctx->cc;
-	if (target_cc) {
-		RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, fi->offset);
-		if (fcn) {
+	RzAnalysisFunction *fcn = rz_analysis_get_function_at(core->analysis, fi->offset);
+	if (fcn) {
+		if (RZ_STR_ISNOTEMPTY(fi->name) && is_auto_fcn_name(fcn->name, ctx->fcnpfx)) {
+			char *old_name = rz_str_dup(fcn->name);
+			if (rz_analysis_function_rename(fcn, fi->name)) {
+				fcn->type = RZ_ANALYSIS_FCN_TYPE_SYM;
+				if (old_name && !rz_pvector_push(&ctx->stale_fcn_flags, old_name)) {
+					free(old_name);
+				}
+			} else {
+				free(old_name);
+			}
+		}
+		const char *target_cc = (ctx->abi0_cc && rz_core_analysis_is_golang_abi0_addr(core, fi->offset))
+			? ctx->abi0_cc
+			: ctx->cc;
+		if (target_cc) {
 			fcn->cc = target_cc;
 		}
 	}
@@ -770,13 +799,31 @@ static void analyse_golang_symbols(RzCore *core) {
 	GolangAnalyseCtx actx = {
 		.core = core,
 		.cc = (detected_cc && cpool) ? rz_str_constpool_get(cpool, detected_cc) : NULL,
-		.abi0_cc = abi0_cc
+		.abi0_cc = abi0_cc,
+		.fcnpfx = rz_config_get(core->config, "analysis.fcnprefix"),
 	};
+	rz_pvector_init(&actx.stale_fcn_flags, free);
 
 	bool prev_hasnext = rz_config_get_b(core->config, "analysis.hasnext");
+	bool prev_nopskip = rz_config_get_b(core->config, "analysis.nopskip");
 	rz_config_set_b(core->config, "analysis.hasnext", false);
+	rz_config_set_b(core->config, "analysis.nopskip", false);
 	rz_flag_foreach_space_glob(core->flags, "sym.go.*", symbols, analyse_golang_symgo_function, &actx);
+	rz_config_set_b(core->config, "analysis.nopskip", prev_nopskip);
 	rz_config_set_b(core->config, "analysis.hasnext", prev_hasnext);
+
+	const RzSpace *fcns_space = rz_flag_space_get(core->flags, RZ_FLAGS_FS_FUNCTIONS);
+	if (fcns_space) {
+		void **it;
+		rz_pvector_foreach (&actx.stale_fcn_flags, it) {
+			const char *old_name = *it;
+			RzFlagItem *old_flag = rz_flag_get(core->flags, old_name);
+			if (old_flag && old_flag->space == fcns_space) {
+				rz_flag_unset(core->flags, old_flag);
+			}
+		}
+	}
+	rz_pvector_fini(&actx.stale_fcn_flags);
 	rz_core_notify_done(core, "Analyze all flags starting with sym.go. (aF @@f:sym.go.*)");
 }
 
