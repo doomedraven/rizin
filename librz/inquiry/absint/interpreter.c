@@ -34,6 +34,143 @@ typedef enum {
  */
 #define REPEAT_RUNS_MAX 0x1000
 
+#define ABSINT_PURE_EQ_MAX_DEPTH 4
+
+static bool absint_pure_same_var_rec(const RzILOpPure *a, const RzILOpPure *b, ut32 depth);
+
+static bool absint_pure_fill_eq(const RzILOpPure *a, const RzILOpPure *b, ut32 depth) {
+	if (!a || !b || a->code != b->code || depth > ABSINT_PURE_EQ_MAX_DEPTH) {
+		return false;
+	}
+	switch (a->code) {
+	case RZ_IL_OP_B0:
+	case RZ_IL_OP_B1:
+		return true;
+	case RZ_IL_OP_VAR:
+		return a->op.var.kind == b->op.var.kind &&
+			a->op.var.hash == b->op.var.hash &&
+			RZ_STR_EQ(a->op.var.v, b->op.var.v);
+	case RZ_IL_OP_MSB:
+	case RZ_IL_OP_LSB:
+		return absint_pure_same_var_rec(a->op.unop.x, b->op.unop.x, depth + 1);
+	case RZ_IL_OP_INV:
+		return absint_pure_fill_eq(a->op.unop.x, b->op.unop.x, depth + 1);
+	default:
+		return false;
+	}
+}
+
+static bool absint_pure_same_var_rec(const RzILOpPure *a, const RzILOpPure *b, ut32 depth) {
+	if (!a || !b || a->code != b->code || depth > ABSINT_PURE_EQ_MAX_DEPTH) {
+		return false;
+	}
+	if (a->code == RZ_IL_OP_VAR) {
+		return a->op.var.kind == b->op.var.kind &&
+			a->op.var.hash == b->op.var.hash &&
+			RZ_STR_EQ(a->op.var.v, b->op.var.v);
+	}
+	if (a->code == RZ_IL_OP_CAST) {
+		return a->op.cast.length == b->op.cast.length &&
+			absint_pure_fill_eq(a->op.cast.fill, b->op.cast.fill, depth + 1) &&
+			absint_pure_same_var_rec(a->op.cast.val, b->op.cast.val, depth + 1);
+	}
+	return false;
+}
+
+static bool absint_pure_same_var(const RzILOpPure *a, const RzILOpPure *b) {
+	return absint_pure_same_var_rec(a, b, 0);
+}
+
+static bool absint_pure_vars_exist(const RzAbsIntState *astate, const RzILOpPure *p, ut32 depth) {
+	if (!astate || !p || depth > ABSINT_PURE_EQ_MAX_DEPTH) {
+		return false;
+	}
+	switch (p->code) {
+	case RZ_IL_OP_B0:
+	case RZ_IL_OP_B1:
+		return true;
+	case RZ_IL_OP_VAR: {
+		HtUP *ht_vals = NULL;
+		switch (p->op.var.kind) {
+		case RZ_IL_VAR_KIND_GLOBAL:
+			ht_vals = astate->globals;
+			break;
+		case RZ_IL_VAR_KIND_LOCAL:
+			ht_vals = astate->locals;
+			break;
+		case RZ_IL_VAR_KIND_LOCAL_PURE:
+			ht_vals = astate->lets;
+			break;
+		default:
+			return false;
+		}
+		return ht_vals && ht_up_find(ht_vals, p->op.var.hash, NULL) != NULL;
+	}
+	case RZ_IL_OP_MSB:
+	case RZ_IL_OP_LSB:
+	case RZ_IL_OP_INV:
+		return absint_pure_vars_exist(astate, p->op.unop.x, depth + 1);
+	case RZ_IL_OP_CAST:
+		return absint_pure_vars_exist(astate, p->op.cast.fill, depth + 1) &&
+			absint_pure_vars_exist(astate, p->op.cast.val, depth + 1);
+	default:
+		return false;
+	}
+}
+
+static ut32 absint_pure_bv_width(const RzAbsIntRunContext *ctx, const RzILOpPure *px) {
+	if (!px) {
+		return 0;
+	}
+	if (px->code == RZ_IL_OP_CAST) {
+		return px->op.cast.length;
+	}
+	if (px->code == RZ_IL_OP_VAR && px->op.var.kind == RZ_IL_VAR_KIND_GLOBAL) {
+		const RzILRegBinding *rb = ctx->inst->il_ctx ? ctx->inst->il_ctx->reg_binding : NULL;
+		if (!rb) {
+			return 0;
+		}
+		const char *rname = ht_up_find(ctx->inst->var_name_hashes, px->op.var.hash, NULL);
+		if (!rname || !RZ_STR_EQ(rname, px->op.var.v)) {
+			return 0;
+		}
+		for (size_t i = 0; i < rb->regs_count; i++) {
+			if (RZ_STR_EQ(rb->regs[i].name, rname)) {
+				// Size-1 bound registers are booleans, not bitvectors.
+				return rb->regs[i].size > 1 ? rb->regs[i].size : 0;
+			}
+		}
+	}
+	return 0;
+}
+
+static EvalResult eval_pure_same_var_binop(RzAbsIntRunContext *ctx, RzILOpPureCode code,
+	const RzILOpPure *px, RzAbsIntVal *out) {
+	if (!absint_pure_vars_exist(ctx->astate, px, 0)) {
+		return EVAL_RESULT_ERROR;
+	}
+	if (code == RZ_IL_OP_EQ || code == RZ_IL_OP_ULE || code == RZ_IL_OP_SLE) {
+		val_domain(ctx->inst)->set_const_bool(out, true);
+		return EVAL_RESULT_OK;
+	}
+	if (code == RZ_IL_OP_XOR) {
+		val_domain(ctx->inst)->set_const_bool(out, false);
+		return EVAL_RESULT_OK;
+	}
+	if (code == RZ_IL_OP_LOGXOR || code == RZ_IL_OP_SUB) {
+		ut32 width = absint_pure_bv_width(ctx, px);
+		if (width > 0) {
+			RzBitVector *z = rz_bv_new_zero(width);
+			if (z) {
+				val_domain(ctx->inst)->set_const_bv(out, z);
+				rz_bv_free(z);
+				return EVAL_RESULT_OK;
+			}
+		}
+	}
+	return EVAL_RESULT_ERROR;
+}
+
 /**
  * \brief Adds a comment to \p addr.
  * If there is already a comment at this address \p cmt will be appended to it.
@@ -570,6 +707,13 @@ static EvalResult eval_pure(RzAbsIntRunContext *ctx, const RzILOpPure *pure, RZ_
 		} else {
 			px = pure->op.binop.x;
 			py = pure->op.binop.y;
+		}
+		if (absint_pure_same_var(px, py) &&
+			(pure->code == RZ_IL_OP_EQ || pure->code == RZ_IL_OP_ULE || pure->code == RZ_IL_OP_SLE ||
+				pure->code == RZ_IL_OP_XOR || pure->code == RZ_IL_OP_LOGXOR || pure->code == RZ_IL_OP_SUB)) {
+			if (eval_pure_same_var_binop(ctx, pure->code, px, out) == EVAL_RESULT_OK) {
+				break;
+			}
 		}
 		EVAL_SUB_OR_RETURN(px, out);
 		// Hint: As an optimization, we could short-circuit if out is top here.
@@ -1380,6 +1524,7 @@ RZ_API bool rz_absint_result_apply_to_analysis(RZ_NONNULL RzAbsIntResult *res, R
 }
 
 extern RZ_IPI RzAbsIntValueDomain rz_absint_value_domain_const;
+extern RZ_IPI RzAbsIntValueDomain rz_absint_value_domain_known_bits;
 
 /**
  * \brief Get the inquiry-builtin value domain by its id
@@ -1391,6 +1536,8 @@ RZ_API RZ_NULLABLE const RzAbsIntValueDomain *rz_absint_builtin_value_domain(RzA
 	switch (dom) {
 	case RZ_ABSINT_VALUE_DOMAIN_CONST:
 		return &rz_absint_value_domain_const;
+	case RZ_ABSINT_VALUE_DOMAIN_KNOWN_BITS:
+		return &rz_absint_value_domain_known_bits;
 	}
 	return NULL;
 }
