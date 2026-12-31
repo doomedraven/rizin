@@ -1022,6 +1022,355 @@ static inline bool op_is_reg_mov_imm(const RzAnalysisOp *op) {
 		op->dst->reg && op->dst->reg->name && op->val > 0 && op->val != UT64_MAX;
 }
 
+#define CFG_REPAIR_MAX_ROUNDS 8
+
+static void cfg_repair_prune_unreachable_bbs(RzAnalysisFunction *fcn) {
+	if (!fcn || !fcn->bbs || rz_pvector_empty(fcn->bbs)) {
+		return;
+	}
+	HtUP *fcn_bbs = ht_up_new(NULL, NULL);
+	if (!fcn_bbs) {
+		return;
+	}
+	void **it;
+	rz_pvector_foreach (fcn->bbs, it) {
+		RzAnalysisBlock *bb = *it;
+		if (bb) {
+			ht_up_insert(fcn_bbs, bb->addr, bb);
+		}
+	}
+	RzAnalysisBlock *entry = ht_up_find(fcn_bbs, fcn->addr, NULL);
+	if (!entry) {
+		ht_up_free(fcn_bbs);
+		return;
+	}
+	HtUP *visited = ht_up_new(NULL, NULL);
+	if (!visited) {
+		ht_up_free(fcn_bbs);
+		return;
+	}
+	RzPVector queue;
+	rz_pvector_init(&queue, NULL);
+	ht_up_insert(visited, entry->addr, entry);
+	rz_pvector_push(&queue, entry);
+
+	size_t head = 0;
+	while (head < rz_pvector_len(&queue)) {
+		RzAnalysisBlock *cur = rz_pvector_at(&queue, head++);
+		ut64 nexts[2] = { cur->jump, cur->fail };
+		for (int k = 0; k < 2; k++) {
+			if (nexts[k] != UT64_MAX && !ht_up_find(visited, nexts[k], NULL)) {
+				RzAnalysisBlock *nb = ht_up_find(fcn_bbs, nexts[k], NULL);
+				if (nb) {
+					ht_up_insert(visited, nb->addr, nb);
+					rz_pvector_push(&queue, nb);
+				}
+			}
+		}
+		if (cur->switch_op && cur->switch_op->cases) {
+			void **cit;
+			rz_pvector_foreach (cur->switch_op->cases, cit) {
+				RzAnalysisCaseOp *cop = *cit;
+				if (cop && cop->jump != UT64_MAX && !ht_up_find(visited, cop->jump, NULL)) {
+					RzAnalysisBlock *nb = ht_up_find(fcn_bbs, cop->jump, NULL);
+					if (nb) {
+						ht_up_insert(visited, nb->addr, nb);
+						rz_pvector_push(&queue, nb);
+					}
+				}
+			}
+		}
+	}
+
+	RzPVector to_remove;
+	rz_pvector_init(&to_remove, NULL);
+	rz_pvector_foreach (fcn->bbs, it) {
+		RzAnalysisBlock *bb = *it;
+		if (bb && !ht_up_find(visited, bb->addr, NULL)) {
+			rz_pvector_push(&to_remove, bb);
+		}
+	}
+	rz_pvector_foreach (&to_remove, it) {
+		RzAnalysisBlock *dead = *it;
+		rz_analysis_function_remove_block(fcn, dead);
+	}
+	rz_pvector_fini(&to_remove);
+	rz_pvector_fini(&queue);
+	ht_up_free(visited);
+	ht_up_free(fcn_bbs);
+}
+
+static ut64 cfg_repair_resolve_trampoline(HtUP /*<RzAnalysisBlock *>*/ *tramp_bbs, ut64 start) {
+	ut64 cur = start;
+	ut64 seen[64];
+	for (size_t hops = 0; hops < RZ_ARRAY_SIZE(seen); hops++) {
+		RzAnalysisBlock *tbb = ht_up_find(tramp_bbs, cur, NULL);
+		if (!tbb) {
+			return cur;
+		}
+		for (size_t k = 0; k < hops; k++) {
+			if (seen[k] == cur) {
+				return start;
+			}
+		}
+		seen[hops] = cur;
+		cur = tbb->jump;
+	}
+	return start;
+}
+
+/**
+ * \brief Collapse chains of pure 1-instruction unconditional JMP trampoline blocks inside \p fcn.
+ *
+ * Bypasses intermediate intra-function jump-over-junk trampolines (e.g. SmokeLoader
+ * jmp +N -> jmp -M -> real_bb) by redirecting predecessor edges directly to the final
+ * non-trampoline target so unreachable trampolines can be pruned. Never bypasses the
+ * function entry block, external tail-calls, delay-slot jumps, or trampoline cycles.
+ */
+static bool cfg_repair_fcn_trampoline_pass(RzAnalysis *analysis, RzAnalysisFunction *fcn) {
+	if (!analysis || !fcn || !fcn->bbs || rz_pvector_len(fcn->bbs) < 2 || !analysis->iob.io) {
+		return false;
+	}
+	HtUP *fcn_bbs = ht_up_new(NULL, NULL);
+	HtUP *tramp_bbs = ht_up_new(NULL, NULL);
+	if (!fcn_bbs || !tramp_bbs) {
+		ht_up_free(fcn_bbs);
+		ht_up_free(tramp_bbs);
+		return false;
+	}
+	void **it;
+	rz_pvector_foreach (fcn->bbs, it) {
+		RzAnalysisBlock *bb = *it;
+		if (bb) {
+			ht_up_insert(fcn_bbs, bb->addr, bb);
+		}
+	}
+	bool breaked = false;
+	rz_pvector_foreach (fcn->bbs, it) {
+		if (rz_interrupt_is_breaked(analysis->intr)) {
+			breaked = true;
+			break;
+		}
+		RzAnalysisBlock *bb = *it;
+		if (!bb || bb->addr == fcn->addr || bb->ninstr != 1 || bb->switch_op ||
+			bb->fail != UT64_MAX || bb->jump == UT64_MAX || bb->jump == bb->addr ||
+			!ht_up_find(fcn_bbs, bb->jump, NULL)) {
+			continue;
+		}
+		ut8 buf[32] = { 0 };
+		int nread = analysis->iob.nread_at
+			? analysis->iob.nread_at(analysis->iob.io, bb->addr, buf, sizeof(buf))
+			: (analysis->iob.read_at && analysis->iob.read_at(analysis->iob.io, bb->addr, buf, sizeof(buf)) ? (int)sizeof(buf) : 0);
+		if (nread <= 0) {
+			continue;
+		}
+		RzAnalysisOp op = { 0 };
+		rz_analysis_op_init(&op);
+		int sz = rz_analysis_op(analysis, &op, bb->addr, buf, nread, RZ_ANALYSIS_OP_MASK_BASIC);
+		if (sz > 0 && (op.type & RZ_ANALYSIS_OP_TYPE_MASK) == RZ_ANALYSIS_OP_TYPE_JMP && !op.delay) {
+			ht_up_insert(tramp_bbs, bb->addr, bb);
+		}
+		rz_analysis_op_fini(&op);
+	}
+	bool changed = false;
+	if (!breaked && ht_up_size(tramp_bbs) > 0) {
+		rz_pvector_foreach (fcn->bbs, it) {
+			if (rz_interrupt_is_breaked(analysis->intr)) {
+				break;
+			}
+			RzAnalysisBlock *bb = *it;
+			if (!bb || ht_up_find(tramp_bbs, bb->addr, NULL)) {
+				continue;
+			}
+			if (bb->jump != UT64_MAX) {
+				ut64 dest = cfg_repair_resolve_trampoline(tramp_bbs, bb->jump);
+				if (dest != bb->jump) {
+					bb->jump = dest;
+					changed = true;
+				}
+			}
+			if (bb->fail != UT64_MAX) {
+				ut64 dest = cfg_repair_resolve_trampoline(tramp_bbs, bb->fail);
+				if (dest != bb->fail) {
+					bb->fail = dest;
+					changed = true;
+				}
+			}
+			if (bb->jump != UT64_MAX && bb->jump == bb->fail) {
+				bb->fail = UT64_MAX;
+				changed = true;
+			}
+			if (bb->switch_op && bb->switch_op->cases) {
+				void **cit;
+				rz_pvector_foreach (bb->switch_op->cases, cit) {
+					RzAnalysisCaseOp *cop = *cit;
+					if (cop && cop->jump != UT64_MAX) {
+						ut64 dest = cfg_repair_resolve_trampoline(tramp_bbs, cop->jump);
+						if (dest != cop->jump) {
+							cop->jump = dest;
+							changed = true;
+						}
+					}
+				}
+			}
+		}
+	}
+	ht_up_free(tramp_bbs);
+	ht_up_free(fcn_bbs);
+	return changed;
+}
+
+/**
+ * \brief Post-split single-block indirect jump and push+ret resolution pass.
+ *
+ * Runs only after run_analysis_tasks() has split all jump-target join points so
+ * shared indirect-jump or return epilogues cannot be falsely rewritten using
+ * a single predecessor's register or stack state.
+ */
+static bool cfg_repair_fcn_indirect_pass(RzAnalysis *analysis, RzAnalysisFunction *fcn,
+	RzVector /*<RzAnalysisTaskItem>*/ *tasks) {
+	if (!analysis || !analysis->opt.deobf_cfg || !fcn || !fcn->bbs || !analysis->iob.io) {
+		return false;
+	}
+	bool added = false;
+	size_t n_bbs = rz_pvector_len(fcn->bbs);
+	for (size_t i = 0; i < n_bbs; i++) {
+		if (rz_interrupt_is_breaked(analysis->intr)) {
+			break;
+		}
+		RzAnalysisBlock *bb = rz_pvector_at(fcn->bbs, i);
+		if (!bb || !bb->ninstr || bb->switch_op || bb->jump != UT64_MAX || bb->fail != UT64_MAX) {
+			continue;
+		}
+		ut64 last_addr = rz_analysis_block_get_op_addr(bb, bb->ninstr - 1);
+		if (last_addr == UT64_MAX) {
+			continue;
+		}
+		ut8 buf[32] = { 0 };
+		int nread = analysis->iob.nread_at
+			? analysis->iob.nread_at(analysis->iob.io, last_addr, buf, sizeof(buf))
+			: (analysis->iob.read_at && analysis->iob.read_at(analysis->iob.io, last_addr, buf, sizeof(buf)) ? (int)sizeof(buf) : 0);
+		if (nread <= 0) {
+			continue;
+		}
+		RzAnalysisOp op = { 0 };
+		rz_analysis_op_init(&op);
+		int sz = rz_analysis_op(analysis, &op, last_addr, buf, nread, RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_IL);
+		ut32 op_type = op.type & RZ_ANALYSIS_OP_TYPE_MASK;
+		bool is_candidate = sz > 0 &&
+			(op_type == RZ_ANALYSIS_OP_TYPE_UJMP || op.type == RZ_ANALYSIS_OP_TYPE_MJMP ||
+				(op_type == RZ_ANALYSIS_OP_TYPE_RET && op.cond == RZ_TYPE_COND_AL));
+		if (is_candidate) {
+			RzILAbsStepResult step = { 0 };
+			if (rz_analysis_cfg_repair_eval_bb(analysis, bb, &op, &step) &&
+				!step.unmodeled && step.has_jmp && step.jmp_is_const &&
+				step.jmp_target != op.addr &&
+				rz_analysis_cfg_repair_is_valid_target(analysis, step.jmp_target)) {
+				bb->jump = step.jmp_target;
+				bb->fail = UT64_MAX;
+				rz_analysis_hint_set_jump(analysis, op.addr, step.jmp_target);
+				rz_analysis_xrefs_set(analysis, op.addr, step.jmp_target, RZ_ANALYSIS_XREF_TYPE_CODE);
+				RzStackAddr next_sp = rz_analysis_block_get_sp_at_end(bb);
+				if (next_sp == RZ_STACK_ADDR_INVALID) {
+					next_sp = bb->sp_entry;
+				}
+				rz_analysis_task_item_new(analysis, tasks, fcn, NULL, step.jmp_target, next_sp);
+				added = true;
+			}
+		}
+		rz_analysis_op_fini(&op);
+	}
+	return added;
+}
+
+/**
+ * \brief Post-split opaque CJMP and trampoline folding pass over finalized basic blocks.
+ *
+ * Runs only after run_analysis_tasks() has split all jump-target join points,
+ * guaranteeing that no evaluated basic block contains interior incoming edges.
+ */
+static void cfg_repair_fcn_opaque_pass(RzAnalysis *analysis, RzAnalysisFunction *fcn) {
+	if (!analysis || !analysis->opt.deobf_cfg || !fcn || !fcn->bbs || !analysis->iob.io) {
+		return;
+	}
+	bool pruned = false;
+	void **it;
+	rz_pvector_foreach (fcn->bbs, it) {
+		if (rz_interrupt_is_breaked(analysis->intr)) {
+			break;
+		}
+		RzAnalysisBlock *bb = *it;
+		if (!bb || !bb->ninstr || bb->switch_op ||
+			bb->jump == UT64_MAX || bb->fail == UT64_MAX || bb->jump == bb->addr) {
+			continue;
+		}
+		ut64 last_addr = rz_analysis_block_get_op_addr(bb, bb->ninstr - 1);
+		if (last_addr == UT64_MAX) {
+			continue;
+		}
+		ut8 buf[32] = { 0 };
+		int nread = analysis->iob.nread_at
+			? analysis->iob.nread_at(analysis->iob.io, last_addr, buf, sizeof(buf))
+			: (analysis->iob.read_at && analysis->iob.read_at(analysis->iob.io, last_addr, buf, sizeof(buf)) ? (int)sizeof(buf) : 0);
+		if (nread <= 0) {
+			continue;
+		}
+		RzAnalysisOp op = { 0 };
+		rz_analysis_op_init(&op);
+		int sz = rz_analysis_op(analysis, &op, last_addr, buf, nread, RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_IL);
+		if (sz > 0 && (op.type & RZ_ANALYSIS_OP_TYPE_MASK) == RZ_ANALYSIS_OP_TYPE_CJMP) {
+			RzILAbsStepResult step = { 0 };
+			if (rz_analysis_cfg_repair_eval_bb(analysis, bb, &op, &step) &&
+				!step.unmodeled && step.has_branch && step.branch_known) {
+				ut64 live_target = UT64_MAX;
+				if (step.has_jmp) {
+					if (step.jmp_is_const && step.jmp_target == op.jump) {
+						live_target = op.jump;
+					}
+				} else {
+					live_target = op.fail;
+				}
+				if (live_target != UT64_MAX && rz_analysis_cfg_repair_is_valid_target(analysis, live_target)) {
+					bb->jump = live_target;
+					bb->fail = UT64_MAX;
+					rz_analysis_hint_set_jump(analysis, op.addr, live_target);
+					rz_analysis_hint_set_fail(analysis, op.addr, UT64_MAX);
+					rz_analysis_xrefs_set(analysis, op.addr, live_target, RZ_ANALYSIS_XREF_TYPE_CODE);
+					pruned = true;
+				}
+			}
+		}
+		rz_analysis_op_fini(&op);
+	}
+	if (!rz_interrupt_is_breaked(analysis->intr) && cfg_repair_fcn_trampoline_pass(analysis, fcn)) {
+		pruned = true;
+	}
+	if (pruned) {
+		cfg_repair_prune_unreachable_bbs(fcn);
+	}
+}
+
+static int cfg_repair_fcn_run(RzAnalysis *analysis, RzAnalysisFunction *fcn,
+	RzVector /*<RzAnalysisTaskItem>*/ *tasks, int ret) {
+	if (!analysis || !analysis->opt.deobf_cfg || !fcn || !fcn->bbs || !analysis->iob.io) {
+		return ret;
+	}
+	for (int round = 0; round < CFG_REPAIR_MAX_ROUNDS; round++) {
+		if (rz_interrupt_is_breaked(analysis->intr)) {
+			break;
+		}
+		if (!cfg_repair_fcn_indirect_pass(analysis, fcn, tasks)) {
+			break;
+		}
+		int r = rz_analysis_run_tasks(tasks);
+		if (r == RZ_ANALYSIS_RET_END || (ret != RZ_ANALYSIS_RET_END && r != RZ_ANALYSIS_RET_ERROR)) {
+			ret = r;
+		}
+	}
+	cfg_repair_fcn_opaque_pass(analysis, fcn);
+	return ret;
+}
+
 /**
  * \brief Only the immediately preceding register assignment can establish this target.
  */
@@ -1039,6 +1388,7 @@ static int analyze_function_locally(RzAnalysis *analysis, RzAnalysisFunction *fc
 	rz_vector_push(&tasks, &item);
 	int saved_stack = fcn->stack; // TODO: DO NOT use fcn->stack to keep track of stack during analysis
 	int ret = rz_analysis_run_tasks(&tasks);
+	ret = cfg_repair_fcn_run(analysis, fcn, &tasks, ret);
 	rz_vector_fini(&tasks);
 	fcn->stack = saved_stack;
 	return ret;
@@ -1871,6 +2221,9 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 		case RZ_ANALYSIS_OP_TYPE_CCALL:
 		case RZ_ANALYSIS_OP_TYPE_CALL:
 			last_push_addr = UT64_MAX;
+			if (analysis->opt.deobf_cfg && rz_analysis_cfg_repair_is_getpc_call(analysis, &op)) {
+				break;
+			}
 			/* call dst */
 			(void)rz_analysis_xrefs_set(analysis, op.addr, op.jump, RZ_ANALYSIS_XREF_TYPE_CALL);
 
@@ -2302,6 +2655,7 @@ RZ_API int rz_analysis_fcn(RzAnalysis *analysis, RzAnalysisFunction *fcn, ut64 a
 	rz_vector_init(&tasks, sizeof(RzAnalysisTaskItem), NULL, NULL);
 	rz_analysis_task_item_new(analysis, &tasks, fcn, NULL, addr, 0);
 	int ret = run_analysis_tasks(&tasks, reftype == RZ_ANALYSIS_XREF_TYPE_CALL);
+	ret = cfg_repair_fcn_run(analysis, fcn, &tasks, ret);
 	rz_vector_fini(&tasks);
 	return ret;
 }
