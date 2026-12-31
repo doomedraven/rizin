@@ -1719,6 +1719,693 @@ static bool test_rust_overlapping_mega_string_trim_and_remove(void) {
 	mu_end;
 }
 
+static bool test_rust_thumb2_strings_and_panic_loc(void) {
+	ut8 *mem = calloc(1, RUST_TEST_MEM_SIZE);
+	if (!mem) {
+		mu_fail("calloc mem");
+		return false;
+	}
+
+	static const char s_movw[] = "thumb2_movw_str";
+	static const char s_lit[] = "thumb2_pcrel_str";
+	static const char s_stack[] = "thumb2_stack_str";
+	static const char path[] = "src/thumb_app.rs";
+	const ut64 s_movw_va = RUST_TEST_RODATA_VA;
+	const ut64 s_lit_va = RUST_TEST_RODATA_VA + 0x20;
+	const ut64 s_stack_va = RUST_TEST_RODATA_VA + 0x40;
+	const ut64 path_va = RUST_TEST_RODATA_VA + 0x60;
+	const ut64 loc_va = RUST_TEST_RODATA_VA + 0x80;
+
+	memcpy(mem + s_movw_va, s_movw, sizeof(s_movw) - 1);
+	memcpy(mem + s_lit_va, s_lit, sizeof(s_lit) - 1);
+	memcpy(mem + s_stack_va, s_stack, sizeof(s_stack) - 1);
+	memcpy(mem + path_va, path, sizeof(path) - 1);
+	rz_write_le32(mem + loc_va, (ut32)path_va);
+	rz_write_le32(mem + loc_va + 4, (ut32)(sizeof(path) - 1));
+	rz_write_le32(mem + loc_va + 8, 12);
+	rz_write_le32(mem + loc_va + 12, 3);
+
+	/*
+	 * Analyzed BB @ 0x1000:
+	 *   0x1000: movw r0, #0x2000; movt r0, #0; movs r1, #len(s_movw); bx lr
+	 */
+	ut8 *p = mem + RUST_TEST_TEXT_VA;
+	rz_write_le16(p + 0x00, 0xf242); /* movw r0, #0x2000 */
+	rz_write_le16(p + 0x02, 0x0000);
+	rz_write_le16(p + 0x04, 0xf2c0); /* movt r0, #0 */
+	rz_write_le16(p + 0x06, 0x0000);
+	rz_write_le16(p + 0x08, (ut16)(0x2100U | (sizeof(s_movw) - 1))); /* movs r1, #len */
+	rz_write_le16(p + 0x0a, 0x4770); /* bx lr */
+
+	/*
+	 * Uncovered Thumb-2 @ 0x1010:
+	 *   0x1010: ldr r0, [pc, #0x2c]   ; lit @ 0x1040 -> (s_lit_va - (0x1012 + 4))
+	 *   0x1012: add r0, pc            ; r0 = 0x1016 + lit = s_lit_va
+	 *   0x1014: mov.w r1, #len(s_lit)
+	 *   0x1018: ldr.w r2, [pc, #0x28] ; lit @ 0x1044 -> loc_va (base_pc = 0x101c)
+	 *   0x101c: movw r0, #0x2040; movt r0, #0
+	 *   0x1024: mov r2, r0
+	 *   0x1026: movs r1, #len(s_stack)
+	 *   0x1028: str r2, [sp, #0]
+	 *   0x102a: str r1, [sp, #4]
+	 *   0x102c: str.w r2, [sp, #8]
+	 *   0x1030: str.w r1, [sp, #12]
+	 *   0x1034: bx lr
+	 */
+	const ut64 panic_ldr_pc = RUST_TEST_TEXT_VA + 0x18;
+	p = mem + RUST_TEST_TEXT_VA + 0x10;
+	rz_write_le16(p + 0x00, 0x480b); /* ldr r0, [pc, #0x2c] -> ((0x1010+4)&~3)+0x2c = 0x1040 */
+	rz_write_le16(p + 0x02, 0x4478); /* add r0, pc (pc+4 = 0x1016) */
+	rz_write_le16(p + 0x04, 0xf04f); /* mov.w r1, #len(s_lit) */
+	rz_write_le16(p + 0x06, (ut16)(0x0100U | (sizeof(s_lit) - 1)));
+	rz_write_le16(p + 0x08, 0xf8df); /* ldr.w r2, [pc, #0x28] -> 0x101c+0x28 = 0x1044 */
+	rz_write_le16(p + 0x0a, 0x2028);
+	rz_write_le16(p + 0x0c, 0xf242); /* movw r0, #0x2040 */
+	rz_write_le16(p + 0x0e, 0x0040);
+	rz_write_le16(p + 0x10, 0xf2c0); /* movt r0, #0 */
+	rz_write_le16(p + 0x12, 0x0000);
+	rz_write_le16(p + 0x14, 0x4602); /* mov r2, r0 */
+	rz_write_le16(p + 0x16, (ut16)(0x2100U | (sizeof(s_stack) - 1))); /* movs r1, #len */
+	rz_write_le16(p + 0x18, 0x9200); /* str r2, [sp, #0] */
+	rz_write_le16(p + 0x1a, 0x9101); /* str r1, [sp, #4] */
+	rz_write_le16(p + 0x1c, 0xf8cd); /* str.w r2, [sp, #8] */
+	rz_write_le16(p + 0x1e, 0x2008);
+	rz_write_le16(p + 0x20, 0xf8cd); /* str.w r1, [sp, #12] */
+	rz_write_le16(p + 0x22, 0x100c);
+	rz_write_le16(p + 0x24, 0xf44f); /* mov.w r2, #0x100 (rotated imm) */
+	rz_write_le16(p + 0x26, 0x7280);
+	rz_write_le16(p + 0x28, 0xf000); /* b.w +4 (wide branch reset) */
+	rz_write_le16(p + 0x2a, 0xb800);
+	rz_write_le16(p + 0x2c, 0x4770); /* bx lr */
+	rz_write_le32(mem + RUST_TEST_TEXT_VA + 0x40, (ut32)(s_lit_va - (RUST_TEST_TEXT_VA + 0x16)));
+	rz_write_le32(mem + RUST_TEST_TEXT_VA + 0x44, (ut32)loc_va);
+
+	RzCore *core = rust_test_core_new("arm", mem, RUST_TEST_MEM_SIZE);
+	free(mem);
+	mu_assert_notnull(core, "rust_test_core_new thumb2");
+	rz_config_set_integer(core->config, "asm.bits", 16);
+
+	RzAnalysisFunction *fcn = rz_analysis_create_function(core->analysis, "sym.thumb_fn",
+		RUST_TEST_TEXT_VA, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb = rz_analysis_create_block(core->analysis, RUST_TEST_TEXT_VA, 12);
+	mu_assert_notnull(fcn, "create thumb2 fcn");
+	mu_assert_notnull(bb, "create thumb2 bb");
+	rz_analysis_function_add_block(fcn, bb);
+	rz_analysis_block_unref(bb);
+
+	RzCoreRustInfo *info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover thumb2 metadata");
+	mu_assert_eq(info->code_strings_recovered, 3, "Thumb-2 movw/movt, ldr+add pc, and stack strings recovered");
+	mu_assert_notnull(rz_meta_get_string(core->analysis, RZ_META_TYPE_STRING, s_movw_va), "thumb2 movw str");
+	mu_assert_notnull(rz_meta_get_string(core->analysis, RZ_META_TYPE_STRING, s_lit_va), "thumb2 pc-rel str");
+	mu_assert_notnull(rz_meta_get_string(core->analysis, RZ_META_TYPE_STRING, s_stack_va), "thumb2 stack str");
+	const char *cmt = rz_meta_get_string(core->analysis, RZ_META_TYPE_COMMENT, panic_ldr_pc);
+	mu_assert_notnull(cmt, "thumb2 panic comment attached");
+	mu_assert_notnull(strstr(cmt, "src/thumb_app.rs:12:3"), "thumb2 panic comment content");
+
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+	mu_end;
+}
+
+static bool test_rust_riscv64_strings_and_panic_loc(void) {
+	ut8 *mem = calloc(1, RUST_TEST_MEM_SIZE);
+	if (!mem) {
+		mu_fail("calloc mem");
+		return false;
+	}
+
+	static const char s_auipc[] = "rv64_auipc_str";
+	static const char s_cli[] = "rv64_cli_str";
+	static const char s_stack[] = "rv64_stack_str";
+	static const char path[] = "src/rv64_app.rs";
+	const ut64 s_auipc_va = RUST_TEST_RODATA_VA;
+	const ut64 s_cli_va = RUST_TEST_RODATA_VA + 0x20;
+	const ut64 s_stack_va = RUST_TEST_RODATA_VA + 0x40;
+	const ut64 path_va = RUST_TEST_RODATA_VA + 0x60;
+	const ut64 loc_va = RUST_TEST_RODATA_VA + 0x80;
+
+	memcpy(mem + s_auipc_va, s_auipc, sizeof(s_auipc) - 1);
+	memcpy(mem + s_cli_va, s_cli, sizeof(s_cli) - 1);
+	memcpy(mem + s_stack_va, s_stack, sizeof(s_stack) - 1);
+	memcpy(mem + path_va, path, sizeof(path) - 1);
+	rz_write_le64(mem + loc_va, path_va);
+	rz_write_le64(mem + loc_va + 8, sizeof(path) - 1);
+	rz_write_le32(mem + loc_va + 16, 27);
+	rz_write_le32(mem + loc_va + 20, 9);
+
+	/*
+	 * Analyzed BB @ 0x1000:
+	 *   0x1000: auipc a0, 1           ; a0 = 0x2000
+	 *   0x1004: addi  a0, a0, 0       ; a0 = 0x2000 (page-aligned!)
+	 *   0x1008: addi  a1, x0, len     ; a1 = 14 -> recovers s_auipc
+	 *   0x100c: c.jr  ra              ; reset regs
+	 */
+	ut8 *p = mem + RUST_TEST_TEXT_VA;
+	rz_write_le32(p + 0x00, (1U << 12) | (10U << 7) | 0x17U); /* auipc a0, 1 */
+	rz_write_le32(p + 0x04, (10U << 15) | (10U << 7) | 0x13U); /* addi a0, a0, 0 */
+	rz_write_le32(p + 0x08, (((ut32)(sizeof(s_auipc) - 1)) << 20) | (11U << 7) | 0x13U);
+	rz_write_le16(p + 0x0c, 0x8082U); /* c.jr ra */
+
+	/*
+	 * Uncovered RV64+RVC @ 0x1010:
+	 *   0x1010: lui   a2, 2           ; a2 = 0x2000
+	 *   0x1014: addi  a2, a2, 0x20    ; a2 = 0x2020 (s_cli_va)
+	 *   0x1018: c.li  a3, len(s_cli)  ; a3 = 12 -> recovers s_cli
+	 *   0x101a: auipc a4, 1           ; a4 = 0x201a
+	 *   0x101e: addi  a4, a4, 0x66    ; a4 = 0x2080 (loc_va) -> panic comment at 0x101a
+	 *   0x1022: lui   t0, 2           ; t0(x5) = 0x2000
+	 *   0x1026: addi  t0, t0, 0x40    ; t0 = 0x2040 (s_stack_va)
+	 *   0x102a: c.mv  t1, t0          ; t1(x6) = s_stack_va
+	 *   0x102c: c.li  t2, len(s_stack); t2(x7) = 14
+	 *   0x102e: sd    t1, 0(sp)       ; [sp+0] = ptr
+	 *   0x1032: c.sdsp t2, 8(sp)      ; [sp+8] = len -> recovers s_stack
+	 *   0x1034: c.jr  ra
+	 */
+	const ut64 panic_auipc_pc = RUST_TEST_TEXT_VA + 0x1a;
+	p = mem + RUST_TEST_TEXT_VA + 0x10;
+	rz_write_le32(p + 0x00, (2U << 12) | (12U << 7) | 0x37U); /* lui a2, 2 */
+	rz_write_le32(p + 0x04, (0x20U << 20) | (12U << 15) | (12U << 7) | 0x13U); /* addi a2, a2, 0x20 */
+	rz_write_le16(p + 0x08, (ut16)((2U << 13) | (13U << 7) | ((sizeof(s_cli) - 1) << 2) | 1U)); /* c.li a3, 12 */
+	rz_write_le32(p + 0x0a, (1U << 12) | (14U << 7) | 0x17U); /* auipc a4, 1 */
+	rz_write_le32(p + 0x0e, (0x66U << 20) | (14U << 15) | (14U << 7) | 0x13U); /* addi a4, a4, 0x66 */
+	rz_write_le32(p + 0x12, (2U << 12) | (5U << 7) | 0x37U); /* lui t0, 2 */
+	rz_write_le32(p + 0x16, (0x40U << 20) | (5U << 15) | (5U << 7) | 0x13U); /* addi t0, t0, 0x40 */
+	rz_write_le16(p + 0x1a, (ut16)((4U << 13) | (6U << 7) | (5U << 2) | 2U)); /* c.mv t1, t0 */
+	rz_write_le16(p + 0x1c, (ut16)((2U << 13) | (7U << 7) | ((sizeof(s_stack) - 1) << 2) | 1U)); /* c.li t2, 14 */
+	rz_write_le32(p + 0x1e, (6U << 20) | (2U << 15) | (3U << 12) | 0x23U); /* sd t1, 0(sp) */
+	rz_write_le16(p + 0x22, (ut16)((7U << 13) | (1U << 10) | (7U << 2) | 2U)); /* c.sdsp t2, 8(sp) */
+	/* Also cover c.lui + c.addi, addi mv (imm12=0), sd imm, c.j, and jal branch flushes */
+	rz_write_le16(p + 0x24, (ut16)((3U << 13) | (8U << 7) | (2U << 2) | 1U)); /* c.lui s0, 2 */
+	rz_write_le16(p + 0x26, (ut16)((0U << 13) | (8U << 7) | (0x10U << 2) | 1U)); /* c.addi s0, 0x10 -> 0x2010 */
+	rz_write_le32(p + 0x28, (8U << 15) | (9U << 7) | 0x13U); /* addi s1, s0, 0 (mv) */
+	rz_write_le32(p + 0x2c, (7U << 20) | (2U << 15) | (3U << 12) | (0x10U << 7) | 0x23U); /* sd t2, 16(sp) */
+	rz_write_le16(p + 0x30, (ut16)((5U << 13) | (1U << 3) | 1U)); /* c.j +2 */
+	rz_write_le32(p + 0x32, 0x0040006fU); /* jal x0, +4 */
+	rz_write_le16(p + 0x36, 0x8082U); /* c.jr ra */
+
+	RzCore *core = rust_test_core_new("riscv", mem, RUST_TEST_MEM_SIZE);
+	free(mem);
+	mu_assert_notnull(core, "rust_test_core_new riscv64");
+
+	RzAnalysisFunction *fcn = rz_analysis_create_function(core->analysis, "sym.rv64_fn",
+		RUST_TEST_TEXT_VA, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb = rz_analysis_create_block(core->analysis, RUST_TEST_TEXT_VA, 14);
+	mu_assert_notnull(fcn, "create rv64 fcn");
+	mu_assert_notnull(bb, "create rv64 bb");
+	rz_analysis_function_add_block(fcn, bb);
+	rz_analysis_block_unref(bb);
+
+	RzCoreRustInfo *info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover rv64 metadata");
+	mu_assert_eq(info->code_strings_recovered, 3, "RV64 auipc+addi, lui+c.li, and stack strings recovered");
+	mu_assert_notnull(rz_meta_get_string(core->analysis, RZ_META_TYPE_STRING, s_auipc_va), "rv64 auipc str");
+	mu_assert_notnull(rz_meta_get_string(core->analysis, RZ_META_TYPE_STRING, s_cli_va), "rv64 c.li str");
+	mu_assert_notnull(rz_meta_get_string(core->analysis, RZ_META_TYPE_STRING, s_stack_va), "rv64 stack str");
+	const char *cmt = rz_meta_get_string(core->analysis, RZ_META_TYPE_COMMENT, panic_auipc_pc);
+	mu_assert_notnull(cmt, "rv64 panic comment attached");
+	mu_assert_notnull(strstr(cmt, "src/rv64_app.rs:27:9"), "rv64 panic comment content");
+
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+	mu_end;
+}
+
+static bool run_ppc64_endian_case(bool big_endian) {
+	ut8 *mem = calloc(1, RUST_TEST_MEM_SIZE);
+	if (!mem) {
+		mu_fail("calloc mem");
+		return false;
+	}
+
+	static const char s_lis[] = "ppc64_lis_str";
+	static const char s_toc[] = "ppc64_toc_str";
+	static const char s_stack[] = "ppc64_stack_s";
+	static const char path[] = "src/ppc_app.rs";
+	const ut64 s_lis_va = RUST_TEST_RODATA_VA;
+	const ut64 s_toc_va = RUST_TEST_RODATA_VA + 0x20;
+	const ut64 s_stack_va = RUST_TEST_RODATA_VA + 0x40;
+	const ut64 path_va = RUST_TEST_RODATA_VA + 0x60;
+	const ut64 loc_va = RUST_TEST_RODATA_VA + 0x80;
+
+	memcpy(mem + s_lis_va, s_lis, sizeof(s_lis) - 1);
+	memcpy(mem + s_toc_va, s_toc, sizeof(s_toc) - 1);
+	memcpy(mem + s_stack_va, s_stack, sizeof(s_stack) - 1);
+	memcpy(mem + path_va, path, sizeof(path) - 1);
+	rz_write_ble64(mem + loc_va, path_va, big_endian);
+	rz_write_ble64(mem + loc_va + 8, sizeof(path) - 1, big_endian);
+	rz_write_ble32(mem + loc_va + 16, 55, big_endian);
+	rz_write_ble32(mem + loc_va + 20, 2, big_endian);
+
+	/*
+	 * Analyzed BB @ 0x1000:
+	 *   0x1000: lis r3, 0; ori r3, r3, 0x2000; li r4, len(s_lis); blr
+	 */
+	ut8 *p = mem + RUST_TEST_TEXT_VA;
+	rz_write_ble32(p + 0x00, (15U << 26) | (3U << 21), big_endian); /* lis r3, 0 */
+	rz_write_ble32(p + 0x04, (24U << 26) | (3U << 21) | (3U << 16) | 0x2000U, big_endian); /* ori r3, r3, 0x2000 */
+	rz_write_ble32(p + 0x08, (14U << 26) | (4U << 21) | (ut32)(sizeof(s_lis) - 1), big_endian); /* li r4, len */
+	rz_write_ble32(p + 0x0c, 0x4e800020U, big_endian); /* blr */
+
+	/*
+	 * Uncovered PPC64 @ 0x1010:
+	 *   0x1010: addis r2, r12, 0; addi r2, r2, 0x0ff0  ; TOC = 0x1010 + 0xff0 = 0x2000
+	 *   0x1018: addi  r5, r2, 0x20                     ; s_toc_va
+	 *   0x101c: li    r6, len(s_toc)                   ; recovers s_toc
+	 *   0x1020: addi  r7, r2, 0x80                     ; loc_va -> panic comment at 0x1020
+	 *   0x1024: addi  r8, r2, 0x40                     ; s_stack_va
+	 *   0x1028: mr    r9, r8
+	 *   0x102c: li    r10, len(s_stack)
+	 *   0x1030: std   r9, 0x20(r1)
+	 *   0x1034: std   r10, 0x28(r1)                    ; recovers s_stack
+	 *   0x1038: blr
+	 */
+	const ut64 panic_pc = RUST_TEST_TEXT_VA + 0x20;
+	p = mem + RUST_TEST_TEXT_VA + 0x10;
+	rz_write_ble32(p + 0x00, (15U << 26) | (2U << 21) | (12U << 16), big_endian); /* addis r2, r12, 0 */
+	rz_write_ble32(p + 0x04, (14U << 26) | (2U << 21) | (2U << 16) | 0x0ff0U, big_endian); /* addi r2, r2, 0xff0 */
+	rz_write_ble32(p + 0x08, (14U << 26) | (5U << 21) | (2U << 16) | 0x0020U, big_endian); /* addi r5, r2, 0x20 */
+	rz_write_ble32(p + 0x0c, (14U << 26) | (6U << 21) | (ut32)(sizeof(s_toc) - 1), big_endian);
+	rz_write_ble32(p + 0x10, (14U << 26) | (7U << 21) | (2U << 16) | 0x0080U, big_endian); /* addi r7, r2, 0x80 */
+	rz_write_ble32(p + 0x14, (14U << 26) | (8U << 21) | (2U << 16) | 0x0040U, big_endian); /* addi r8, r2, 0x40 */
+	rz_write_ble32(p + 0x18, 0x7c000378U | (8U << 21) | (9U << 16) | (8U << 11), big_endian); /* mr r9, r8 */
+	rz_write_ble32(p + 0x1c, (14U << 26) | (10U << 21) | (ut32)(sizeof(s_stack) - 1), big_endian);
+	rz_write_ble32(p + 0x20, 0xf8010020U | (9U << 21), big_endian); /* std r9, 0x20(r1) */
+	rz_write_ble32(p + 0x24, 0xf8010028U | (10U << 21), big_endian); /* std r10, 0x28(r1) */
+	rz_write_ble32(p + 0x28, 0x4e800020U, big_endian); /* blr */
+
+	RzCore *core = rust_test_core_new("ppc", mem, RUST_TEST_MEM_SIZE);
+	free(mem);
+	mu_assert_notnull(core, "rust_test_core_new ppc64");
+	rz_config_set_bool(core->config, "cfg.bigendian", big_endian);
+	RzBinFile *bf = rz_bin_cur(rz_core_get_bin(core));
+	mu_assert_notnull(bf, "ppc64 bin file");
+	RzBinSection *toc = RZ_NEW0(RzBinSection);
+	mu_assert_notnull(toc, "alloc ppc64 .toc");
+	toc->name = rz_str_dup(".toc");
+	toc->vaddr = 0x2800;
+	toc->paddr = 0x2800;
+	toc->vsize = 0x40;
+	toc->size = 0x40;
+	toc->perm = RZ_PERM_RW;
+	rz_pvector_push(bf->o->sections, toc);
+
+	RzAnalysisFunction *fcn = rz_analysis_create_function(core->analysis, "sym.ppc_fn",
+		RUST_TEST_TEXT_VA, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb = rz_analysis_create_block(core->analysis, RUST_TEST_TEXT_VA, 16);
+	mu_assert_notnull(fcn, "create ppc64 fcn");
+	mu_assert_notnull(bb, "create ppc64 bb");
+	rz_analysis_function_add_block(fcn, bb);
+	rz_analysis_block_unref(bb);
+
+	RzCoreRustInfo *info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover ppc64 metadata");
+	mu_assert_eq(info->code_strings_recovered, 3, "PPC64 lis+ori, TOC, and stack strings recovered");
+	mu_assert_notnull(rz_meta_get_string(core->analysis, RZ_META_TYPE_STRING, s_lis_va), "ppc64 lis+ori str");
+	mu_assert_notnull(rz_meta_get_string(core->analysis, RZ_META_TYPE_STRING, s_toc_va), "ppc64 toc str");
+	mu_assert_notnull(rz_meta_get_string(core->analysis, RZ_META_TYPE_STRING, s_stack_va), "ppc64 stack str");
+	const char *cmt = rz_meta_get_string(core->analysis, RZ_META_TYPE_COMMENT, panic_pc);
+	mu_assert_notnull(cmt, "ppc64 panic comment attached");
+	mu_assert_notnull(strstr(cmt, "src/ppc_app.rs:55:2"), "ppc64 panic comment content");
+
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+	return true;
+}
+
+static bool test_rust_ppc64_le_and_be_strings_and_panic_loc(void) {
+	mu_assert_true(run_ppc64_endian_case(false), "PPC64 little-endian recovery");
+	mu_assert_true(run_ppc64_endian_case(true), "PPC64 big-endian recovery");
+	mu_end;
+}
+
+static bool test_rust_lto_main_and_entry0_fallback(void) {
+	/* 1. x86-64 LTO-inlined main (> RUST_WRAPPER_MAX_CALLS init calls) calling trampoline */
+	ut8 *mem = calloc(1, RUST_TEST_MEM_SIZE);
+	if (!mem) {
+		mu_fail("calloc mem");
+		return false;
+	}
+	const ut64 main_va = 0x1000;
+	const ut64 init_va = 0x10e0;
+	const ut64 tramp_va = 0x10b0;
+	const ut64 user_main_va = 0x10d0;
+	ut8 *p = mem + main_va;
+	*p++ = 0x48;
+	*p++ = 0x83;
+	*p++ = 0xec;
+	*p++ = 0x28; /* sub rsp, 0x28 */
+	for (int i = 0; i < 3; i++) {
+		ut64 cpc = (ut64)(p - mem);
+		p += emit_x64_call_rel32(p, cpc, init_va);
+	}
+	ut64 pc = (ut64)(p - mem);
+	p += emit_x64_lea_rip(p, 0x3d, pc, user_main_va); /* lea rdi, [rip + user_main] */
+	pc = (ut64)(p - mem);
+	p += emit_x64_call_rel32(p, pc, tramp_va); /* call __rust_begin_short_backtrace */
+	*p++ = 0x31;
+	*p++ = 0xc0; /* xor eax, eax */
+	*p++ = 0xc3; /* ret */
+
+	/* Trampoline @ 0x10b0: push rax; call rdi; pop rax; ret */
+	mem[tramp_va + 0] = 0x50;
+	mem[tramp_va + 1] = 0xff;
+	mem[tramp_va + 2] = 0xd7;
+	mem[tramp_va + 3] = 0x58;
+	mem[tramp_va + 4] = 0xc3;
+	mem[user_main_va] = 0xc3;
+	mem[init_va] = 0xc3;
+
+	RzCore *core = rust_test_core_new("x86", mem, RUST_TEST_MEM_SIZE);
+	mu_assert_notnull(core, "rust_test_core_new x64 lto");
+	rz_config_set_string(core->config, "bin.lang", "rust");
+	rz_flag_set(core->flags, "main", main_va, 1);
+
+	RzCoreRustInfo *info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover x64 lto main");
+	mu_assert_eq(info->main_addr, user_main_va, "x64 LTO user_main recovered");
+	mu_assert_eq(info->lang_start_addr, tramp_va, "x64 LTO trampoline recovered");
+	rz_core_rust_info_free(info);
+
+	/* Negative guard: non-trampoline callee (no indirect call rdi) must NOT match */
+	ut8 non_tramp[] = { 0x31, 0xc0, 0xc3, 0x90, 0x90 };
+	rz_io_write_at(core->io, tramp_va, non_tramp, sizeof(non_tramp));
+	info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover x64 negative lto");
+	mu_assert_eq(info->main_addr, UT64_MAX, "non-trampoline callee must not match LTO main");
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+
+	/* 2. x86-64 entry0 2-hop CRT startup -> __tmainCRTStartup -> LTO main (no `main` flag!) */
+	memset(mem, 0, RUST_TEST_MEM_SIZE);
+	const ut64 entry_va = 0x1000;
+	const ut64 crt_va = 0x1010;
+	const ut64 lto_va = 0x1020;
+	const ut64 tramp2_va = 0x10b0;
+	const ut64 umain2_va = 0x10d0;
+	p = mem + entry_va;
+	p += emit_x64_call_rel32(p, entry_va, crt_va);
+	*p++ = 0xc3;
+	p = mem + crt_va;
+	p += emit_x64_call_rel32(p, crt_va, lto_va);
+	*p++ = 0xc3;
+	p = mem + lto_va;
+	for (int i = 0; i < 3; i++) {
+		ut64 cpc = (ut64)(p - mem);
+		p += emit_x64_call_rel32(p, cpc, init_va);
+	}
+	pc = (ut64)(p - mem);
+	p += emit_x64_lea_rip(p, 0x3d, pc, umain2_va);
+	pc = (ut64)(p - mem);
+	p += emit_x64_call_rel32(p, pc, tramp2_va);
+	*p++ = 0xc3;
+	mem[tramp2_va + 0] = 0x50;
+	mem[tramp2_va + 1] = 0xff;
+	mem[tramp2_va + 2] = 0xd7;
+	mem[tramp2_va + 3] = 0x58;
+	mem[tramp2_va + 4] = 0xc3;
+	mem[umain2_va] = 0xc3;
+	mem[init_va] = 0xc3;
+
+	core = rust_test_core_new("x86", mem, RUST_TEST_MEM_SIZE);
+	mu_assert_notnull(core, "rust_test_core_new x64 entry0");
+	rz_config_set_string(core->config, "bin.lang", "rust");
+	rz_flag_set(core->flags, "entry0", entry_va, 1);
+
+	info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover x64 entry0");
+	mu_assert_eq(info->main_addr, umain2_va, "entry0 2-hop CRT -> LTO main recovered");
+	mu_assert_eq(info->lang_start_addr, tramp2_va, "entry0 2-hop trampoline recovered");
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+
+	/* 3. ARM64 LTO-inlined main (> RUST_WRAPPER_MAX_CALLS) with adrp+add+mov+cbz & negative guard */
+	memset(mem, 0, RUST_TEST_MEM_SIZE);
+	rz_write_le32(mem + 0x1000, arm64_encode_bl(0x1000, init_va));
+	rz_write_le32(mem + 0x1004, arm64_encode_bl(0x1004, init_va));
+	rz_write_le32(mem + 0x1008, arm64_encode_bl(0x1008, init_va));
+	/* 0x100c: cbz x2, +4; adrp x1, 0x1000; add x1, x1, #0xc0; mov x0, x1; bl 0x10a0; ret */
+	rz_write_le32(mem + 0x100c, 0xb4000022U); /* cbz x2, +4 */
+	rz_write_le32(mem + 0x1010, 0x90000001U); /* adrp x1, 0x1000 */
+	rz_write_le32(mem + 0x1014, 0x91030021U); /* add x1, x1, #0xc0 -> 0x10c0 */
+	rz_write_le32(mem + 0x1018, 0xaa0103e0U); /* mov x0, x1 */
+	rz_write_le32(mem + 0x101c, arm64_encode_bl(0x101c, 0x10a0));
+	rz_write_le32(mem + 0x1020, RUST_TEST_ARM64_RET);
+	/* Trampoline @ 0x10a0: blr x0; ret */
+	rz_write_le32(mem + 0x10a0, 0xd63f0000U); /* blr x0 */
+	rz_write_le32(mem + 0x10a4, RUST_TEST_ARM64_RET);
+	rz_write_le32(mem + 0x10c0, RUST_TEST_ARM64_RET);
+	rz_write_le32(mem + init_va, RUST_TEST_ARM64_RET);
+
+	core = rust_test_core_new("arm", mem, RUST_TEST_MEM_SIZE);
+	mu_assert_notnull(core, "rust_test_core_new arm64 lto");
+	rz_config_set_string(core->config, "bin.lang", "rust");
+	rz_flag_set(core->flags, "main", 0x1000, 1);
+
+	info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover arm64 lto main");
+	mu_assert_eq(info->main_addr, 0x10c0, "ARM64 LTO user_main recovered");
+	mu_assert_eq(info->lang_start_addr, 0x10a0, "ARM64 LTO trampoline recovered");
+	rz_core_rust_info_free(info);
+
+	/* ARM64 negative non-trampoline guard (direct bl inside callee -> rejected) */
+	ut8 arm64_bad[8];
+	rz_write_le32(arm64_bad, arm64_encode_bl(0x10a0, init_va));
+	rz_write_le32(arm64_bad + 4, RUST_TEST_ARM64_RET);
+	rz_io_write_at(core->io, 0x10a0, arm64_bad, sizeof(arm64_bad));
+	info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover arm64 negative lto");
+	mu_assert_eq(info->main_addr, UT64_MAX, "ARM64 non-trampoline must not match LTO main");
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+
+	/* 3b. ARM64 entry0 -> adrp+add x0, C_main; bl __libc_start_main -> hop1_ptrs */
+	memset(mem, 0, RUST_TEST_MEM_SIZE);
+	/* entry0 @ 0x1000: adrp x0, 0x1000; add x0, x0, #0x40; bl 0x10c0 (__libc_start_main); ret */
+	rz_write_le32(mem + 0x1000, 0x90000000U); /* adrp x0, 0x1000 */
+	rz_write_le32(mem + 0x1004, 0x91010000U); /* add x0, x0, #0x40 */
+	rz_write_le32(mem + 0x1008, arm64_encode_bl(0x1008, 0x10c0));
+	rz_write_le32(mem + 0x100c, RUST_TEST_ARM64_RET);
+	/* C main wrapper @ 0x1040: adr x0, 0x1080 (+0x40); bl 0x10a0; ret */
+	rz_write_le32(mem + 0x1040, RUST_TEST_ARM64_ADR_X0_40);
+	rz_write_le32(mem + 0x1044, arm64_encode_bl(0x1044, 0x10a0));
+	rz_write_le32(mem + 0x1048, RUST_TEST_ARM64_RET);
+	rz_write_le32(mem + 0x1080, RUST_TEST_ARM64_RET);
+	rz_write_le32(mem + 0x10a0, RUST_TEST_ARM64_RET);
+	rz_write_le32(mem + 0x10c0, RUST_TEST_ARM64_RET);
+
+	core = rust_test_core_new("arm", mem, RUST_TEST_MEM_SIZE);
+	mu_assert_notnull(core, "rust_test_core_new arm64 entry0");
+	rz_config_set_string(core->config, "bin.lang", "rust");
+	rz_flag_set(core->flags, "entry0", 0x1000, 1);
+
+	info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover arm64 entry0");
+	mu_assert_eq(info->main_addr, 0x1080, "ARM64 entry0 -> C main -> user_main recovered");
+	mu_assert_eq(info->lang_start_addr, 0x10a0, "ARM64 entry0 lang_start recovered");
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+
+	/* 3c. x86-64 entry0 -> lea rdi, [rip + C_main]; call __libc_start_main (hop1_ptrs) */
+	memset(mem, 0, RUST_TEST_MEM_SIZE);
+	p = mem + 0x1000;
+	p += emit_x64_lea_rip(p, 0x3d, 0x1000, 0x1040);
+	p += emit_x64_call_rel32(p, 0x1007, 0x10c0);
+	*p++ = 0xc3;
+	p = mem + 0x1040;
+	p += emit_x64_lea_rip(p, 0x3d, 0x1040, 0x1080);
+	p += emit_x64_call_rel32(p, 0x1047, 0x10a0);
+	*p++ = 0xc3;
+	mem[0x1080] = 0xc3;
+	mem[0x10a0] = 0xc3;
+	mem[0x10c0] = 0xc3;
+
+	core = rust_test_core_new("x86", mem, RUST_TEST_MEM_SIZE);
+	mu_assert_notnull(core, "rust_test_core_new x64 entry0 ptr");
+	rz_config_set_string(core->config, "bin.lang", "rust");
+	rz_flag_set(core->flags, "entry0", 0x1000, 1);
+
+	info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover x64 entry0 ptr");
+	mu_assert_eq(info->main_addr, 0x1080, "x64 entry0 lea rdi -> C main -> user_main recovered");
+	mu_assert_eq(info->lang_start_addr, 0x10a0, "x64 entry0 lea rdi lang_start recovered");
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+
+	/* 4. ARM32 entry0 -> _start_c (PC-rel ldr+add) -> C main wrapper -> user_main (CRT peel test) */
+	memset(mem, 0, RUST_TEST_MEM_SIZE);
+	/* entry0 @ 0x1000: bl 0x1010 */
+	rz_write_le32(mem + 0x1000, 0xeb000002U); /* bl 0x1010 */
+	rz_write_le32(mem + 0x1004, 0xe12fff1eU); /* bx lr */
+	/* _start_c @ 0x1010: ldr r0, [pc, #0x10] (lit @ 0x1028); add r0, pc, r0 (0x101c+0x24=0x1040);
+	 * bl 0x10a0 (__libc_start_main); bx lr */
+	rz_write_le32(mem + 0x1010, 0xe59f0010U); /* ldr r0, [pc, #0x10] -> 0x1028 */
+	rz_write_le32(mem + 0x1014, 0xe08f0000U); /* add r0, pc, r0 -> 0x101c + 0x24 = 0x1040 */
+	rz_write_le32(mem + 0x1018, 0xeb000020U); /* bl 0x10a0 */
+	rz_write_le32(mem + 0x101c, 0xe12fff1eU); /* bx lr */
+	rz_write_le32(mem + 0x1028, 0x24U);
+	/* C main wrapper @ 0x1040: movw r0, #0x1080; movt r0, #0; str r0, [sp, #4];
+	 * movw r1, #0x2000; movt r1, #0; add r0, sp, #4; bl 0x10c0; bx lr */
+	rz_write_le32(mem + 0x1040, 0xe3010080U); /* movw r0, #0x1080 */
+	rz_write_le32(mem + 0x1044, 0xe3400000U); /* movt r0, #0 */
+	rz_write_le32(mem + 0x1048, 0xe58d0004U); /* str r0, [sp, #4] */
+	rz_write_le32(mem + 0x104c, 0xe3021000U); /* movw r1, #0x2000 (.rodata vtable) */
+	rz_write_le32(mem + 0x1050, 0xe3401000U); /* movt r1, #0 */
+	rz_write_le32(mem + 0x1054, 0xe28d0004U); /* add r0, sp, #4 */
+	rz_write_le32(mem + 0x1058, 0xeb000018U); /* bl 0x10c0 */
+	rz_write_le32(mem + 0x105c, 0xe12fff1eU); /* bx lr */
+	rz_write_le32(mem + 0x1080, 0xe12fff1eU);
+	rz_write_le32(mem + 0x10a0, 0xe12fff1eU);
+	rz_write_le32(mem + 0x10c0, 0xe12fff1eU);
+
+	core = rust_test_core_new("arm", mem, RUST_TEST_MEM_SIZE);
+	mu_assert_notnull(core, "rust_test_core_new arm32 entry0");
+	rz_config_set_integer(core->config, "asm.bits", RUST_TEST_ARCH_BITS_32);
+	rz_config_set_string(core->config, "bin.lang", "rust");
+	rz_flag_set(core->flags, "entry0", 0x1000, 1);
+
+	info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover arm32 entry0");
+	mu_assert_eq(info->main_addr, 0x1080, "ARM32 entry0 peeled _start_c -> C main -> user_main");
+	mu_assert_eq(info->lang_start_addr, 0x10c0, "ARM32 entry0 lang_start recovered");
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+
+	/* 5. x86-32 entry0 -> _start_c (push C_main; call __libc_start_main) -> C main -> user_main */
+	memset(mem, 0, RUST_TEST_MEM_SIZE);
+	/* entry0 @ 0x1000: call $+5 (0x1005, skipped); call 0x1010 (_start_c); ret */
+	p = mem + 0x1000;
+	*p++ = 0xe8;
+	rz_write_le32(p, 0);
+	p += 4;
+	*p++ = 0xe8;
+	rz_write_le32(p, (ut32)(0x1010 - 0x100a));
+	p += 4;
+	*p++ = 0xc3;
+	/* _start_c @ 0x1010: push 0x1030 (C main); call 0x10a0 (__libc_start_main); ret */
+	p = mem + 0x1010;
+	*p++ = 0x68;
+	rz_write_le32(p, 0x1030);
+	p += 4;
+	*p++ = 0xe8;
+	rz_write_le32(p, (ut32)(0x10a0 - 0x101a));
+	p += 4;
+	*p++ = 0xc3;
+	/* C main wrapper @ 0x1030: push 0x1080 (user_main); call 0x10c0 (lang_start); ret */
+	p = mem + 0x1030;
+	*p++ = 0x68;
+	rz_write_le32(p, 0x1080);
+	p += 4;
+	*p++ = 0xe8;
+	rz_write_le32(p, (ut32)(0x10c0 - 0x103a));
+	p += 4;
+	*p++ = 0xc3;
+	mem[0x1080] = 0xc3;
+	mem[0x10a0] = 0xc3;
+	mem[0x10c0] = 0xc3;
+
+	core = rust_test_core_new("x86", mem, RUST_TEST_MEM_SIZE);
+	free(mem);
+	mu_assert_notnull(core, "rust_test_core_new x86-32 entry0");
+	rz_config_set_integer(core->config, "asm.bits", RUST_TEST_ARCH_BITS_32);
+	rz_config_set_string(core->config, "bin.lang", "rust");
+	rz_flag_set(core->flags, "entry0", 0x1000, 1);
+
+	info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover x86-32 entry0");
+	mu_assert_eq(info->main_addr, 0x1080, "x86-32 entry0 _start_c -> C main -> user_main");
+	mu_assert_eq(info->lang_start_addr, 0x10c0, "x86-32 entry0 lang_start recovered");
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+	mu_end;
+}
+
+static bool test_rust_user_functions_and_aaa_config(void) {
+	ut8 *mem = calloc(1, RUST_TEST_MEM_SIZE);
+	if (!mem) {
+		mu_fail("calloc mem");
+		return false;
+	}
+
+	static const char user_path[] = "src/my_app.rs";
+	static const char std_path[] = "library/core/src/panicking.rs";
+	const ut64 user_path_va = RUST_TEST_RODATA_VA;
+	const ut64 std_path_va = RUST_TEST_RODATA_VA + 0x20;
+	const ut64 user_loc_va = RUST_TEST_RODATA_VA + 0x60;
+	const ut64 std_loc_va = RUST_TEST_RODATA_VA + 0x80;
+
+	memcpy(mem + user_path_va, user_path, sizeof(user_path) - 1);
+	memcpy(mem + std_path_va, std_path, sizeof(std_path) - 1);
+	rz_write_le64(mem + user_loc_va, user_path_va);
+	rz_write_le64(mem + user_loc_va + 8, sizeof(user_path) - 1);
+	rz_write_le32(mem + user_loc_va + 16, 10);
+	rz_write_le32(mem + user_loc_va + 20, 2);
+
+	rz_write_le64(mem + std_loc_va, std_path_va);
+	rz_write_le64(mem + std_loc_va + 8, sizeof(std_path) - 1);
+	rz_write_le32(mem + std_loc_va + 16, 5);
+	rz_write_le32(mem + std_loc_va + 20, 1);
+
+	/* user_fn_a @ 0x1000: 1 xref to user_loc */
+	ut8 *p = mem + 0x1000;
+	p += emit_x64_lea_rip(p, 0x3d, 0x1000, user_loc_va);
+	*p++ = 0xc3;
+
+	/* user_fn_b @ 0x1040: 2 xrefs to user_loc (must deduplicate to 1 entry) */
+	p = mem + 0x1040;
+	p += emit_x64_lea_rip(p, 0x3d, 0x1040, user_loc_va);
+	p += emit_x64_lea_rip(p, 0x3d, 0x1047, user_loc_va);
+	*p++ = 0xc3;
+
+	/* std_fn @ 0x1080: xref to std_loc (must NOT appear in user_functions) */
+	p = mem + 0x1080;
+	p += emit_x64_lea_rip(p, 0x3d, 0x1080, std_loc_va);
+	*p++ = 0xc3;
+
+	RzCore *core = rust_test_core_new("x86", mem, RUST_TEST_MEM_SIZE);
+	free(mem);
+	mu_assert_notnull(core, "rust_test_core_new user_functions");
+
+	/* analysis.rust config defaults to true */
+	mu_assert_true(rz_config_get_b(core->config, "analysis.rust"), "analysis.rust defaults to true");
+
+	RzAnalysisFunction *fb = rz_analysis_create_function(core->analysis, "sym.user_fn_b",
+		0x1040, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb_b = rz_analysis_create_block(core->analysis, 0x1040, 15);
+	rz_analysis_function_add_block(fb, bb_b);
+	rz_analysis_block_unref(bb_b);
+
+	RzAnalysisFunction *fa = rz_analysis_create_function(core->analysis, "sym.user_fn_a",
+		0x1000, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb_a = rz_analysis_create_block(core->analysis, 0x1000, 8);
+	rz_analysis_function_add_block(fa, bb_a);
+	rz_analysis_block_unref(bb_a);
+
+	RzAnalysisFunction *fs = rz_analysis_create_function(core->analysis, "sym.std_fn",
+		0x1080, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisBlock *bb_s = rz_analysis_create_block(core->analysis, 0x1080, 8);
+	rz_analysis_function_add_block(fs, bb_s);
+	rz_analysis_block_unref(bb_s);
+
+	RzCoreRustInfo *info = rz_core_analysis_recover_rust_metadata(core);
+	mu_assert_notnull(info, "recover user_functions metadata");
+	mu_assert_eq(rz_pvector_len(info->user_functions), 2, "exactly 2 deduplicated user functions recovered");
+	const RzCoreRustUserFcn *uf0 = rz_pvector_at(info->user_functions, 0);
+	const RzCoreRustUserFcn *uf1 = rz_pvector_at(info->user_functions, 1);
+	mu_assert_notnull(uf0, "uf0");
+	mu_assert_notnull(uf1, "uf1");
+	mu_assert_eq(uf0->addr, 0x1000, "sorted ascending: uf0 is user_fn_a");
+	mu_assert_streq(uf0->name, "sym.user_fn_a", "uf0 name");
+	mu_assert_streq(uf0->file, "src/my_app.rs", "uf0 file");
+	mu_assert_eq(uf1->addr, 0x1040, "sorted ascending: uf1 is user_fn_b");
+	mu_assert_streq(uf1->name, "sym.user_fn_b", "uf1 name");
+	mu_assert_streq(uf1->file, "src/my_app.rs", "uf1 file");
+
+	rz_core_rust_info_free(info);
+	rz_core_free(core);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_rust_metadata_api_edge_cases);
 	mu_run_test(test_rust_x64_indirect_jmp_resets_stack_slots);
@@ -1738,6 +2425,11 @@ bool all_tests() {
 	mu_run_test(test_rust_macho_text_const_and_bind_relocs);
 	mu_run_test(test_rust_x86_32_cross_bb_got_spill_and_thunk);
 	mu_run_test(test_rust_overlapping_mega_string_trim_and_remove);
+	mu_run_test(test_rust_thumb2_strings_and_panic_loc);
+	mu_run_test(test_rust_riscv64_strings_and_panic_loc);
+	mu_run_test(test_rust_ppc64_le_and_be_strings_and_panic_loc);
+	mu_run_test(test_rust_lto_main_and_entry0_fallback);
+	mu_run_test(test_rust_user_functions_and_aaa_config);
 	return tests_passed != tests_run;
 }
 
