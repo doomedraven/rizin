@@ -3929,6 +3929,7 @@ RZ_API int rz_core_config_init(RzCore *core) {
 	rz_config_add_string(cfg, "inquiry.mem.ro_exclude", "Comma separated <from>-><to> inclusive ranges never read from the image (used by inquiry.mem.ro=all|some). Quote the whole assignment, since > is a redirect: e \"inquiry.mem.ro_exclude=a->b, c->d\"", "");
 	rz_config_add_bool(cfg, "inquiry.mem.tracked", "Track concrete writable memory and stack stores during abstract interpretation", false);
 	rz_config_add_integer(cfg, "inquiry.mem.stack_base", "Initial concrete stack pointer when inquiry.mem.tracked is true (0 disables SP seeding)", RZ_ABSINT_DEFAULT_STACK_BASE);
+	rz_config_add_options(cfg, "inquiry.domain", "Abstract value domain used by inquiry analysis (const, known_bits)", "const", "known_bits", NULL);
 
 	return true;
 }

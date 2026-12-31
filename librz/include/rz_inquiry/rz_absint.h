@@ -398,7 +398,8 @@ RZ_API RZ_OWN RZ_NULLABLE RzAbsIntSlice *rz_absint_slice_forward(RZ_NONNULL cons
 RZ_API void rz_absint_slice_free(RZ_OWN RZ_NULLABLE RzAbsIntSlice *slice);
 
 typedef enum rz_absint_builtin_value_domain_t {
-	RZ_ABSINT_VALUE_DOMAIN_CONST
+	RZ_ABSINT_VALUE_DOMAIN_CONST = 0,
+	RZ_ABSINT_VALUE_DOMAIN_KNOWN_BITS
 } RzAbsIntBuiltinValueDomain;
 
 RZ_API RZ_NULLABLE const RzAbsIntValueDomain *rz_absint_builtin_value_domain(RzAbsIntBuiltinValueDomain dom);
@@ -410,6 +411,7 @@ typedef struct rz_absint_driver_config_t {
 	RZ_NONNULL RzSetU *fcn_entry_points; ///< Addresses considered function entry points.
 	RzAbsIntResultDimen dimens; ///< The results the interpreter can detect.
 	RzAbsIntTraceOptions trace_opts; ///< Trace options, to choose which logs to print.
+	RzAbsIntBuiltinValueDomain val_domain; ///< Value domain to use (default: RZ_ABSINT_VALUE_DOMAIN_CONST).
 	size_t n_threads; ///< Number of interpreter threads spawned.
 	char *(*choose_fcn_name)(ut64 addr, void *priv_data); ///< Callback to generate a function name for the given address.
 	void *choose_fcn_name_priv_data; ///< Private data for the function name chooser.

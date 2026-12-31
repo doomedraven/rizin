@@ -9,6 +9,7 @@ rz_inquiry_sources = [
   'absint/mem.c',
   'absint/slice.c',
   'absint/val_domain_constant.c',
+  'absint/val_domain_known_bits.c',
   'absint/state.c',
 ]
 

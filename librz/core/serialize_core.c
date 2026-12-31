@@ -41,6 +41,7 @@ static const char *config_exclude_save[] = {
 	"inquiry.mem.ro_exclude", // experimental
 	"inquiry.mem.tracked", // experimental
 	"inquiry.mem.stack_base", // experimental
+	"inquiry.domain", // experimental
 	NULL
 };
 
@@ -150,6 +151,7 @@ static const char *config_exclude_load[] = {
 	"inquiry.mem.ro_exclude", // experimental
 	"inquiry.mem.tracked", // experimental
 	"inquiry.mem.stack_base", // experimental
+	"inquiry.domain", // experimental
 	NULL
 };
 

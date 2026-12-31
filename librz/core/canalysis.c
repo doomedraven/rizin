@@ -7688,6 +7688,10 @@ static bool absint_mem_policy_init(RzCore *core, RzAbsIntMemPolicy *policy) {
 }
 
 static bool cinquiry_absint_run(RzCore *core, RzSetU *fcn_entry_points) {
+	const char *domain_name = rz_config_get(core->config, "inquiry.domain");
+	RzAbsIntBuiltinValueDomain domain_id = RZ_STR_EQ(domain_name, "known_bits")
+		? RZ_ABSINT_VALUE_DOMAIN_KNOWN_BITS
+		: RZ_ABSINT_VALUE_DOMAIN_CONST;
 	RzAbsIntDriverConfig config = {
 		.intr = core->intr,
 		.analysis = core->analysis,
@@ -7695,6 +7699,7 @@ static bool cinquiry_absint_run(RzCore *core, RzSetU *fcn_entry_points) {
 		.fcn_entry_points = fcn_entry_points,
 		.dimens = RZ_ABSINT_RESULT_DIMEN_XREFS,
 		.trace_opts = absint_trace_opts(core),
+		.val_domain = domain_id,
 		.n_threads = rz_config_get_integer(core->config, "inquiry.threads"),
 		.choose_fcn_name_priv_data = core,
 		.choose_fcn_name = choose_function_name_cb

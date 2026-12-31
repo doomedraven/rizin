@@ -2721,7 +2721,80 @@ bool test_absint_driver_main_ch_size(void) {
 	mu_end;
 }
 
+static bool test_absint_known_bits_domain(void) {
+	/*
+	 * x86-64:
+	 * 0x1000: and eax, 1       ; 83 e0 01  -> eax has upper 31 bits known zero
+	 * 0x1003: cmp eax, 2       ; 83 f8 02  -> ZF must be false
+	 * 0x1006: je 0x1020        ; 74 18     -> dead branch pruned under known_bits
+	 * 0x1008: xor ebx, ebx     ; 31 db     -> ebx = 0 via same-var identity
+	 * 0x100a: ret              ; c3
+	 */
+	const char *hex = "hex://83e00183f802741831dbc3";
+	TestInterp *interp = RZ_NEW0(TestInterp);
+	interp->analysis = rz_analysis_new(NULL);
+	rz_analysis_use(interp->analysis, "x86");
+	rz_analysis_set_bits(interp->analysis, 64);
+	interp->io = rz_io_new();
+	interp->io->va = 1;
+	interp->il_cache = rz_il_cache_new(interp->analysis, interp->io, RZ_IL_CACHE_CONFIG_NOP_UNLIFTED);
+	RzAbsIntConfig config = {
+		.val_domain = rz_absint_builtin_value_domain(RZ_ABSINT_VALUE_DOMAIN_KNOWN_BITS),
+		.cb_user = interp,
+		.io_read = io_read,
+		.lift_block = lift_block
+	};
+	mu_assert_notnull(config.val_domain, "known_bits domain available");
+	interp->inst = rz_absint_instance_new(interp->analysis, &config);
+	mu_assert_notnull(interp->inst, "inst");
+	RzIODesc *desc = rz_io_open_at(interp->io, hex, RZ_PERM_RX, 0644, 0x1000, NULL);
+	mu_assert_notnull(desc, "load code");
+
+	RzAbsIntResult *res = NULL;
+	RzAbsIntResultCode code = rz_absint_run(interp->inst, 0x1000, RZ_ABSINT_RESULT_DIMEN_BASE, &res);
+	mu_assert_eq(code, RZ_ABSINT_RESULT_OK, "run ok");
+	mu_assert_notnull(res, "res");
+
+	/* The dead 0x1020 branch must NOT be in res->blocks */
+	RzAbsIntBlock *blocks[8] = { 0 };
+	size_t nblocks = do_extract_blocks(res, blocks, 8);
+	mu_assert_true(nblocks >= 1, "at least 1 block");
+	for (size_t i = 0; i < nblocks; i++) {
+		mu_assert_neq(block_start(blocks[i]), 0x1020, "dead opaque target 0x1020 pruned");
+	}
+	rz_absint_result_free(interp->inst, res);
+	interp_free(interp);
+
+	/* Also verify driver runs with RZ_ABSINT_VALUE_DOMAIN_KNOWN_BITS */
+	RzAnalysis *a = rz_analysis_new(NULL);
+	rz_analysis_use(a, "x86");
+	rz_analysis_set_bits(a, 64);
+	RzIO *io = rz_io_new();
+	io->va = 1;
+	rz_io_open_at(io, hex, RZ_PERM_RX, 0644, 0x1000, NULL);
+	RzInterrupt *intr = rz_interrupt_new();
+	RzSetU *entries = rz_set_u_new();
+	rz_set_u_add(entries, 0x1000);
+	RzAbsIntDriverConfig dcfg = {
+		.intr = intr,
+		.analysis = a,
+		.io = io,
+		.fcn_entry_points = entries,
+		.dimens = RZ_ABSINT_RESULT_DIMEN_BASE,
+		.trace_opts = RZ_ABSINT_TRACE_NONE,
+		.val_domain = RZ_ABSINT_VALUE_DOMAIN_KNOWN_BITS,
+		.n_threads = 1
+	};
+	mu_assert_true(rz_absint_driver_run(&dcfg), "driver ok with known_bits");
+	rz_set_u_free(entries);
+	rz_interrupt_free(intr);
+	rz_io_free(io);
+	rz_analysis_free(a);
+	mu_end;
+}
+
 bool all_tests() {
+	mu_run_test(test_absint_known_bits_domain);
 	mu_run_test(test_absint_block_resolve_bounds_single);
 	mu_run_test(test_absint_block_resolve_bounds_prepend, false, false);
 	mu_run_test(test_absint_block_resolve_bounds_prepend, false, true);

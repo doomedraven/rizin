@@ -140,6 +140,10 @@ typedef struct interp_driver_t {
 	 * \brief Shared by all interpreters, owned by the driver config.
 	 */
 	const RzAbsIntMemPolicy *mem_policy;
+	/**
+	 * \brief Value domain used by interpreter threads.
+	 */
+	const RzAbsIntValueDomain *val_domain;
 } InterpDriver;
 
 struct interp_thread {
@@ -817,7 +821,7 @@ static InterpThread *interp_thread_prepare(RzAnalysis *analysis, InterpDriver *d
 		}
 	}
 	RzAbsIntConfig interp_config = {
-		.val_domain = rz_absint_builtin_value_domain(RZ_ABSINT_VALUE_DOMAIN_CONST),
+		.val_domain = driver->val_domain,
 		.trace_opts = driver->trace_opts,
 		.mem_policy = driver->mem_policy,
 		.cb_user = ctx,
@@ -938,8 +942,12 @@ static bool driver_run_single_threaded(RZ_NONNULL RzAbsIntDriverConfig *config, 
 		.intr = config->intr,
 		.inst = NULL
 	};
+	const RzAbsIntValueDomain *vdom = rz_absint_builtin_value_domain(config->val_domain);
+	if (!vdom) {
+		return false;
+	}
 	RzAbsIntConfig interp_config = {
-		.val_domain = rz_absint_builtin_value_domain(RZ_ABSINT_VALUE_DOMAIN_CONST),
+		.val_domain = vdom,
 		.trace_opts = config->trace_opts,
 		.mem_policy = &config->mem_policy,
 		.cb_user = &dctx,
@@ -1022,6 +1030,12 @@ RZ_API bool rz_absint_driver_run(RZ_NONNULL RZ_BORROW RzAbsIntDriverConfig *conf
 	// Ensure rz_log's internal mutex is initialized before any worker thread logs.
 	(void)rz_log_get_level();
 
+	const RzAbsIntValueDomain *vdom = rz_absint_builtin_value_domain(config->val_domain);
+	if (!vdom) {
+		rz_absint_mem_policy_fini(&config->mem_policy);
+		return false;
+	}
+
 	bool return_code = false;
 	bool breaked = false;
 	size_t n_workers = RZ_MIN(config->n_threads, n_entries);
@@ -1035,6 +1049,7 @@ RZ_API bool rz_absint_driver_run(RZ_NONNULL RZ_BORROW RzAbsIntDriverConfig *conf
 		.dimens = config->dimens,
 		.trace_opts = config->trace_opts,
 		.mem_policy = &config->mem_policy,
+		.val_domain = vdom
 	};
 	rz_pvector_init(&driver.main_owned_blocks, (RzPVectorFree)rz_il_cache_block_free);
 
