@@ -1952,9 +1952,9 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 		} else {
 			eb_str(&eb, r0);
 			eb_char(&eb, ',');
-			eb_str(&eb, base);
-			eb_char(&eb, ',');
 			eb_s64(&eb, (st64)abs);
+			eb_char(&eb, ',');
+			eb_str(&eb, base);
 			eb_char(&eb, ',');
 			eb_char(&eb, sign);
 			EB_LIT(&eb, ",=[");
@@ -1962,13 +1962,13 @@ RZ_IPI int rz_arm_cs_analysis_op_64_esil(RzAnalysis *a, RzAnalysisOp *op, ut64 a
 			EB_LIT(&eb, "],");
 			eb_str(&eb, r1);
 			eb_char(&eb, ',');
-			eb_str(&eb, base);
+			eb_int(&eb, size);
 			eb_char(&eb, ',');
 			eb_s64(&eb, (st64)abs);
 			eb_char(&eb, ',');
-			eb_char(&eb, sign);
+			eb_str(&eb, base);
 			eb_char(&eb, ',');
-			eb_int(&eb, size);
+			eb_char(&eb, sign);
 			EB_LIT(&eb, ",+,=[");
 			eb_int(&eb, size);
 			eb_char(&eb, ']');
