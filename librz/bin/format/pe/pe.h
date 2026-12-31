@@ -246,6 +246,10 @@ RZ_IPI RZ_OWN RzBuffer *pe64_create(RZ_NULLABLE RzBin *bin, RZ_NULLABLE const ut
 struct vb6_project_t;
 RZ_IPI void vb6_free(RZ_NULLABLE RZ_OWN struct vb6_project_t *vb);
 
+// A PE32 object owns its VB6 project, which vb6.h describes.
+struct vb6_project_t;
+RZ_IPI void vb6_free(RZ_NULLABLE RZ_OWN struct vb6_project_t *vb);
+
 #endif
 
 #define PeObj struct PE_(obj_t)

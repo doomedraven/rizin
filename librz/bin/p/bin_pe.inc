@@ -846,6 +846,11 @@ static RzBinInfo *pe_info(RzBinFile *bf) {
 	if (libs && (rz_pvector_find((RzPVector *)libs, "msvbvm60.dll", compare_strings, NULL) || rz_pvector_find((RzPVector *)libs, "msvbvm50.dll", compare_strings, NULL))) {
 		ret->lang = "vb";
 	}
+#ifndef RZ_BIN_PE64
+	if (bin->vb6) {
+		ret->lang = "vb";
+	}
+#endif
 
 	if (PE_(bin_pe_is_dll)(bf->o->bin_obj)) {
 		ret->type = rz_str_dup("DLL (Dynamic Link Library)");

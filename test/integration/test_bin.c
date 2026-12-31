@@ -1251,26 +1251,29 @@ static bool test_rz_bin_vb6_startup_at_section_end(void) {
 
 static bool test_rz_bin_vb6_strings(void) {
 	static const struct {
-		ut16 code_unit;
+		ut16 text[4];
 		const char *string;
 	} cases[] = {
-		{ 'A', "A" },
-		{ 0x3, NULL },
-		{ 0xd800, NULL },
+		{ { 'A', '\r', '\n', 'B' }, "A\r\nB" },
+		{ { 'A', '\t', 'B', '\n' }, "A\tB\n" },
+		{ { 'A', 0x3, '\n', 'B' }, NULL },
+		{ { 'A', '\r', '\n', 0xd800 }, NULL },
 	};
 	RzBin *bin = rz_bin_new();
 	RzIO *io = rz_io_new();
 	rz_io_bind(io, &bin->iob);
 	RzBuffer *buf = rz_buf_new_slurp("bins/vb6/branch.exe");
 	mu_assert_notnull(buf, "VB6 fixture");
-	// A second pool entry points at a one-character BSTR in .data.
+	// A second pool entry points at a BSTR in .data.
 	ut64 bstr = 0x780;
-	ut64 offset = bstr - sizeof(ut32);
 	mu_assert_true(rz_buf_write_le16_at(buf, BRANCH_CONSTANTS, 2), "constant count");
 	mu_assert_true(rz_buf_write_le32_at(buf, BRANCH_POOL + sizeof(ut32), BRANCH_DATA_VA + bstr - BRANCH_DATA_OFFSET), "pool entry");
-	mu_assert_true(rz_buf_write_le32_offset(buf, &offset, sizeof(ut16)), "byte count");
+	mu_assert_true(rz_buf_write_le32_at(buf, bstr - sizeof(ut32), sizeof(cases[0].text)), "byte count");
 	for (size_t i = 0; i < RZ_ARRAY_SIZE(cases); i++) {
-		mu_assert_true(rz_buf_write_le16_at(buf, bstr, cases[i].code_unit), "string");
+		ut64 offset = bstr;
+		for (size_t j = 0; j < RZ_ARRAY_SIZE(cases[i].text); j++) {
+			mu_assert_true(rz_buf_write_le16_offset(buf, &offset, cases[i].text[j]), "string");
+		}
 		RzBinFile *bf = open_branch(bin, buf, 0);
 		mu_assert_notnull(bf, "load");
 		mu_assert_streq(bf->o->plugin->name, "vb6", "P-code");
@@ -1326,6 +1329,8 @@ static bool test_rz_bin_vb6_load_address(void) {
 }
 
 // bins/vb6/compiled/docs/docs.dll
+#define DOCS_DLL_MAIN            0x1088
+#define DOCS_VB_HEADER           0x11ec
 #define DOCS_UNREGISTER_SERVER   0x204c
 #define DOCS_CAN_UNLOAD_NOW      0x208e
 #define DOCS_EXPORT_FUNCTIONS    0x2358
@@ -1342,6 +1347,8 @@ static bool test_rz_bin_vb6_dll(void) {
 	opt.filename = file;
 	RzBuffer *buf = rz_buf_new_slurp(file);
 	mu_assert_notnull(buf, "VB6 fixture");
+	// A custom DllMain leaves the COM export stubs intact.
+	mu_assert_true(rz_buf_write8_at(buf, DOCS_DLL_MAIN, 0xc3), "replace DllMain");
 	// The first export has the stub of DllCanUnloadNow, which passes an
 	// address without the VB5! signature: pop eax; push <.text>; push eax; jmp
 	const ut8 decoy[] = { 0x58, 0x68, 0x00, 0x10, 0x00, 0x11, 0x50, 0xe9, 0x00, 0x00, 0x00, 0x00 };
@@ -1355,6 +1362,12 @@ static bool test_rz_bin_vb6_dll(void) {
 	mu_assert_streq(bf->o->plugin->name, "vb6", "VBHeader from a later export");
 	mu_assert_true(bin_obj_has_symbol(bf->o, "Ledger.Post"), "named method");
 	mu_assert_true(bin_obj_has_symbol(bf->o, "Ledger.proc_1"), "method past the name table");
+	rz_bin_file_delete(bin, bf);
+
+	mu_assert_true(rz_buf_write_le32_at(buf, DOCS_VB_HEADER, 0), "clear signature");
+	bf = rz_bin_open_buf(bin, buf, &opt);
+	mu_assert_notnull(bf, "open DLL as PE");
+	mu_assert_streq(bf->o->plugin->name, "pe", "export stubs alone do not identify P-code");
 	rz_buf_free(buf);
 	rz_bin_free(bin);
 	rz_io_free(io);
@@ -3174,6 +3187,9 @@ bool all_tests() {
 	mu_run_test(test_rz_bin_golang_buildinfo_truncated);
 	mu_run_test(test_rz_bin_pe_security_guards);
 	mu_run_test(test_rz_bin_pe_malformed_exports_relocs);
+	mu_run_test(test_rz_bin_vb6);
+	mu_run_test(test_rz_bin_vb6_startup_at_section_end);
+	mu_run_test(test_rz_bin_vb6_strings);
 	mu_run_test(test_rz_bin_vb6_load_address);
 	mu_run_test(test_rz_bin_vb6_dll);
 	mu_run_test(test_rz_bin_golang_buildinfo_large_and_elf_fallback);

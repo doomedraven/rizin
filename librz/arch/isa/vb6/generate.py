@@ -20,7 +20,8 @@ LEAD_BASE = 0xFA
 LAST_TABLE_END = 0x47
 
 TYPES = {
-    "bos": "NULL",
+    # Resume needs the statement address saved by Bos, even at procedure entry.
+    "bos": "STORE",
     "load_lit": "PUSH",
     "convert": "CAST",
     "compare": "CMP",

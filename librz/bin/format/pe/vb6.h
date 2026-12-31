@@ -82,6 +82,8 @@ typedef struct vb6_project_t {
 	ut32 header; ///< VBHeader
 	ut32 project; ///< ProjectInfo
 	ut32 table; ///< ObjectTable
+	ut32 code_start; ///< ProjectInfo.code_start (mapped user code range start, 0 if absent)
+	ut32 code_end; ///< ProjectInfo.code_end (mapped user code range end, 0 if absent)
 	ut32 gui_table; ///< VBHeader.gui_table VA
 	ut16 gui_form_count; ///< VBHeader.form_count
 	ut16 objects;
