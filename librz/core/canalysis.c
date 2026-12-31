@@ -4369,9 +4369,16 @@ RZ_API void rz_core_analysis_propagate_noreturn(RzCore *core, ut64 addr) {
 				RZ_LOG_ERROR("core: cannot analyze opcode at 0x%08" PFMT64x "\n", xref->from);
 				continue;
 			}
-			const bool is_call = is_call_xref || (is_data_xref && rz_analysis_op_is_call(xrefop) && xrefop->ptr == noret_addr);
-			const bool is_tail_jmp = (is_code_xref && rz_analysis_op_is_eob(xrefop)) ||
-				(is_data_xref && rz_analysis_op_is_eob(xrefop) && xrefop->ptr == noret_addr);
+			const ut32 xref_optype = xrefop->type & RZ_ANALYSIS_OP_TYPE_MASK;
+			const bool is_static_call = xref_optype == RZ_ANALYSIS_OP_TYPE_CALL ||
+				(xref_optype == RZ_ANALYSIS_OP_TYPE_UCALL && op_has_static_indirect_slot(xrefop));
+			const bool is_static_tail_jmp = (xref_optype == RZ_ANALYSIS_OP_TYPE_JMP &&
+								(!(xrefop->type & RZ_ANALYSIS_OP_TYPE_MEM) || op_has_static_indirect_slot(xrefop))) ||
+				(xref_optype == RZ_ANALYSIS_OP_TYPE_UJMP && op_has_static_indirect_slot(xrefop));
+			const bool is_call = (is_call_xref && is_static_call) ||
+				(is_data_xref && is_static_call && xrefop->ptr == noret_addr);
+			const bool is_tail_jmp = (is_code_xref && is_static_tail_jmp) ||
+				(is_data_xref && is_static_tail_jmp && xrefop->ptr == noret_addr);
 			if (!is_call && !is_tail_jmp) {
 				rz_analysis_op_free(xrefop);
 				continue;

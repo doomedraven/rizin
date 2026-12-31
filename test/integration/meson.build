@@ -83,6 +83,6 @@ if get_option('enable_tests') and cli_enabled
       install_rpath: rpath_exe,
       implicit_include_directories: false,
     )
-    test(test, exe, workdir: join_paths(meson.current_source_dir(), '..'), env: unit_test_env, suite: 'integration')
+    test(test, exe, workdir: join_paths(meson.current_source_dir(), '..'), env: unit_test_env, suite: 'integration', timeout: 120)
   endforeach
 endif

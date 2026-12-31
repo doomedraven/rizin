@@ -1448,6 +1448,13 @@ bool test_noreturn_cfg_tailcall_propagation(void) {
 	img[0xc1] = 0xa0;
 	rz_write_at_le32(img, (ut32)NORET_IMG_BASE, 0xc2);
 
+	// 0x10d0: dynamic register indirect call `call rax; nop; ret` with a speculative CALL xref
+	// to a noreturn target must NOT chop the block or mark the caller noreturn
+	img[0xd0] = 0xff;
+	img[0xd1] = 0xd0;
+	img[0xd2] = NORET_NOP_BYTE;
+	img[0xd3] = NORET_RET_BYTE;
+
 	mu_assert_true(rz_io_write_at(core->io, NORET_IMG_BASE, img, sizeof(img)), "write image");
 
 	// Analyze all functions BEFORE marking 0x1000 and data slot 0x10f0 noreturn
@@ -1459,6 +1466,7 @@ bool test_noreturn_cfg_tailcall_propagation(void) {
 	RzAnalysisFunction *f_ind = rz_analysis_create_function(core->analysis, "ind_tail", NORET_IMG_BASE + 0xa0, RZ_ANALYSIS_FCN_TYPE_FCN);
 	RzAnalysisFunction *f_ind_call = rz_analysis_create_function(core->analysis, "ind_call", NORET_IMG_BASE + 0xb0, RZ_ANALYSIS_FCN_TYPE_FCN);
 	RzAnalysisFunction *f_vtable = rz_analysis_create_function(core->analysis, "vtable_jmp", NORET_IMG_BASE + 0xc0, RZ_ANALYSIS_FCN_TYPE_FCN);
+	RzAnalysisFunction *f_rcall = rz_analysis_create_function(core->analysis, "rcall_fcn", NORET_IMG_BASE + 0xd0, RZ_ANALYSIS_FCN_TYPE_FCN);
 	mu_assert_notnull(f_sink, "f_sink");
 	mu_assert_notnull(f_tail, "f_tail");
 	mu_assert_notnull(f_caller, "f_caller");
@@ -1467,6 +1475,7 @@ bool test_noreturn_cfg_tailcall_propagation(void) {
 	mu_assert_notnull(f_ind, "f_ind");
 	mu_assert_notnull(f_ind_call, "f_ind_call");
 	mu_assert_notnull(f_vtable, "f_vtable");
+	mu_assert_notnull(f_rcall, "f_rcall");
 
 	rz_analysis_fcn(core->analysis, f_sink, f_sink->addr, 0x10, RZ_ANALYSIS_XREF_TYPE_NULL);
 	rz_analysis_fcn(core->analysis, f_tail, f_tail->addr, 0x10, RZ_ANALYSIS_XREF_TYPE_NULL);
@@ -1476,6 +1485,7 @@ bool test_noreturn_cfg_tailcall_propagation(void) {
 	rz_analysis_fcn(core->analysis, f_ind, f_ind->addr, 0x10, RZ_ANALYSIS_XREF_TYPE_NULL);
 	rz_analysis_fcn(core->analysis, f_ind_call, f_ind_call->addr, 0x10, RZ_ANALYSIS_XREF_TYPE_NULL);
 	rz_analysis_fcn(core->analysis, f_vtable, f_vtable->addr, 0x10, RZ_ANALYSIS_XREF_TYPE_NULL);
+	rz_analysis_fcn(core->analysis, f_rcall, f_rcall->addr, 0x10, RZ_ANALYSIS_XREF_TYPE_NULL);
 
 	// Register xrefs for tail jumps and calls (f_ind / f_ind_call use DATA xrefs to data-only slot 0x10f0)
 	rz_analysis_xrefs_set(core->analysis, NORET_IMG_BASE + 0x25, NORET_IMG_BASE + 0x00, RZ_ANALYSIS_XREF_TYPE_CODE);
@@ -1483,6 +1493,7 @@ bool test_noreturn_cfg_tailcall_propagation(void) {
 	rz_analysis_xrefs_set(core->analysis, NORET_IMG_BASE + 0x88, NORET_IMG_BASE + 0x00, RZ_ANALYSIS_XREF_TYPE_CALL);
 	rz_analysis_xrefs_set(core->analysis, NORET_IMG_BASE + 0xa0, NORET_IMG_BASE + 0xf0, RZ_ANALYSIS_XREF_TYPE_DATA);
 	rz_analysis_xrefs_set(core->analysis, NORET_IMG_BASE + 0xb0, NORET_IMG_BASE + 0xf0, RZ_ANALYSIS_XREF_TYPE_DATA);
+	rz_analysis_xrefs_set(core->analysis, NORET_IMG_BASE + 0xd0, NORET_IMG_BASE + 0x00, RZ_ANALYSIS_XREF_TYPE_CALL);
 
 	rz_analysis_noreturn_add(core->analysis, NULL, f_sink->addr);
 	rz_analysis_noreturn_add(core->analysis, NULL, NORET_IMG_BASE + 0xf0);
@@ -1496,6 +1507,8 @@ bool test_noreturn_cfg_tailcall_propagation(void) {
 	mu_assert_false(f_ret->is_noreturn, "returning function must not be noreturn");
 	mu_assert_false(f_cond->is_noreturn, "conditional jump to returning external fcn must not be noreturn");
 	mu_assert_false(f_vtable->is_noreturn, "register-indexed indirect jump must not become noreturn");
+	mu_assert_false(f_rcall->is_noreturn, "dynamic register indirect call must not become noreturn");
+	mu_assert_eq(rz_analysis_function_linear_size(f_rcall), 4, "dynamic register indirect call must not chop fallthrough");
 
 	rz_core_free(core);
 
