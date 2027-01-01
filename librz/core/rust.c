@@ -228,8 +228,14 @@
 #define RUST_ENTRY_MAX_SUBHOPS       24
 #define RUST_X64_MODRM_CALL_RDI      0xd7
 #define RUST_X64_MODRM_CALL_RCX      0xd1
+#define RUST_X64_OP_HLT              0xf4
+#define RUST_X64_ENDBR_LEN           4
+#define RUST_X64_ENDBR_B0            0xf3
+#define RUST_X64_ENDBR_B1            0x0f
+#define RUST_X64_ENDBR_B2            0x1e
+#define RUST_X64_ENDBR64_B3          0xfa
+#define RUST_X64_ENDBR32_B3          0xfb
 #define RUST_ARM64_BLR_X0_INSN       0xd63f0000U
-#define RUST_ARM32_BLX_R0_INSN       0xe12fff30U
 #define RUST_ARCH_BITS_16            16
 #define RUST_THUMB_INSN_MIN_SIZE     2
 #define RUST_THUMB_INSN_WIDE_SIZE    4
@@ -1067,10 +1073,24 @@ static void annotate_panic_location_ref(RustRecoverCtx *ctx, ut64 pc, const RzCo
 	}
 	rz_analysis_xrefs_set(ctx->core->analysis, pc, loc->addr, RZ_ANALYSIS_XREF_TYPE_DATA);
 	char *comment = rz_str_newf("rust panic: %s:%u:%u", loc->file, loc->line, loc->col);
-	if (comment) {
-		rz_meta_set_string(ctx->core->analysis, RZ_META_TYPE_COMMENT, pc, comment);
-		free(comment);
+	if (!comment) {
+		return;
 	}
+	const char *old = rz_meta_get_string(ctx->core->analysis, RZ_META_TYPE_COMMENT, pc);
+	if (old && strstr(old, comment)) {
+		free(comment);
+		return;
+	}
+	if (old && *old) {
+		char *merged = rz_str_newf("%s\n%s", old, comment);
+		free(comment);
+		if (!merged) {
+			return;
+		}
+		comment = merged;
+	}
+	rz_meta_set_string(ctx->core->analysis, RZ_META_TYPE_COMMENT, pc, comment);
+	free(comment);
 }
 
 static bool try_recover_panic_location(RustRecoverCtx *ctx, ut64 entry_va,
@@ -1652,7 +1672,8 @@ static void try_emit_arm64_reg_pair(RustRecoverCtx *ctx, RustRegVal regs[RUST_AR
 	}
 }
 
-static void scan_arm64_block(RustRecoverCtx *ctx, ut64 base_addr, const ut8 *buf, size_t size) {
+static void scan_arm64_block(RustRecoverCtx *ctx, ut64 base_addr, const ut8 *buf, size_t size, void *user) {
+	(void)user;
 	RustRegVal regs[RUST_ARM64_NUM_REGS] = { 0 };
 	ut64 page_base[RUST_ARM64_NUM_REGS] = { 0 };
 	bool has_page[RUST_ARM64_NUM_REGS] = { 0 };
@@ -2134,7 +2155,10 @@ static void scan_x64_exec_sections_fast(RustRecoverCtx *ctx, const RzVector /*<R
 	free(buf);
 }
 
-static void scan_arm64_code(RustRecoverCtx *ctx) {
+typedef void (*RustBlockScanFn)(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, size_t len, void *user);
+
+static void scan_exec_code_blocks(RustRecoverCtx *ctx, ut32 min_bb_size, ut32 min_uncovered_size,
+	ut64 align, ut64 overlap, RustBlockScanFn scan_bb_fn, RustBlockScanFn scan_uncovered_fn, void *user) {
 	RzVector /*<RustMemRange>*/ covered;
 	rz_vector_init(&covered, sizeof(RustMemRange), NULL, NULL);
 	RBTree *bb_tree = rz_analysis_get_bb_tree(ctx->core->analysis);
@@ -2147,7 +2171,7 @@ static void scan_arm64_code(RustRecoverCtx *ctx) {
 			if (rz_interrupt_is_breaked(ctx->core->intr)) {
 				break;
 			}
-			if (bb->size < RUST_ARM64_MIN_BLOCK_SIZE || bb->size > RUST_MAX_BB_SIZE) {
+			if (bb->size < min_bb_size || bb->size > RUST_MAX_BB_SIZE) {
 				continue;
 			}
 			if (bb->size > bb_cap) {
@@ -2161,11 +2185,11 @@ static void scan_arm64_code(RustRecoverCtx *ctx) {
 				bb_cap = bb->size;
 			}
 			int nr = rz_io_nread_at(ctx->core->io, bb->addr, bb_buf, (int)bb->size);
-			if (nr < RUST_ARM64_MIN_BLOCK_SIZE || (!ctx->core->io->ff && (ut64)nr != bb->size)) {
+			if (nr < (int)min_bb_size || (!ctx->core->io->ff && (ut64)nr != bb->size)) {
 				continue;
 			}
 			append_covered_range(&covered, bb->addr, (ut64)nr);
-			scan_arm64_block(ctx, bb->addr, bb_buf, (size_t)nr);
+			scan_bb_fn(ctx, bb->addr, bb_buf, (size_t)nr, user);
 		}
 	}
 	free(bb_buf);
@@ -2177,44 +2201,47 @@ static void scan_arm64_code(RustRecoverCtx *ctx) {
 
 	if (!rz_vector_empty(&uncovered)) {
 		ut8 *buf = malloc(RUST_SCAN_CHUNK_SZ);
-		if (!buf) {
-			rz_vector_fini(&uncovered);
-			return;
-		}
-		RustMemRange *r;
-		rz_vector_foreach (&uncovered, r) {
-			if (rz_interrupt_is_breaked(ctx->core->intr)) {
-				break;
-			}
-			ut64 rem = r->start % RUST_ARM64_INSN_SIZE;
-			if (rem != 0 && UT64_ADD_OVFCHK(r->start, RUST_ARM64_INSN_SIZE - rem)) {
-				continue;
-			}
-			ut64 cur = rem ? r->start + (RUST_ARM64_INSN_SIZE - rem) : r->start;
-			while (cur < r->end) {
+		if (buf) {
+			RustMemRange *r;
+			rz_vector_foreach (&uncovered, r) {
 				if (rz_interrupt_is_breaked(ctx->core->intr)) {
 					break;
 				}
-				size_t want = (size_t)RZ_MIN(r->end - cur, (ut64)RUST_SCAN_CHUNK_SZ);
-				int nr = rz_io_nread_at(ctx->core->io, cur, buf, (int)want);
-				if (nr < RUST_ARM64_MIN_BLOCK_SIZE) {
-					break;
+				ut64 rem = r->start % align;
+				if (rem != 0 && UT64_ADD_OVFCHK(r->start, align - rem)) {
+					continue;
 				}
-				scan_arm64_block(ctx, cur, buf, (size_t)nr);
-				ut64 aligned = ((ut64)nr) & ~(ut64)(RUST_ARM64_INSN_SIZE - 1);
-				if (aligned >= r->end - cur) {
-					break;
+				ut64 cur = rem ? r->start + (align - rem) : r->start;
+				while (cur < r->end) {
+					if (rz_interrupt_is_breaked(ctx->core->intr)) {
+						break;
+					}
+					size_t want = (size_t)RZ_MIN(r->end - cur, (ut64)RUST_SCAN_CHUNK_SZ);
+					int nr = rz_io_nread_at(ctx->core->io, cur, buf, (int)want);
+					if (nr < (int)min_uncovered_size) {
+						break;
+					}
+					scan_uncovered_fn(ctx, cur, buf, (size_t)nr, user);
+					ut64 aligned = ((ut64)nr) & ~(align - 1);
+					if (aligned >= r->end - cur) {
+						break;
+					}
+					ut64 step = aligned > overlap ? aligned - overlap : aligned;
+					if (!step) {
+						break;
+					}
+					cur += step;
 				}
-				ut64 step = aligned > RUST_ARM64_SCAN_OVERLAP ? aligned - RUST_ARM64_SCAN_OVERLAP : aligned;
-				if (!step) {
-					break;
-				}
-				cur += step;
 			}
+			free(buf);
 		}
-		free(buf);
 	}
 	rz_vector_fini(&uncovered);
+}
+
+static void scan_arm64_code(RustRecoverCtx *ctx) {
+	scan_exec_code_blocks(ctx, RUST_ARM64_MIN_BLOCK_SIZE, RUST_ARM64_MIN_BLOCK_SIZE,
+		RUST_ARM64_INSN_SIZE, RUST_ARM64_SCAN_OVERLAP, scan_arm64_block, scan_arm64_block, NULL);
 }
 
 typedef struct {
@@ -3820,87 +3847,6 @@ static void scan_arm32_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, 
 	flush_stack_str_pairs(ctx, slots);
 }
 
-static void scan_arm32_code(RustRecoverCtx *ctx) {
-	RzVector /*<RustMemRange>*/ covered;
-	rz_vector_init(&covered, sizeof(RustMemRange), NULL, NULL);
-	RBTree *bb_tree = rz_analysis_get_bb_tree(ctx->core->analysis);
-	ut8 *bb_buf = NULL;
-	ut32 bb_cap = 0;
-	if (bb_tree && *bb_tree) {
-		RBIter iter;
-		RzAnalysisBlock *bb;
-		rz_rbtree_foreach ((*bb_tree), iter, bb, RzAnalysisBlock, _rb) {
-			if (rz_interrupt_is_breaked(ctx->core->intr)) {
-				break;
-			}
-			if (bb->size < RUST_ARM32_MIN_BLOCK_SIZE || bb->size > RUST_MAX_BB_SIZE) {
-				continue;
-			}
-			if (bb->size > bb_cap) {
-				ut8 *nb = realloc(bb_buf, bb->size);
-				if (!nb) {
-					free(bb_buf);
-					rz_vector_fini(&covered);
-					return;
-				}
-				bb_buf = nb;
-				bb_cap = bb->size;
-			}
-			int nr = rz_io_nread_at(ctx->core->io, bb->addr, bb_buf, (int)bb->size);
-			if (nr < RUST_ARM32_MIN_BLOCK_SIZE || (!ctx->core->io->ff && (ut64)nr != bb->size)) {
-				continue;
-			}
-			append_covered_range(&covered, bb->addr, (ut64)nr);
-			scan_arm32_block(ctx, bb->addr, bb_buf, (size_t)nr);
-		}
-	}
-	free(bb_buf);
-
-	RzVector /*<RustMemRange>*/ uncovered;
-	rz_vector_init(&uncovered, sizeof(RustMemRange), NULL, NULL);
-	build_uncovered_exec_ranges(&ctx->exec_ranges, &covered, &uncovered);
-	rz_vector_fini(&covered);
-
-	if (!rz_vector_empty(&uncovered)) {
-		ut8 *buf = malloc(RUST_SCAN_CHUNK_SZ);
-		if (buf) {
-			RustMemRange *r;
-			rz_vector_foreach (&uncovered, r) {
-				if (rz_interrupt_is_breaked(ctx->core->intr)) {
-					break;
-				}
-				ut64 rem = r->start % RUST_ARM32_INSN_SIZE;
-				if (rem != 0 && UT64_ADD_OVFCHK(r->start, RUST_ARM32_INSN_SIZE - rem)) {
-					continue;
-				}
-				ut64 cur = rem ? r->start + (RUST_ARM32_INSN_SIZE - rem) : r->start;
-				while (cur < r->end) {
-					if (rz_interrupt_is_breaked(ctx->core->intr)) {
-						break;
-					}
-					size_t want = (size_t)RZ_MIN(r->end - cur, (ut64)RUST_SCAN_CHUNK_SZ);
-					int nr = rz_io_nread_at(ctx->core->io, cur, buf, (int)want);
-					if (nr < RUST_ARM32_MIN_BLOCK_SIZE) {
-						break;
-					}
-					scan_arm32_block(ctx, cur, buf, (size_t)nr);
-					ut64 aligned = ((ut64)nr) & ~(ut64)(RUST_ARM32_INSN_SIZE - 1);
-					if (aligned >= r->end - cur) {
-						break;
-					}
-					ut64 step = aligned > RUST_ARM32_SCAN_OVERLAP ? aligned - RUST_ARM32_SCAN_OVERLAP : aligned;
-					if (!step) {
-						break;
-					}
-					cur += step;
-				}
-			}
-			free(buf);
-		}
-	}
-	rz_vector_fini(&uncovered);
-}
-
 static bool inspect_x86_32_lang_start_wrapper(RustRecoverCtx *ctx, ut64 wrapper_va,
 	ut64 *user_main_out, ut64 *lang_start_out) {
 	if (!range_contains(&ctx->exec_ranges, wrapper_va, RUST_WRAPPER_MIN_BYTES)) {
@@ -4689,6 +4635,12 @@ static bool ctx_has_rust_evidence(const RustRecoverCtx *ctx) {
 	return bin_lang && rz_str_startswith(bin_lang, "rust");
 }
 
+static inline bool x64_is_endbr(const ut8 *b, size_t rem) {
+	return rem >= RUST_X64_ENDBR_LEN && b[0] == RUST_X64_ENDBR_B0 &&
+		b[1] == RUST_X64_ENDBR_B1 && b[2] == RUST_X64_ENDBR_B2 &&
+		(b[3] == RUST_X64_ENDBR64_B3 || b[3] == RUST_X64_ENDBR32_B3);
+}
+
 static bool is_rust_short_backtrace_trampoline_x64(const RustRecoverCtx *ctx, ut64 target) {
 	if (!range_contains(&ctx->exec_ranges, target, 4)) {
 		return false;
@@ -4700,6 +4652,10 @@ static bool is_rust_short_backtrace_trampoline_x64(const RustRecoverCtx *ctx, ut
 	}
 	bool saw_arg0_call = false;
 	for (int off = 0, step = 0; off < nr && step < RUST_TRAMPOLINE_MAX_INSNS; step++) {
+		if (x64_is_endbr(buf + off, (size_t)(nr - off))) {
+			off += RUST_X64_ENDBR_LEN;
+			continue;
+		}
 		if (off + 2 <= nr && buf[off] == RUST_X64_OP_GRP5 &&
 			((ctx->is_pe && buf[off + 1] == RUST_X64_MODRM_CALL_RCX) ||
 				(!ctx->is_pe && (buf[off + 1] == RUST_X64_MODRM_CALL_RDI || buf[off + 1] == RUST_X64_MODRM_CALL_RCX)))) {
@@ -4723,6 +4679,8 @@ static bool is_rust_short_backtrace_trampoline_x64(const RustRecoverCtx *ctx, ut
 			return false;
 		}
 		switch (bt) {
+		case RZ_ANALYSIS_OP_TYPE_RET:
+			return saw_arg0_call;
 		case RZ_ANALYSIS_OP_TYPE_UPUSH:
 		case RZ_ANALYSIS_OP_TYPE_PUSH:
 		case RZ_ANALYSIS_OP_TYPE_POP:
@@ -4849,9 +4807,14 @@ static bool inspect_x64_lto_main(RustRecoverCtx *ctx, ut64 fn_va,
 			(int)RZ_MIN((size_t)nr - off, (size_t)RUST_X64_MAX_INSN),
 			RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_VAL);
 		ut32 bt = aop.type & RZ_ANALYSIS_OP_TYPE_MASK;
+		if (bt == RZ_ANALYSIS_OP_TYPE_RET || bt == RZ_ANALYSIS_OP_TYPE_TRAP) {
+			rz_analysis_op_fini(&aop);
+			break;
+		}
 		if (bt == RZ_ANALYSIS_OP_TYPE_UCALL || bt == RZ_ANALYSIS_OP_TYPE_ICALL ||
 			bt == RZ_ANALYSIS_OP_TYPE_CJMP || bt == RZ_ANALYSIS_OP_TYPE_JMP ||
-			bt == RZ_ANALYSIS_OP_TYPE_UJMP) {
+			bt == RZ_ANALYSIS_OP_TYPE_UJMP || bt == RZ_ANALYSIS_OP_TYPE_IJMP ||
+			bt == RZ_ANALYSIS_OP_TYPE_MJMP) {
 			for (size_t i = 0; i < RUST_X64_NUM_REGS; i++) {
 				reg_text[i] = UT64_MAX;
 			}
@@ -4933,8 +4896,14 @@ static bool inspect_arm64_lto_main(RustRecoverCtx *ctx, ut64 fn_va,
 		} else if ((insn & RUST_ARM64_MOV_REG_MASK) == RUST_ARM64_MOV_REG_OP) {
 			if (rd < RUST_ARM64_ZR_REG) {
 				ut32 rm = (insn >> RUST_ARM64_RM_SHIFT) & RUST_ARM64_REG_MASK;
-				reg_has_page[rd] = false;
-				reg_text[rd] = rm < RUST_ARM64_ZR_REG ? reg_text[rm] : UT64_MAX;
+				if (rm < RUST_ARM64_ZR_REG) {
+					reg_has_page[rd] = reg_has_page[rm];
+					reg_page[rd] = reg_page[rm];
+					reg_text[rd] = reg_text[rm];
+				} else {
+					reg_has_page[rd] = false;
+					reg_text[rd] = UT64_MAX;
+				}
 			}
 		} else if ((insn & RUST_ARM64_BRANCH_MASK) == RUST_ARM64_BRANCH_OP) {
 			if (insn & RUST_ARM64_BL_BIT) {
@@ -4964,12 +4933,25 @@ static bool inspect_arm64_lto_main(RustRecoverCtx *ctx, ut64 fn_va,
 			for (size_t i = 0; i < RUST_ARM64_NUM_REGS; i++) {
 				reg_text[i] = UT64_MAX;
 			}
+		} else if ((insn & RUST_ARM64_LDP_GPR_MASK) == RUST_ARM64_LDP_GPR_OP) {
+			ut32 rt2 = (insn >> RUST_ARM64_RT2_SHIFT) & RUST_ARM64_REG_MASK;
+			if (rd < RUST_ARM64_ZR_REG) {
+				reg_has_page[rd] = false;
+				reg_text[rd] = UT64_MAX;
+			}
+			if (rt2 < RUST_ARM64_ZR_REG) {
+				reg_has_page[rt2] = false;
+				reg_text[rt2] = UT64_MAX;
+			}
 		} else if (rd < RUST_ARM64_ZR_REG &&
 			((insn & RUST_ARM64_DP_IMM_MASK) == RUST_ARM64_DP_IMM_OP ||
 				(insn & RUST_ARM64_DP_REG_MASK) == RUST_ARM64_DP_REG_OP ||
 				((insn & RUST_ARM64_LDR_GPR_MASK) == RUST_ARM64_LDR_GPR_OP &&
 					(insn & RUST_ARM64_LDR_OPC_MASK) != 0 &&
-					(insn & RUST_ARM64_PRFM_MASK) != RUST_ARM64_PRFM_OP))) {
+					(insn & RUST_ARM64_PRFM_MASK) != RUST_ARM64_PRFM_OP) ||
+				((insn & RUST_ARM64_LDR_LIT_MASK) == RUST_ARM64_LDR_LIT_OP &&
+					(insn & RUST_ARM64_PRFM_LIT_MASK) != RUST_ARM64_PRFM_LIT_MASK) ||
+				(insn & RUST_ARM64_LDXR_GPR_MASK) == RUST_ARM64_LDXR_GPR_OP)) {
 			reg_has_page[rd] = false;
 			reg_text[rd] = UT64_MAX;
 		}
@@ -4979,19 +4961,34 @@ static bool inspect_arm64_lto_main(RustRecoverCtx *ctx, ut64 fn_va,
 }
 
 static bool try_inspect_rust_main_candidate(RustRecoverCtx *ctx, const char *asm_arch, ut64 cand_va,
-	bool allow_lto, ut64 *user_main_out, ut64 *lang_start_out) {
+	bool allow_lto, ut64 *user_main_out, ut64 *lang_start_out, bool *is_lto_out) {
+	if (is_lto_out) {
+		*is_lto_out = false;
+	}
 	if (ctx->bits == RUST_ARCH_BITS_64) {
 		if (RZ_STR_EQ(asm_arch, "x86")) {
 			if (inspect_x64_lang_start_wrapper(ctx, cand_va, user_main_out, lang_start_out)) {
 				return true;
 			}
-			return allow_lto && inspect_x64_lto_main(ctx, cand_va, user_main_out, lang_start_out);
+			if (allow_lto && inspect_x64_lto_main(ctx, cand_va, user_main_out, lang_start_out)) {
+				if (is_lto_out) {
+					*is_lto_out = true;
+				}
+				return true;
+			}
+			return false;
 		}
 		if (RZ_STR_EQ(asm_arch, "arm")) {
 			if (inspect_arm64_lang_start_wrapper(ctx, cand_va, user_main_out, lang_start_out)) {
 				return true;
 			}
-			return allow_lto && inspect_arm64_lto_main(ctx, cand_va, user_main_out, lang_start_out);
+			if (allow_lto && inspect_arm64_lto_main(ctx, cand_va, user_main_out, lang_start_out)) {
+				if (is_lto_out) {
+					*is_lto_out = true;
+				}
+				return true;
+			}
+			return false;
 		}
 	} else if (ctx->bits == RUST_ARCH_BITS_32) {
 		if (RZ_STR_EQ(asm_arch, "x86")) {
@@ -5025,6 +5022,10 @@ static void entry_collect_targets(RustRecoverCtx *ctx, const char *asm_arch, ut6
 			ut64 pc = fn_va + off;
 			const ut8 *b = code + off;
 			size_t rem = (size_t)nr - off;
+			if (x64_is_endbr(b, rem)) {
+				off += RUST_X64_ENDBR_LEN;
+				continue;
+			}
 			if (ctx->bits == RUST_ARCH_BITS_64 && x64_is_lea_rip(b, rem)) {
 				int reg = x64_modrm_reg(b[0], b[2]);
 				ut64 t = pc + RUST_X64_LEA_RIP_LEN +
@@ -5063,15 +5064,40 @@ static void entry_collect_targets(RustRecoverCtx *ctx, const char *asm_arch, ut6
 				off += RUST_X64_CALL_REL32_LEN;
 				continue;
 			}
-			if (b[0] == RUST_X64_OP_RET || b[0] == RUST_X64_OP_RET_IMM16) {
+			if (ctx->bits == RUST_ARCH_BITS_64 && rem >= RUST_X64_CALL_RIP_LEN &&
+				b[0] == RUST_X64_OP_GRP5 &&
+				(b[1] == RUST_X64_MODRM_CALL_RIP || b[1] == RUST_X64_MODRM_JMP_RIP)) {
+				// -fno-plt RIP-relative GOT call/jmp: preserve ptr arg even when GOT target is external
+				if (last_arg_ptr != UT64_MAX && rz_vector_len(ptr_args) < max_targets) {
+					rz_vector_push(ptr_args, &last_arg_ptr);
+				}
+				ut64 got_va = pc + RUST_X64_CALL_RIP_LEN +
+					(st64)(st32)rz_read_le32(b + RUST_X64_CALL_RIP_DISP_OFF);
+				ut8 ptr_buf[sizeof(ut64)];
+				if (rz_io_nread_at(ctx->core->io, got_va, ptr_buf, sizeof(ptr_buf)) == sizeof(ptr_buf)) {
+					ut64 t = rz_read_le64(ptr_buf);
+					if (range_contains(&ctx->exec_ranges, t, 1)) {
+						rz_vector_push(calls, &t);
+					}
+				}
+				last_arg_ptr = UT64_MAX;
+				if (b[1] == RUST_X64_MODRM_JMP_RIP) {
+					break;
+				}
+				off += RUST_X64_CALL_RIP_LEN;
+				continue;
+			}
+			if (b[0] == RUST_X64_OP_RET || b[0] == RUST_X64_OP_RET_IMM16 ||
+				b[0] == RUST_X86_OP_INT3 || b[0] == RUST_X64_OP_HLT) {
 				break;
 			}
 			RzAnalysisOp aop = { 0 };
 			rz_analysis_op_init(&aop);
 			int sz = rz_analysis_op(ctx->core->analysis, &aop, pc, b,
 				(int)RZ_MIN(rem, (size_t)RUST_X64_MAX_INSN), RZ_ANALYSIS_OP_MASK_BASIC);
+			ut32 bt = aop.type & RZ_ANALYSIS_OP_TYPE_MASK;
 			rz_analysis_op_fini(&aop);
-			if (sz <= 0) {
+			if (sz <= 0 || bt == RZ_ANALYSIS_OP_TYPE_TRAP || bt == RZ_ANALYSIS_OP_TYPE_RET) {
 				break;
 			}
 			off += (size_t)sz;
@@ -5211,30 +5237,34 @@ static bool recover_rust_main_from_entry0(RustRecoverCtx *ctx, const char *asm_a
 		return false;
 	}
 	bool found = false;
+	bool from_crt = false;
+	bool matched_lto = false;
 	RzVector /*<ut64>*/ hop1_ptrs, hop1_calls;
 	rz_vector_init(&hop1_ptrs, sizeof(ut64), NULL, NULL);
 	rz_vector_init(&hop1_calls, sizeof(ut64), NULL, NULL);
-	rz_set_u_add(tried, entry_va);
-	if (try_inspect_rust_main_candidate(ctx, asm_arch, entry_va, true, user_main_out, lang_start_out)) {
-		found = true;
-		goto out;
-	}
 	entry_collect_targets(ctx, asm_arch, entry_va, RUST_ENTRY_HOP1_READ_BYTES,
 		RUST_ENTRY_MAX_HOPS, &hop1_ptrs, &hop1_calls);
 
 	ut64 *addr_p;
 	rz_vector_foreach (&hop1_ptrs, addr_p) {
+		if (rz_interrupt_is_breaked(ctx->core->intr)) {
+			goto out;
+		}
 		if (rz_set_u_contains(tried, *addr_p)) {
 			continue;
 		}
 		rz_set_u_add(tried, *addr_p);
-		if (try_inspect_rust_main_candidate(ctx, asm_arch, *addr_p, true, user_main_out, lang_start_out)) {
+		if (try_inspect_rust_main_candidate(ctx, asm_arch, *addr_p, true,
+			    user_main_out, lang_start_out, &matched_lto)) {
 			found = true;
 			goto out;
 		}
 	}
 
 	rz_vector_foreach (&hop1_calls, addr_p) {
+		if (rz_interrupt_is_breaked(ctx->core->intr)) {
+			goto out;
+		}
 		ut64 h1 = *addr_p;
 		RzVector /*<ut64>*/ hop2_ptrs, hop2_calls;
 		rz_vector_init(&hop2_ptrs, sizeof(ut64), NULL, NULL);
@@ -5243,31 +5273,41 @@ static bool recover_rust_main_from_entry0(RustRecoverCtx *ctx, const char *asm_a
 			RUST_ENTRY_MAX_SUBHOPS, &hop2_ptrs, &hop2_calls);
 		ut64 *h2_p;
 		rz_vector_foreach (&hop2_ptrs, h2_p) {
+			if (rz_interrupt_is_breaked(ctx->core->intr)) {
+				break;
+			}
 			if (rz_set_u_contains(tried, *h2_p)) {
 				continue;
 			}
 			rz_set_u_add(tried, *h2_p);
-			if (try_inspect_rust_main_candidate(ctx, asm_arch, *h2_p, true, user_main_out, lang_start_out)) {
+			if (try_inspect_rust_main_candidate(ctx, asm_arch, *h2_p, true,
+				    user_main_out, lang_start_out, &matched_lto)) {
 				found = true;
 				break;
 			}
 		}
-		if (!found && !rz_set_u_contains(tried, h1)) {
-			rz_set_u_add(tried, h1);
-			if (try_inspect_rust_main_candidate(ctx, asm_arch, h1, true, user_main_out, lang_start_out)) {
-				found = true;
-			}
-		}
-		if (!found) {
+		if (!found && !rz_interrupt_is_breaked(ctx->core->intr)) {
 			rz_vector_foreach (&hop2_calls, h2_p) {
+				if (rz_interrupt_is_breaked(ctx->core->intr)) {
+					break;
+				}
 				if (rz_set_u_contains(tried, *h2_p)) {
 					continue;
 				}
 				rz_set_u_add(tried, *h2_p);
-				if (try_inspect_rust_main_candidate(ctx, asm_arch, *h2_p, true, user_main_out, lang_start_out)) {
+				if (try_inspect_rust_main_candidate(ctx, asm_arch, *h2_p, true,
+					    user_main_out, lang_start_out, &matched_lto)) {
 					found = true;
 					break;
 				}
+			}
+		}
+		if (!found && !rz_interrupt_is_breaked(ctx->core->intr) && !rz_set_u_contains(tried, h1)) {
+			rz_set_u_add(tried, h1);
+			if (try_inspect_rust_main_candidate(ctx, asm_arch, h1, true,
+				    user_main_out, lang_start_out, &matched_lto)) {
+				found = true;
+				from_crt = true;
 			}
 		}
 		rz_vector_fini(&hop2_ptrs);
@@ -5277,13 +5317,32 @@ static bool recover_rust_main_from_entry0(RustRecoverCtx *ctx, const char *asm_a
 		}
 	}
 
+	if (!rz_interrupt_is_breaked(ctx->core->intr) && !rz_set_u_contains(tried, entry_va)) {
+		rz_set_u_add(tried, entry_va);
+		if (try_inspect_rust_main_candidate(ctx, asm_arch, entry_va, true,
+			    user_main_out, lang_start_out, &matched_lto)) {
+			found = true;
+			from_crt = true;
+		}
+	}
+
 out:
-	if (found && *user_main_out != UT64_MAX && !rz_set_u_contains(tried, *user_main_out)) {
-		ut64 inner_main = UT64_MAX;
-		ut64 inner_lang = UT64_MAX;
-		if (try_inspect_rust_main_candidate(ctx, asm_arch, *user_main_out, true, &inner_main, &inner_lang)) {
-			*user_main_out = inner_main;
-			*lang_start_out = inner_lang;
+	if (found && from_crt && !matched_lto) {
+		bool peeled = false;
+		if (*user_main_out != UT64_MAX && !rz_set_u_contains(tried, *user_main_out)) {
+			ut64 inner_main = UT64_MAX;
+			ut64 inner_lang = UT64_MAX;
+			if (try_inspect_rust_main_candidate(ctx, asm_arch, *user_main_out, true,
+				    &inner_main, &inner_lang, NULL)) {
+				*user_main_out = inner_main;
+				*lang_start_out = inner_lang;
+				peeled = true;
+			}
+		}
+		if (!peeled) {
+			*user_main_out = UT64_MAX;
+			*lang_start_out = UT64_MAX;
+			found = false;
 		}
 	}
 	rz_vector_fini(&hop1_ptrs);
@@ -5319,7 +5378,7 @@ static void recover_rust_main(RustRecoverCtx *ctx) {
 	bool found = false;
 	if (main_va != UT64_MAX) {
 		found = try_inspect_rust_main_candidate(ctx, asm_arch, main_va, has_rust,
-			&user_main, &lang_start);
+			&user_main, &lang_start, NULL);
 	} else if (has_rust) {
 		found = recover_rust_main_from_entry0(ctx, asm_arch, &user_main, &lang_start);
 	}
@@ -5424,8 +5483,8 @@ static void scan_thumb2_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 						regs[rd] = (RustArm32RegVal){ 0 };
 					}
 				}
-			} else if ((hw1 & 0xfbffU) == 0xf04fU && (hw2 & 0x8000U) == 0) {
-				// MOV.W Rd, #const
+			} else if ((hw1 & 0xfbefU) == 0xf04fU && (hw2 & 0x8000U) == 0) {
+				// MOV.W / MOVS.W Rd, #const
 				ut32 rd = (hw2 >> 8) & 0xfU;
 				if (rd < RUST_ARM32_REG_SP) {
 					ut32 imm12 = (((ut32)(hw1 >> 10) & 0x1U) << 11) |
@@ -5478,12 +5537,92 @@ static void scan_thumb2_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 					}
 				}
 			} else if (((hw1 & 0xf800U) == 0xf000U && (hw2 & 0x8000U) != 0) ||
-				(hw1 == 0xe8bdU && (hw2 & 0x8000U) != 0)) {
-				// B.W / BL / BLX / POP.W {..., pc}
+				(hw1 == 0xe8bdU && (hw2 & 0x8000U) != 0) ||
+				((hw1 & 0xfff0U) == 0xe8d0U && (hw2 & 0x00e0U) == 0x0000U)) {
+				// B.W / BL / BLX / POP.W {..., pc} / TBB / TBH
 				try_emit_arm32_reg_pairs(ctx, regs);
 				flush_stack_str_pairs(ctx, slots);
 				ZERO_FILL(regs);
 				ZERO_FILL(slots);
+			} else if ((hw1 & 0xfe50U) == 0xe810U) {
+				// LDM.W / LDMDB.W / POP.W {reglist}
+				if ((hw2 & (1U << RUST_ARM32_REG_PC)) != 0) {
+					try_emit_arm32_reg_pairs(ctx, regs);
+					flush_stack_str_pairs(ctx, slots);
+					ZERO_FILL(regs);
+					ZERO_FILL(slots);
+				} else {
+					for (ut32 r = 0; r < RUST_ARM32_REG_SP; r++) {
+						if (hw2 & (1U << r)) {
+							regs[r] = (RustArm32RegVal){ 0 };
+						}
+					}
+					if (((hw1 & 0x002fU) == (0x0020U | RUST_ARM32_REG_SP)) ||
+						(hw2 & (1U << RUST_ARM32_REG_SP))) {
+						ZERO_FILL(slots);
+					}
+				}
+			} else if ((hw1 & 0xfe50U) == 0xe800U) {
+				// STM.W / PUSH.W: clear slots if SP writeback
+				if ((hw1 & 0x002fU) == (0x0020U | RUST_ARM32_REG_SP)) {
+					ZERO_FILL(slots);
+				}
+			} else if ((hw1 & 0xfe40U) == 0xe840U) {
+				// LDRD / STRD / LDREX / STREX
+				if ((hw1 & 0x0010U) != 0) {
+					ut32 rt = (hw2 >> 12) & 0xfU;
+					ut32 rt2 = (hw2 >> 8) & 0xfU;
+					if (rt < RUST_ARM32_REG_SP) {
+						regs[rt] = (RustArm32RegVal){ 0 };
+					}
+					if (rt2 < RUST_ARM32_REG_SP && (hw1 & 0x0120U) != 0) {
+						regs[rt2] = (RustArm32RegVal){ 0 };
+					}
+				}
+				if ((hw1 & 0x002fU) == (0x0020U | RUST_ARM32_REG_SP)) {
+					ZERO_FILL(slots);
+				}
+			} else if ((hw1 & 0xfe00U) == 0xea00U ||
+				((hw1 & 0xf800U) == 0xf000U && (hw2 & 0x8000U) == 0)) {
+				// 32-bit data-processing (shifted register or immediate)
+				ut32 rd = (hw2 >> 8) & 0xfU;
+				if (rd < RUST_ARM32_REG_SP) {
+					regs[rd] = (RustArm32RegVal){ 0 };
+				} else if (rd == RUST_ARM32_REG_SP) {
+					ZERO_FILL(slots);
+				}
+			} else if ((hw1 & 0xfe00U) == 0xf800U) {
+				// 32-bit single load/store (LDR.W / STR.W / single PUSH.W / POP.W)
+				if ((hw1 & 0x0010U) != 0) {
+					ut32 rt = (hw2 >> 12) & 0xfU;
+					if (rt == RUST_ARM32_REG_PC) {
+						try_emit_arm32_reg_pairs(ctx, regs);
+						flush_stack_str_pairs(ctx, slots);
+						ZERO_FILL(regs);
+						ZERO_FILL(slots);
+					} else if (rt == RUST_ARM32_REG_SP) {
+						ZERO_FILL(slots);
+					} else if (rt < RUST_ARM32_REG_SP) {
+						regs[rt] = (RustArm32RegVal){ 0 };
+					}
+				}
+				if ((hw1 & 0x008fU) == RUST_ARM32_REG_SP && (hw2 & 0x0900U) == 0x0900U) {
+					ZERO_FILL(slots);
+				}
+			} else if ((hw1 & 0xfe00U) == 0xfa00U) {
+				// 32-bit register data-processing / multiply / long multiply
+				ut32 rd = (hw2 >> 8) & 0xfU;
+				if (rd < RUST_ARM32_REG_SP) {
+					regs[rd] = (RustArm32RegVal){ 0 };
+				} else if (rd == RUST_ARM32_REG_SP) {
+					ZERO_FILL(slots);
+				}
+				if ((hw1 & 0xff80U) == 0xfb80U) {
+					ut32 rdlo = (hw2 >> 12) & 0xfU;
+					if (rdlo < RUST_ARM32_REG_SP) {
+						regs[rdlo] = (RustArm32RegVal){ 0 };
+					}
+				}
 			}
 			off += RUST_THUMB_INSN_WIDE_SIZE;
 			continue;
@@ -5542,6 +5681,12 @@ static void scan_thumb2_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 					regs[rd] = (RustArm32RegVal){ 0 };
 				}
 			}
+		} else if ((hw1 & 0xff87U) == 0x4687U) {
+			// MOV pc, Rm
+			try_emit_arm32_reg_pairs(ctx, regs);
+			flush_stack_str_pairs(ctx, slots);
+			ZERO_FILL(regs);
+			ZERO_FILL(slots);
 		} else if ((hw1 & 0xff00U) == 0x4600U) {
 			// MOV Rd, Rm
 			ut32 rd = ((hw1 & 0x80U) >> 4) | (hw1 & 0x7U);
@@ -5553,6 +5698,8 @@ static void scan_thumb2_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 				} else {
 					regs[rd] = (RustArm32RegVal){ 0 };
 				}
+			} else if (rd == RUST_ARM32_REG_SP) {
+				ZERO_FILL(slots);
 			}
 		} else if ((hw1 & 0xf800U) == 0x9000U) {
 			// STR Rt, [sp, #imm8*4]
@@ -5568,12 +5715,60 @@ static void scan_thumb2_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 				stack_slot_clear(slots, false, disp);
 			}
 		} else if ((hw1 & 0xff00U) == 0x4700U || (hw1 & 0xf800U) == 0xe000U ||
-			(hw1 & 0xf000U) == 0xd000U || (hw1 & 0xff00U) == 0xbd00U) {
-			// BX / BLX / B / B<cond> / POP {..., pc}
+			(hw1 & 0xf000U) == 0xd000U || (hw1 & 0xff00U) == 0xbd00U ||
+			(hw1 & 0xf500U) == 0xb100U) {
+			// BX / BLX / B / B<cond> / POP {..., pc} / CBZ / CBNZ
 			try_emit_arm32_reg_pairs(ctx, regs);
 			flush_stack_str_pairs(ctx, slots);
 			ZERO_FILL(regs);
 			ZERO_FILL(slots);
+		} else if ((hw1 & 0xff00U) == 0xb000U || (hw1 & 0xfe00U) == 0xb400U) {
+			// ADD/SUB sp, #imm7*4 or PUSH {reglist}
+			ZERO_FILL(slots);
+		} else if ((hw1 & 0xff00U) == 0xbc00U) {
+			// POP {reglist} (without pc)
+			ZERO_FILL(slots);
+			for (ut32 r = 0; r < 8; r++) {
+				if (hw1 & (1U << r)) {
+					regs[r] = (RustArm32RegVal){ 0 };
+				}
+			}
+		} else if ((hw1 & 0xf800U) == 0xc800U) {
+			// LDM Rn!, {reglist}
+			for (ut32 r = 0; r < 8; r++) {
+				if (hw1 & (1U << r)) {
+					regs[r] = (RustArm32RegVal){ 0 };
+				}
+			}
+		} else if ((hw1 & 0xe000U) == 0x0000U ||
+			((hw1 & 0xf000U) == 0x5000U && ((hw1 >> 9) & 0x7U) >= 3U) ||
+			(hw1 >= 0x6000U && hw1 < 0x9000U && (hw1 & 0x0800U) != 0) ||
+			(hw1 & 0xff00U) == 0xb200U || (hw1 & 0xff00U) == 0xba00U) {
+			// Shift/ADD/SUB, LDR(reg/imm), SXTH/UXTH/REV writing low Rd (bits 2..0)
+			regs[hw1 & 0x7U] = (RustArm32RegVal){ 0 };
+		} else if ((hw1 & 0xf000U) == 0x3000U || (hw1 & 0xf800U) == 0x9800U ||
+			(hw1 & 0xf000U) == 0xa000U) {
+			// ADDS/SUBS Rdn, #imm8 / LDR Rt, [sp, #imm] / ADR / ADD Rd, sp, #imm
+			regs[(hw1 >> 8) & 0x7U] = (RustArm32RegVal){ 0 };
+		} else if ((hw1 & 0xfc00U) == 0x4000U) {
+			// 16-bit ALU register ops (exclude TST=8, CMP=10, CMN=11)
+			ut32 subop = (hw1 >> 6) & 0xfU;
+			if (subop != 8U && subop != 10U && subop != 11U) {
+				regs[hw1 & 0x7U] = (RustArm32RegVal){ 0 };
+			}
+		} else if ((hw1 & 0xff00U) == 0x4400U) {
+			// ADD Rdn, Rm (high registers)
+			ut32 rd = ((hw1 & 0x80U) >> 4) | (hw1 & 0x7U);
+			if (rd == RUST_ARM32_REG_PC) {
+				try_emit_arm32_reg_pairs(ctx, regs);
+				flush_stack_str_pairs(ctx, slots);
+				ZERO_FILL(regs);
+				ZERO_FILL(slots);
+			} else if (rd == RUST_ARM32_REG_SP) {
+				ZERO_FILL(slots);
+			} else if (rd < RUST_ARM32_REG_SP) {
+				regs[rd] = (RustArm32RegVal){ 0 };
+			}
 		}
 		off += RUST_THUMB_INSN_MIN_SIZE;
 	}
@@ -5581,85 +5776,42 @@ static void scan_thumb2_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf,
 	flush_stack_str_pairs(ctx, slots);
 }
 
-static void scan_thumb2_code(RustRecoverCtx *ctx) {
-	RzVector /*<RustMemRange>*/ covered;
-	rz_vector_init(&covered, sizeof(RustMemRange), NULL, NULL);
-	RBTree *bb_tree = rz_analysis_get_bb_tree(ctx->core->analysis);
-	ut8 *bb_buf = NULL;
-	ut32 bb_cap = 0;
-	if (bb_tree && *bb_tree) {
-		RBIter iter;
-		RzAnalysisBlock *bb;
-		rz_rbtree_foreach ((*bb_tree), iter, bb, RzAnalysisBlock, _rb) {
-			if (rz_interrupt_is_breaked(ctx->core->intr)) {
-				break;
-			}
-			if (bb->size < RUST_THUMB_MIN_BLOCK_SIZE || bb->size > RUST_MAX_BB_SIZE) {
-				continue;
-			}
-			if (bb->size > bb_cap) {
-				ut8 *nb = realloc(bb_buf, bb->size);
-				if (!nb) {
-					free(bb_buf);
-					rz_vector_fini(&covered);
-					return;
-				}
-				bb_buf = nb;
-				bb_cap = bb->size;
-			}
-			int nr = rz_io_nread_at(ctx->core->io, bb->addr, bb_buf, (int)bb->size);
-			if (nr < RUST_THUMB_MIN_BLOCK_SIZE || (!ctx->core->io->ff && (ut64)nr != bb->size)) {
-				continue;
-			}
-			append_covered_range(&covered, bb->addr, (ut64)nr);
-			scan_thumb2_block(ctx, bb->addr, bb_buf, (size_t)nr);
+static void scan_arm32_bb_dispatch(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, size_t len, void *user) {
+	int abits = *(const int *)user;
+	int b = rz_analysis_hint_bits_at(ctx->core->analysis, base_va, NULL);
+	if (!b) {
+		b = abits;
+	}
+	if (b == RUST_ARCH_BITS_16) {
+		if (len >= RUST_THUMB_MIN_BLOCK_SIZE) {
+			scan_thumb2_block(ctx, base_va, buf, len);
+		}
+	} else if (b == RUST_ARCH_BITS_32) {
+		if (len >= RUST_ARM32_MIN_BLOCK_SIZE) {
+			scan_arm32_block(ctx, base_va, buf, len);
 		}
 	}
-	free(bb_buf);
+}
 
-	RzVector /*<RustMemRange>*/ uncovered;
-	rz_vector_init(&uncovered, sizeof(RustMemRange), NULL, NULL);
-	build_uncovered_exec_ranges(&ctx->exec_ranges, &covered, &uncovered);
-	rz_vector_fini(&covered);
-
-	if (!rz_vector_empty(&uncovered)) {
-		ut8 *buf = malloc(RUST_SCAN_CHUNK_SZ);
-		if (buf) {
-			RustMemRange *r;
-			rz_vector_foreach (&uncovered, r) {
-				if (rz_interrupt_is_breaked(ctx->core->intr)) {
-					break;
-				}
-				ut64 rem = r->start % RUST_THUMB_INSN_MIN_SIZE;
-				if (rem != 0 && UT64_ADD_OVFCHK(r->start, RUST_THUMB_INSN_MIN_SIZE - rem)) {
-					continue;
-				}
-				ut64 cur = rem ? r->start + (RUST_THUMB_INSN_MIN_SIZE - rem) : r->start;
-				while (cur < r->end) {
-					if (rz_interrupt_is_breaked(ctx->core->intr)) {
-						break;
-					}
-					size_t want = (size_t)RZ_MIN(r->end - cur, (ut64)RUST_SCAN_CHUNK_SZ);
-					int nr = rz_io_nread_at(ctx->core->io, cur, buf, (int)want);
-					if (nr < RUST_THUMB_MIN_BLOCK_SIZE) {
-						break;
-					}
-					scan_thumb2_block(ctx, cur, buf, (size_t)nr);
-					ut64 aligned = ((ut64)nr) & ~(ut64)(RUST_THUMB_INSN_MIN_SIZE - 1);
-					if (aligned >= r->end - cur) {
-						break;
-					}
-					ut64 step = aligned > RUST_THUMB_SCAN_OVERLAP ? aligned - RUST_THUMB_SCAN_OVERLAP : aligned;
-					if (!step) {
-						break;
-					}
-					cur += step;
-				}
-			}
-			free(buf);
-		}
+static void scan_arm32_uncovered_dispatch(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, size_t len, void *user) {
+	int abits = *(const int *)user;
+	if (abits == RUST_ARCH_BITS_16) {
+		scan_thumb2_block(ctx, base_va, buf, len);
+	} else if (abits == RUST_ARCH_BITS_32) {
+		scan_arm32_block(ctx, base_va, buf, len);
 	}
-	rz_vector_fini(&uncovered);
+}
+
+static void scan_arm32_code(RustRecoverCtx *ctx) {
+	int abits = rz_analysis_get_bits(ctx->core->analysis);
+	if (abits != RUST_ARCH_BITS_32 && abits != RUST_ARCH_BITS_16) {
+		return;
+	}
+	ut32 min_uncovered = abits == RUST_ARCH_BITS_16 ? RUST_THUMB_MIN_BLOCK_SIZE : RUST_ARM32_MIN_BLOCK_SIZE;
+	ut64 align = abits == RUST_ARCH_BITS_16 ? RUST_THUMB_INSN_MIN_SIZE : RUST_ARM32_INSN_SIZE;
+	ut64 overlap = abits == RUST_ARCH_BITS_16 ? RUST_THUMB_SCAN_OVERLAP : RUST_ARM32_SCAN_OVERLAP;
+	scan_exec_code_blocks(ctx, RUST_THUMB_MIN_BLOCK_SIZE, min_uncovered, align, overlap,
+		scan_arm32_bb_dispatch, scan_arm32_uncovered_dispatch, &abits);
 }
 
 static void try_emit_riscv64_reg_pairs(RustRecoverCtx *ctx, RustRegVal regs[RUST_RISCV_NUM_REGS]) {
@@ -5676,7 +5828,8 @@ static void try_emit_riscv64_reg_pairs(RustRecoverCtx *ctx, RustRegVal regs[RUST
 	}
 }
 
-static void scan_riscv64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, size_t len) {
+static void scan_riscv64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, size_t len, void *user) {
+	(void)user;
 	RustRegVal regs[RUST_RISCV_NUM_REGS] = { 0 };
 	ut64 hi_val[RUST_RISCV_NUM_REGS] = { 0 };
 	ut64 hi_pc[RUST_RISCV_NUM_REGS] = { 0 };
@@ -5743,7 +5896,11 @@ static void scan_riscv64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf
 				} else if (imm12 == 0) {
 					has_hi[rd] = false;
 					regs[rd] = regs[rs1];
-					try_emit_riscv64_reg_pairs(ctx, regs);
+					if (rd == RUST_RISCV_REG_SP) {
+						ZERO_FILL(slots);
+					} else {
+						try_emit_riscv64_reg_pairs(ctx, regs);
+					}
 				} else {
 					has_hi[rd] = false;
 					regs[rd] = (RustRegVal){ 0 };
@@ -5775,9 +5932,13 @@ static void scan_riscv64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf
 					ZERO_FILL(slots);
 				}
 			} else if (rd != 0 &&
-				(op == 0x03U || op == 0x13U || op == 0x1bU || op == 0x33U || op == 0x3bU)) {
+				(op == 0x03U || op == 0x13U || op == 0x1bU || op == 0x2fU ||
+					op == 0x33U || op == 0x3bU)) {
 				has_hi[rd] = false;
 				regs[rd] = (RustRegVal){ 0 };
+				if (rd == RUST_RISCV_REG_SP) {
+					ZERO_FILL(slots);
+				}
 			}
 			off += RUST_RISCV_INSN_STD_SIZE;
 			continue;
@@ -5794,7 +5955,9 @@ static void scan_riscv64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf
 				st64 simm = rz_bits_sign_ext64(uimm, 6);
 				has_hi[rd] = false;
 				regs[rd] = (RustRegVal){ 0 };
-				if (simm >= RUST_MIN_CODE_STR_LEN) {
+				if (rd == RUST_RISCV_REG_SP) {
+					ZERO_FILL(slots);
+				} else if (simm >= RUST_MIN_CODE_STR_LEN) {
 					regs[rd].has_imm = true;
 					regs[rd].imm_val = (ut64)simm;
 					try_emit_riscv64_reg_pairs(ctx, regs);
@@ -5827,6 +5990,16 @@ static void scan_riscv64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf
 					regs[rd] = (RustRegVal){ 0 };
 				}
 			}
+		} else if (cop == 1 && cf3 == 1) {
+			// C.ADDIW rd, imm6
+			ut32 rd = (hw >> 7) & 0x1fU;
+			if (rd != 0) {
+				has_hi[rd] = false;
+				regs[rd] = (RustRegVal){ 0 };
+				if (rd == RUST_RISCV_REG_SP) {
+					ZERO_FILL(slots);
+				}
+			}
 		} else if (cop == 1 && cf3 == 3) {
 			ut32 rd = (hw >> 7) & 0x1fU;
 			if (rd == RUST_RISCV_REG_SP) {
@@ -5840,6 +6013,11 @@ static void scan_riscv64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf
 				has_hi[rd] = true;
 				regs[rd] = (RustRegVal){ 0 };
 			}
+		} else if (cop == 1 && cf3 == 4) {
+			// C.SRLI / C.SRAI / C.ANDI / C.SUB / C.XOR / C.OR / C.AND / C.SUBW / C.ADDW
+			ut32 rd = 8 + ((hw >> 7) & 0x7U);
+			has_hi[rd] = false;
+			regs[rd] = (RustRegVal){ 0 };
 		} else if (cop == 2 && cf3 == 4) {
 			ut32 rd = (hw >> 7) & 0x1fU;
 			ut32 rs2 = (hw >> 2) & 0x1fU;
@@ -5850,7 +6028,11 @@ static void scan_riscv64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf
 				hi_val[rd] = hi_val[rs2];
 				hi_pc[rd] = hi_pc[rs2];
 				regs[rd] = regs[rs2];
-				try_emit_riscv64_reg_pairs(ctx, regs);
+				if (rd == RUST_RISCV_REG_SP) {
+					ZERO_FILL(slots);
+				} else {
+					try_emit_riscv64_reg_pairs(ctx, regs);
+				}
 			} else if (rs2 == 0) {
 				// C.JR / C.JALR / C.EBREAK
 				try_emit_riscv64_reg_pairs(ctx, regs);
@@ -5864,6 +6046,9 @@ static void scan_riscv64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf
 				// C.ADD rd, rs2
 				has_hi[rd] = false;
 				regs[rd] = (RustRegVal){ 0 };
+				if (rd == RUST_RISCV_REG_SP) {
+					ZERO_FILL(slots);
+				}
 			}
 		} else if (cop == 2 && cf3 == 7) {
 			// C.SDSP rs2, uimm(sp)
@@ -5887,15 +6072,22 @@ static void scan_riscv64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf
 			if (cf3 == 5) {
 				ZERO_FILL(slots);
 			}
-		} else if (cop == 0 && (cf3 == 2 || cf3 == 3)) {
-			ut32 rd = 8 + ((hw >> 2) & 0x7U);
-			has_hi[rd] = false;
-			regs[rd] = (RustRegVal){ 0 };
-		} else if (cop == 2 && (cf3 == 2 || cf3 == 3)) {
+		} else if (cop == 0 && (cf3 == 0 || cf3 == 2 || cf3 == 3)) {
+			// C.ADDI4SPN / C.LW / C.LD
+			if (hw != 0) {
+				ut32 rd = 8 + ((hw >> 2) & 0x7U);
+				has_hi[rd] = false;
+				regs[rd] = (RustRegVal){ 0 };
+			}
+		} else if (cop == 2 && (cf3 == 0 || cf3 == 2 || cf3 == 3)) {
+			// C.SLLI / C.LWSP / C.LDSP
 			ut32 rd = (hw >> 7) & 0x1fU;
 			if (rd != 0) {
 				has_hi[rd] = false;
 				regs[rd] = (RustRegVal){ 0 };
+				if (rd == RUST_RISCV_REG_SP) {
+					ZERO_FILL(slots);
+				}
 			}
 		}
 		off += RUST_RISCV_INSN_MIN_SIZE;
@@ -5905,84 +6097,8 @@ static void scan_riscv64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf
 }
 
 static void scan_riscv64_code(RustRecoverCtx *ctx) {
-	RzVector /*<RustMemRange>*/ covered;
-	rz_vector_init(&covered, sizeof(RustMemRange), NULL, NULL);
-	RBTree *bb_tree = rz_analysis_get_bb_tree(ctx->core->analysis);
-	ut8 *bb_buf = NULL;
-	ut32 bb_cap = 0;
-	if (bb_tree && *bb_tree) {
-		RBIter iter;
-		RzAnalysisBlock *bb;
-		rz_rbtree_foreach ((*bb_tree), iter, bb, RzAnalysisBlock, _rb) {
-			if (rz_interrupt_is_breaked(ctx->core->intr)) {
-				break;
-			}
-			if (bb->size < RUST_RISCV_MIN_BLOCK_SIZE || bb->size > RUST_MAX_BB_SIZE) {
-				continue;
-			}
-			if (bb->size > bb_cap) {
-				ut8 *nb = realloc(bb_buf, bb->size);
-				if (!nb) {
-					free(bb_buf);
-					rz_vector_fini(&covered);
-					return;
-				}
-				bb_buf = nb;
-				bb_cap = bb->size;
-			}
-			int nr = rz_io_nread_at(ctx->core->io, bb->addr, bb_buf, (int)bb->size);
-			if (nr < RUST_RISCV_MIN_BLOCK_SIZE || (!ctx->core->io->ff && (ut64)nr != bb->size)) {
-				continue;
-			}
-			append_covered_range(&covered, bb->addr, (ut64)nr);
-			scan_riscv64_block(ctx, bb->addr, bb_buf, (size_t)nr);
-		}
-	}
-	free(bb_buf);
-
-	RzVector /*<RustMemRange>*/ uncovered;
-	rz_vector_init(&uncovered, sizeof(RustMemRange), NULL, NULL);
-	build_uncovered_exec_ranges(&ctx->exec_ranges, &covered, &uncovered);
-	rz_vector_fini(&covered);
-
-	if (!rz_vector_empty(&uncovered)) {
-		ut8 *buf = malloc(RUST_SCAN_CHUNK_SZ);
-		if (buf) {
-			RustMemRange *r;
-			rz_vector_foreach (&uncovered, r) {
-				if (rz_interrupt_is_breaked(ctx->core->intr)) {
-					break;
-				}
-				ut64 rem = r->start % RUST_RISCV_INSN_MIN_SIZE;
-				if (rem != 0 && UT64_ADD_OVFCHK(r->start, RUST_RISCV_INSN_MIN_SIZE - rem)) {
-					continue;
-				}
-				ut64 cur = rem ? r->start + (RUST_RISCV_INSN_MIN_SIZE - rem) : r->start;
-				while (cur < r->end) {
-					if (rz_interrupt_is_breaked(ctx->core->intr)) {
-						break;
-					}
-					size_t want = (size_t)RZ_MIN(r->end - cur, (ut64)RUST_SCAN_CHUNK_SZ);
-					int nr = rz_io_nread_at(ctx->core->io, cur, buf, (int)want);
-					if (nr < RUST_RISCV_MIN_BLOCK_SIZE) {
-						break;
-					}
-					scan_riscv64_block(ctx, cur, buf, (size_t)nr);
-					ut64 aligned = ((ut64)nr) & ~(ut64)(RUST_RISCV_INSN_MIN_SIZE - 1);
-					if (aligned >= r->end - cur) {
-						break;
-					}
-					ut64 step = aligned > RUST_RISCV_SCAN_OVERLAP ? aligned - RUST_RISCV_SCAN_OVERLAP : aligned;
-					if (!step) {
-						break;
-					}
-					cur += step;
-				}
-			}
-			free(buf);
-		}
-	}
-	rz_vector_fini(&uncovered);
+	scan_exec_code_blocks(ctx, RUST_RISCV_MIN_BLOCK_SIZE, RUST_RISCV_MIN_BLOCK_SIZE,
+		RUST_RISCV_INSN_MIN_SIZE, RUST_RISCV_SCAN_OVERLAP, scan_riscv64_block, scan_riscv64_block, NULL);
 }
 
 typedef struct {
@@ -6015,23 +6131,64 @@ static ut64 ppc64_detect_default_toc(const RustRecoverCtx *ctx) {
 	if (!sections) {
 		return UT64_MAX;
 	}
+	ut64 toc_fallback = UT64_MAX;
 	void **it;
 	rz_pvector_foreach (sections, it) {
 		const RzBinSection *sec = *it;
 		if (!sec || sec->is_segment || !sec->name) {
 			continue;
 		}
-		if (RZ_STR_EQ(sec->name, ".got") || RZ_STR_EQ(sec->name, ".toc")) {
+		if (RZ_STR_EQ(sec->name, ".got")) {
 			ut64 base = rz_bin_object_addr_with_base(ctx->obj, sec->vaddr);
 			if (!UT64_ADD_OVFCHK(base, RUST_PPC64_TOC_BIAS)) {
 				return base + RUST_PPC64_TOC_BIAS;
 			}
+		} else if (toc_fallback == UT64_MAX && RZ_STR_EQ(sec->name, ".toc")) {
+			ut64 base = rz_bin_object_addr_with_base(ctx->obj, sec->vaddr);
+			if (!UT64_ADD_OVFCHK(base, RUST_PPC64_TOC_BIAS)) {
+				toc_fallback = base + RUST_PPC64_TOC_BIAS;
+			}
 		}
 	}
-	return UT64_MAX;
+	return toc_fallback;
 }
 
-static void scan_ppc64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, size_t len, ut64 default_toc) {
+static bool ppc64_op31_writes_ra(ut32 xo) {
+	switch (xo) {
+	case 24: // slw
+	case 26: // cntlzw
+	case 27: // sld
+	case 28: // and
+	case 58: // cntlzd
+	case 60: // andc
+	case 122: // popcntb
+	case 124: // nor
+	case 284: // eqv
+	case 316: // xor
+	case 378: // popcntw
+	case 412: // orc
+	case 444: // or
+	case 476: // nand
+	case 506: // popcntd
+	case 508: // cmpb
+	case 536: // srw
+	case 539: // srd
+	case 792: // sraw
+	case 794: // srad
+	case 824: // srawi
+	case 826: // sradi (sh[5]=0)
+	case 827: // sradi (sh[5]=1)
+	case 922: // extsh
+	case 954: // extsb
+	case 986: // extsw
+		return true;
+	default:
+		return false;
+	}
+}
+
+static void scan_ppc64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, size_t len, void *user) {
+	ut64 default_toc = user ? *(const ut64 *)user : UT64_MAX;
 	RustPpc64RegVal regs[RUST_PPC64_NUM_REGS] = { 0 };
 	RustStackSlot slots[RUST_TRACK_STACK_SLOTS] = { 0 };
 	bool has_toc = default_toc != UT64_MAX;
@@ -6072,6 +6229,9 @@ static void scan_ppc64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, 
 			} else {
 				regs[rd] = (RustPpc64RegVal){ 0 };
 			}
+			if (rd == RUST_PPC64_REG_SP) {
+				ZERO_FILL(slots);
+			}
 		} else if (op == 14U) {
 			// ADDI rD, rA, simm16 (LI when rA == 0)
 			if (rd == RUST_PPC64_REG_TOC && ra == RUST_PPC64_REG_TOC && has_toc_pending) {
@@ -6080,7 +6240,9 @@ static void scan_ppc64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, 
 				has_toc_pending = false;
 			} else if (ra == 0) {
 				regs[rd] = (RustPpc64RegVal){ 0 };
-				if (simm16 >= RUST_MIN_CODE_STR_LEN && simm16 <= RUST_MAX_STRING_SIZE) {
+				if (rd == RUST_PPC64_REG_SP) {
+					ZERO_FILL(slots);
+				} else if (simm16 >= RUST_MIN_CODE_STR_LEN && simm16 <= RUST_MAX_STRING_SIZE) {
 					regs[rd].has_imm = true;
 					regs[rd].imm_val = (ut64)simm16;
 					try_emit_ppc64_reg_pairs(ctx, regs);
@@ -6090,15 +6252,19 @@ static void scan_ppc64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, 
 				ut64 ref_pc = regs[ra].has_hi ? regs[ra].hi_pc : pc;
 				ut64 target = base + (ut64)(st64)simm16;
 				regs[rd] = (RustPpc64RegVal){ 0 };
-				RzCoreRustPanicLoc *loc = ht_up_find(ctx->loc_by_addr, target, NULL);
-				if (loc) {
-					annotate_panic_location_ref(ctx, ref_pc, loc);
-				}
-				if (range_contains(&ctx->data_ranges, target, 1)) {
-					regs[rd].has_ptr = true;
-					regs[rd].ptr_val = target;
-					regs[rd].ptr_pc = ref_pc;
-					try_emit_ppc64_reg_pairs(ctx, regs);
+				if (rd == RUST_PPC64_REG_SP) {
+					ZERO_FILL(slots);
+				} else {
+					RzCoreRustPanicLoc *loc = ht_up_find(ctx->loc_by_addr, target, NULL);
+					if (loc) {
+						annotate_panic_location_ref(ctx, ref_pc, loc);
+					}
+					if (range_contains(&ctx->data_ranges, target, 1)) {
+						regs[rd].has_ptr = true;
+						regs[rd].ptr_val = target;
+						regs[rd].ptr_pc = ref_pc;
+						try_emit_ppc64_reg_pairs(ctx, regs);
+					}
 				}
 			} else {
 				regs[rd] = (RustPpc64RegVal){ 0 };
@@ -6112,27 +6278,41 @@ static void scan_ppc64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, 
 				ut64 target = regs[rd].hi_val | uimm16;
 				ut64 ref_pc = regs[rd].hi_pc;
 				regs[ra] = (RustPpc64RegVal){ 0 };
-				RzCoreRustPanicLoc *loc = ht_up_find(ctx->loc_by_addr, target, NULL);
-				if (loc) {
-					annotate_panic_location_ref(ctx, ref_pc, loc);
-				}
-				if (range_contains(&ctx->data_ranges, target, 1)) {
-					regs[ra].has_ptr = true;
-					regs[ra].ptr_val = target;
-					regs[ra].ptr_pc = ref_pc;
-					try_emit_ppc64_reg_pairs(ctx, regs);
+				if (ra == RUST_PPC64_REG_SP) {
+					ZERO_FILL(slots);
+				} else {
+					RzCoreRustPanicLoc *loc = ht_up_find(ctx->loc_by_addr, target, NULL);
+					if (loc) {
+						annotate_panic_location_ref(ctx, ref_pc, loc);
+					}
+					if (range_contains(&ctx->data_ranges, target, 1)) {
+						regs[ra].has_ptr = true;
+						regs[ra].ptr_val = target;
+						regs[ra].ptr_pc = ref_pc;
+						try_emit_ppc64_reg_pairs(ctx, regs);
+					}
 				}
 			} else if (!(rd == 0 && ra == 0 && uimm16 == 0)) {
 				regs[ra] = (RustPpc64RegVal){ 0 };
+				if (ra == RUST_PPC64_REG_SP) {
+					ZERO_FILL(slots);
+				}
 			}
 		} else if ((insn & 0xfc0007feU) == 0x7c000378U) {
 			// OR rA, rS, rB (MR rA, rS when rS == rB)
 			ut32 rb = (insn >> 11) & 0x1fU;
 			if (rd == rb) {
 				regs[ra] = regs[rd];
-				try_emit_ppc64_reg_pairs(ctx, regs);
+				if (ra == RUST_PPC64_REG_SP) {
+					ZERO_FILL(slots);
+				} else {
+					try_emit_ppc64_reg_pairs(ctx, regs);
+				}
 			} else {
 				regs[ra] = (RustPpc64RegVal){ 0 };
+				if (ra == RUST_PPC64_REG_SP) {
+					ZERO_FILL(slots);
+				}
 			}
 		} else if ((insn & 0xfc1f0003U) == 0xf8010000U) {
 			// STD rS, ds(r1)
@@ -6146,6 +6326,9 @@ static void scan_ppc64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, 
 			} else {
 				stack_slot_clear(slots, false, disp);
 			}
+		} else if ((insn & 0xfc1f0003U) == 0xf8010001U) {
+			// STDU rS, ds(r1) updates stack pointer r1
+			ZERO_FILL(slots);
 		} else if (op == 18U || op == 16U || op == 19U) {
 			// B / BL / BC / BLR / BCTR
 			try_emit_ppc64_reg_pairs(ctx, regs);
@@ -6155,9 +6338,42 @@ static void scan_ppc64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, 
 			if (op == 19U || (op == 18U && (insn & 0x1U) == 0)) {
 				ZERO_FILL(slots);
 			}
-		} else if (op == 32U || op == 40U || op == 58U) {
-			// LWZ / LHZ / LD clobber rD
+		} else if (op == 31U) {
+			// X/XO-form ALU, logical/shift, and indexed loads/stores
+			ut32 xo = (insn >> 1) & 0x3ffU;
+			if (xo == 0U || xo == 4U || xo == 32U || xo == 68U || xo == 144U ||
+				xo == 149U || xo == 150U || xo == 151U || xo == 214U || xo == 215U ||
+				xo == 407U || xo == 467U || xo == 598U) {
+				// cmp / cmpl / tw / td / mtcrf / mtspr / sync / non-update indexed stores
+			} else if (xo == 181U || xo == 183U || xo == 247U || xo == 439U ||
+				ppc64_op31_writes_ra(xo)) {
+				regs[ra] = (RustPpc64RegVal){ 0 };
+				if (ra == RUST_PPC64_REG_SP) {
+					ZERO_FILL(slots);
+				}
+			} else {
+				regs[rd] = (RustPpc64RegVal){ 0 };
+				if (rd == RUST_PPC64_REG_SP) {
+					ZERO_FILL(slots);
+				}
+			}
+		} else if (op == 21U || (op >= 25U && op <= 29U) || op == 30U) {
+			// RLWINM / ORIS / XORI / XORIS / ANDI. / ANDIS. / RLDICL / RLDICR write rA
+			regs[ra] = (RustPpc64RegVal){ 0 };
+			if (ra == RUST_PPC64_REG_SP) {
+				ZERO_FILL(slots);
+			}
+		} else if (op == 7U || op == 8U || op == 12U || op == 13U ||
+			op == 32U || op == 33U || op == 34U || op == 35U ||
+			op == 40U || op == 41U || op == 42U || op == 43U || op == 58U) {
+			// MULLI / SUBFIC / ADDIC[.] / LWZ[U] / LBZ[U] / LHZ[U] / LHA[U] / LD[U] write rD
 			regs[rd] = (RustPpc64RegVal){ 0 };
+			if (rd == RUST_PPC64_REG_SP ||
+				((op == 33U || op == 35U || op == 41U || op == 43U ||
+					 (op == 58U && (insn & 0x3U) == 1U)) &&
+					ra == RUST_PPC64_REG_SP)) {
+				ZERO_FILL(slots);
+			}
 		}
 	}
 	try_emit_ppc64_reg_pairs(ctx, regs);
@@ -6166,84 +6382,8 @@ static void scan_ppc64_block(RustRecoverCtx *ctx, ut64 base_va, const ut8 *buf, 
 
 static void scan_ppc64_code(RustRecoverCtx *ctx) {
 	ut64 default_toc = ppc64_detect_default_toc(ctx);
-	RzVector /*<RustMemRange>*/ covered;
-	rz_vector_init(&covered, sizeof(RustMemRange), NULL, NULL);
-	RBTree *bb_tree = rz_analysis_get_bb_tree(ctx->core->analysis);
-	ut8 *bb_buf = NULL;
-	ut32 bb_cap = 0;
-	if (bb_tree && *bb_tree) {
-		RBIter iter;
-		RzAnalysisBlock *bb;
-		rz_rbtree_foreach ((*bb_tree), iter, bb, RzAnalysisBlock, _rb) {
-			if (rz_interrupt_is_breaked(ctx->core->intr)) {
-				break;
-			}
-			if (bb->size < RUST_PPC64_MIN_BLOCK_SIZE || bb->size > RUST_MAX_BB_SIZE) {
-				continue;
-			}
-			if (bb->size > bb_cap) {
-				ut8 *nb = realloc(bb_buf, bb->size);
-				if (!nb) {
-					free(bb_buf);
-					rz_vector_fini(&covered);
-					return;
-				}
-				bb_buf = nb;
-				bb_cap = bb->size;
-			}
-			int nr = rz_io_nread_at(ctx->core->io, bb->addr, bb_buf, (int)bb->size);
-			if (nr < RUST_PPC64_MIN_BLOCK_SIZE || (!ctx->core->io->ff && (ut64)nr != bb->size)) {
-				continue;
-			}
-			append_covered_range(&covered, bb->addr, (ut64)nr);
-			scan_ppc64_block(ctx, bb->addr, bb_buf, (size_t)nr, default_toc);
-		}
-	}
-	free(bb_buf);
-
-	RzVector /*<RustMemRange>*/ uncovered;
-	rz_vector_init(&uncovered, sizeof(RustMemRange), NULL, NULL);
-	build_uncovered_exec_ranges(&ctx->exec_ranges, &covered, &uncovered);
-	rz_vector_fini(&covered);
-
-	if (!rz_vector_empty(&uncovered)) {
-		ut8 *buf = malloc(RUST_SCAN_CHUNK_SZ);
-		if (buf) {
-			RustMemRange *r;
-			rz_vector_foreach (&uncovered, r) {
-				if (rz_interrupt_is_breaked(ctx->core->intr)) {
-					break;
-				}
-				ut64 rem = r->start % RUST_PPC64_INSN_SIZE;
-				if (rem != 0 && UT64_ADD_OVFCHK(r->start, RUST_PPC64_INSN_SIZE - rem)) {
-					continue;
-				}
-				ut64 cur = rem ? r->start + (RUST_PPC64_INSN_SIZE - rem) : r->start;
-				while (cur < r->end) {
-					if (rz_interrupt_is_breaked(ctx->core->intr)) {
-						break;
-					}
-					size_t want = (size_t)RZ_MIN(r->end - cur, (ut64)RUST_SCAN_CHUNK_SZ);
-					int nr = rz_io_nread_at(ctx->core->io, cur, buf, (int)want);
-					if (nr < RUST_PPC64_MIN_BLOCK_SIZE) {
-						break;
-					}
-					scan_ppc64_block(ctx, cur, buf, (size_t)nr, default_toc);
-					ut64 aligned = ((ut64)nr) & ~(ut64)(RUST_PPC64_INSN_SIZE - 1);
-					if (aligned >= r->end - cur) {
-						break;
-					}
-					ut64 step = aligned > RUST_PPC64_SCAN_OVERLAP ? aligned - RUST_PPC64_SCAN_OVERLAP : aligned;
-					if (!step) {
-						break;
-					}
-					cur += step;
-				}
-			}
-			free(buf);
-		}
-	}
-	rz_vector_fini(&uncovered);
+	scan_exec_code_blocks(ctx, RUST_PPC64_MIN_BLOCK_SIZE, RUST_PPC64_MIN_BLOCK_SIZE,
+		RUST_PPC64_INSN_SIZE, RUST_PPC64_SCAN_OVERLAP, scan_ppc64_block, scan_ppc64_block, &default_toc);
 }
 
 static void collect_rust_user_functions(RustRecoverCtx *ctx) {
@@ -6256,6 +6396,9 @@ static void collect_rust_user_functions(RustRecoverCtx *ctx) {
 	}
 	RustUserLocXref *ux;
 	rz_vector_foreach (&ctx->user_loc_xrefs, ux) {
+		if (rz_interrupt_is_breaked(ctx->core->intr)) {
+			break;
+		}
 		RzList /*<RzAnalysisFunction *>*/ *fcns = rz_analysis_get_functions_in(ctx->core->analysis, ux->pc);
 		if (!fcns) {
 			continue;
@@ -6314,12 +6457,7 @@ static void recover_rust_code_strings(RustRecoverCtx *ctx) {
 		if (RZ_STR_EQ(asm_arch, "x86")) {
 			scan_x86_32_code(ctx);
 		} else if (RZ_STR_EQ(asm_arch, "arm")) {
-			int abits = rz_analysis_get_bits(ctx->core->analysis);
-			if (abits == RUST_ARCH_BITS_32) {
-				scan_arm32_code(ctx);
-			} else if (abits == RUST_ARCH_BITS_16) {
-				scan_thumb2_code(ctx);
-			}
+			scan_arm32_code(ctx);
 		}
 	}
 }

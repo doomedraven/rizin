@@ -262,6 +262,21 @@ EXPECT=<<EOF
 EOF
 RUN
 
+NAME=aaa does not emit Rust flags or panic comments on non-Rust C binary
+FILE=bins/elf/struct_sample
+CMDS=<<EOF
+e analysis.rust
+aaa
+fl~sym.rust.~?
+CCl~rust panic~?
+EOF
+EXPECT=<<EOF
+true
+0
+0
+EOF
+RUN
+
 NAME=aalr recovers user_functions from analyzed stripped Rust PE64
 FILE=bins/pe/rust_stripped.exe
 CMDS=<<EOF
