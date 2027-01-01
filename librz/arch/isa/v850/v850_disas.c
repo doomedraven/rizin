@@ -1058,7 +1058,7 @@ static bool decode_formatXIII(V850_Inst *inst, RzBuffer *b) {
 			}
 			default: break;
 			}
-			if (ff == 0b01) {
+			if (ff == 0x1) {
 				OPERANDS("%s, %d, %d", list_str, xiii_imm5(inst), (st32)inst->imm);
 			} else {
 				OPERANDS("%s, %d, 0x%x", list_str, xiii_imm5(inst), inst->imm);
