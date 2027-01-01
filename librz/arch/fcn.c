@@ -1384,6 +1384,7 @@ static bool cfg_repair_fcn_multiblock_pass(RzAnalysis *analysis, RzAnalysisFunct
 	}
 	bool added = false;
 	bool replaced_switch = false;
+	CfgRepairFcnInvariants *inv_cache = rz_analysis_cfg_repair_invariants_new();
 	/* Snapshot existing blocks because resolving targets adds new blocks on next task run */
 	size_t n_bbs = rz_pvector_len(fcn->bbs);
 	for (size_t i = 0; i < n_bbs; i++) {
@@ -1421,7 +1422,7 @@ static bool cfg_repair_fcn_multiblock_pass(RzAnalysis *analysis, RzAnalysisFunct
 		if (is_indirect) {
 			RzVector /*<ut64>*/ resolved;
 			rz_vector_init(&resolved, sizeof(ut64), NULL, NULL);
-			if (rz_analysis_cfg_repair_resolve_indirect(analysis, fcn, bb, &op, &resolved)) {
+			if (rz_analysis_cfg_repair_resolve_indirect_cached(analysis, fcn, bb, &op, inv_cache, &resolved)) {
 				if (repaired_switches) {
 					rz_set_u_add(repaired_switches, last_addr);
 				}
@@ -1468,6 +1469,7 @@ static bool cfg_repair_fcn_multiblock_pass(RzAnalysis *analysis, RzAnalysisFunct
 		}
 		rz_analysis_op_fini(&op);
 	}
+	rz_analysis_cfg_repair_invariants_free(inv_cache);
 	if (replaced_switch && !rz_interrupt_is_breaked(analysis->intr)) {
 		cfg_repair_prune_unreachable_bbs(fcn);
 	}
@@ -1752,6 +1754,12 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 	}
 	ut64 movdisp = UT64_MAX; // used by jmptbl when coded as "mov reg, [reg * scale + disp]"
 	ut64 movscale = 0;
+	ut64 deferred_delta_jmp = UT64_MAX;
+	ut64 deferred_delta_lea = UT64_MAX;
+	ut64 deferred_delta_jmptbl = UT64_MAX;
+	ut64 deferred_delta_casetbl = UT64_MAX;
+	ut64 deferred_delta_off = UT64_MAX;
+	RzAnalysisBlock *deferred_delta_bb = NULL;
 	ut8 buf[32]; // 32 bytes is enough to hold any instruction.
 	int maxlen = len;
 	if (is_dalvik) {
@@ -2070,27 +2078,39 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 				ut64 jmptbl_addr = op.ptr;
 				ut64 casetbl_addr = op.ptr;
 				if (is_delta_pointer_table(&read_ahead_cache, analysis, op.addr, op.ptr, &jmptbl_addr, &casetbl_addr, &jmp_aop)) {
-					// we require both checks here since rz_analysis_get_jmptbl_info uses
-					// BB info of the final jmptbl jump, which is no present with
-					// is_delta_pointer_table just scanning ahead
-					// rz_analysis_get_delta_jmptbl_info doesn't work at times where the
-					// lea comes after the cmp/default case cjmp, which can be
-					// handled with rz_analysis_get_jmptbl_info
-					RzAnalysisJmpTableParams params = {
-						.jmp_address = jmp_aop.addr,
-						.jmptbl_loc = jmptbl_addr,
-						.casetbl_loc = casetbl_addr,
-						.entry_size = 4,
-						.jmptbl_off = op.ptr,
-						.sp = sp,
-						.tasks = tasks
-					};
-					if (rz_analysis_get_jmptbl_info(analysis, fcn, bb, jmp_aop.addr, &params) || rz_analysis_get_delta_jmptbl_info(analysis, fcn, jmp_aop.addr, op.addr, &params)) {
-						ret = casetbl_addr == op.ptr
-							? rz_analysis_walkthrough_jmptbl(analysis, fcn, bb, &params)
-							: rz_analysis_walkthrough_casetbl(analysis, fcn, bb, &params);
-						if (ret) {
-							analysis->lea_jmptbl_ip = jmp_aop.addr;
+					if (analysis->opt.deobf_cfg) {
+						/* Defer heuristic delta-table walkthrough until the indirect jump so
+						 * intra-block cfg_repair can resolve exact targets without queuing
+						 * oversized speculative switch cases into tasks. */
+						deferred_delta_jmp = jmp_aop.addr;
+						deferred_delta_lea = op.addr;
+						deferred_delta_jmptbl = jmptbl_addr;
+						deferred_delta_casetbl = casetbl_addr;
+						deferred_delta_off = op.ptr;
+						deferred_delta_bb = bb;
+					} else {
+						// we require both checks here since rz_analysis_get_jmptbl_info uses
+						// BB info of the final jmptbl jump, which is no present with
+						// is_delta_pointer_table just scanning ahead
+						// rz_analysis_get_delta_jmptbl_info doesn't work at times where the
+						// lea comes after the cmp/default case cjmp, which can be
+						// handled with rz_analysis_get_jmptbl_info
+						RzAnalysisJmpTableParams params = {
+							.jmp_address = jmp_aop.addr,
+							.jmptbl_loc = jmptbl_addr,
+							.casetbl_loc = casetbl_addr,
+							.entry_size = 4,
+							.jmptbl_off = op.ptr,
+							.sp = sp,
+							.tasks = tasks
+						};
+						if (rz_analysis_get_jmptbl_info(analysis, fcn, bb, jmp_aop.addr, &params) || rz_analysis_get_delta_jmptbl_info(analysis, fcn, jmp_aop.addr, op.addr, &params)) {
+							ret = casetbl_addr == op.ptr
+								? rz_analysis_walkthrough_jmptbl(analysis, fcn, bb, &params)
+								: rz_analysis_walkthrough_casetbl(analysis, fcn, bb, &params);
+							if (ret) {
+								analysis->lea_jmptbl_ip = jmp_aop.addr;
+							}
 						}
 					}
 				}
@@ -2421,6 +2441,52 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 				gotoBeach(RZ_ANALYSIS_RET_END);
 			}
 			// switch statement
+			if (analysis->opt.deobf_cfg && op.addr == deferred_delta_jmp && bb == deferred_delta_bb) {
+				deferred_delta_jmp = UT64_MAX;
+				deferred_delta_bb = NULL;
+				RzVector /*<ut64>*/ cfg_targets;
+				rz_vector_init(&cfg_targets, sizeof(ut64), NULL, NULL);
+				bool cfg_resolved = rz_analysis_cfg_repair_resolve_indirect_intrablock(analysis, fcn, bb, &op, &cfg_targets);
+				if (cfg_resolved && rz_vector_len(&cfg_targets) > 0) {
+					size_t n_targets = rz_vector_len(&cfg_targets);
+					if (n_targets == 1) {
+						ut64 target = *(ut64 *)rz_vector_index_ptr(&cfg_targets, 0);
+						bb->jump = target;
+						bb->fail = UT64_MAX;
+						rz_analysis_hint_set_jump(analysis, op.addr, target);
+						rz_analysis_xrefs_set(analysis, op.addr, target, RZ_ANALYSIS_XREF_TYPE_CODE);
+						rz_analysis_task_item_new(analysis, tasks, fcn, NULL, target, sp);
+					} else {
+						for (size_t ti = 0; ti < n_targets; ti++) {
+							ut64 target = *(ut64 *)rz_vector_index_ptr(&cfg_targets, ti);
+							rz_analysis_block_add_switch_case(bb, op.addr, ti, target);
+							rz_analysis_xrefs_set(analysis, op.addr, target, RZ_ANALYSIS_XREF_TYPE_CODE);
+							rz_analysis_task_item_new(analysis, tasks, fcn, NULL, target, sp);
+						}
+					}
+					analysis->lea_jmptbl_ip = op.addr;
+				} else if (analysis->opt.jmptbl) {
+					RzAnalysisJmpTableParams dparams = {
+						.jmp_address = op.addr,
+						.jmptbl_loc = deferred_delta_jmptbl,
+						.casetbl_loc = deferred_delta_casetbl,
+						.entry_size = 4,
+						.jmptbl_off = deferred_delta_off,
+						.sp = sp,
+						.tasks = tasks
+					};
+					if (rz_analysis_get_jmptbl_info(analysis, fcn, bb, op.addr, &dparams) ||
+						rz_analysis_get_delta_jmptbl_info(analysis, fcn, op.addr, deferred_delta_lea, &dparams)) {
+						ret = deferred_delta_casetbl == deferred_delta_off
+							? rz_analysis_walkthrough_jmptbl(analysis, fcn, bb, &dparams)
+							: rz_analysis_walkthrough_casetbl(analysis, fcn, bb, &dparams);
+						if (ret) {
+							analysis->lea_jmptbl_ip = op.addr;
+						}
+					}
+				}
+				rz_vector_fini(&cfg_targets);
+			}
 			if (analysis->opt.jmptbl && analysis->lea_jmptbl_ip != op.addr) {
 				RzAnalysisJmpTableParams params = {
 					.jmp_address = op.addr,

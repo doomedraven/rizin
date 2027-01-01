@@ -122,4 +122,15 @@ static inline bool analysis_is_x86_32_or_64(const RzAnalysis *a) {
 RZ_IPI RZ_OWN RzAnalysisSwitchOp *rz_analysis_hppa_switch(RZ_NONNULL RzAnalysis *analysis, ut64 addr, ut32 bv);
 RZ_IPI bool rz_analysis_xrefs_set_raw(RzAnalysis *analysis, ut64 from, ut64 to, RzAnalysisXRefType type);
 
+typedef struct cfg_repair_fcn_invariants_t CfgRepairFcnInvariants;
+RZ_IPI RZ_OWN CfgRepairFcnInvariants *rz_analysis_cfg_repair_invariants_new(void);
+RZ_IPI void rz_analysis_cfg_repair_invariants_free(RZ_NULLABLE CfgRepairFcnInvariants *inv);
+RZ_IPI bool rz_analysis_cfg_repair_resolve_indirect_intrablock(RZ_NONNULL RzAnalysis *analysis,
+	RZ_NONNULL const RzAnalysisFunction *fcn, RZ_NONNULL const RzAnalysisBlock *bb,
+	RZ_NONNULL const RzAnalysisOp *term_op, RZ_OUT RZ_NONNULL RzVector /*<ut64>*/ *targets_out);
+RZ_IPI bool rz_analysis_cfg_repair_resolve_indirect_cached(RZ_NONNULL RzAnalysis *analysis,
+	RZ_NONNULL const RzAnalysisFunction *fcn, RZ_NONNULL const RzAnalysisBlock *bb,
+	RZ_NONNULL const RzAnalysisOp *term_op, RZ_INOUT RZ_NULLABLE CfgRepairFcnInvariants *inv_cache,
+	RZ_OUT RZ_NONNULL RzVector /*<ut64>*/ *targets_out);
+
 #endif // RZ_ANALYSIS_PRIVATE_H

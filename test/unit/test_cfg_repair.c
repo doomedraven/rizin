@@ -1506,6 +1506,113 @@ bool test_cfg_repair_small_domain_mba_switch_x64(void) {
 	mu_end;
 }
 
+static bool test_cfg_repair_stack_spill_and_simd_invariants_x64(void) {
+	/*
+	 * Positive test 1: Stack-spilled constant base [rsp+0x18] written in entry BB,
+	 * surviving a diamond merge, an ABI call, and unlifted AVX2 SIMD ops (vpsrld/vmovaps).
+	 * Layout @ 0xc400:
+	 *   0xc400: sub rsp, 0x40                     (4)
+	 *   0xc404: lea rax, [rip + 0x75] (-> 0xc480) (7)
+	 *   0xc40b: mov qword [rsp + 0x18], rax       (5)
+	 *   0xc410: vmovaps xmmword [rsp+0x20], xmm6  (6)
+	 *   0xc416: test edi, edi                     (2)
+	 *   0xc418: jz 0xc420                         (2)
+	 *   0xc41a: call 0xc470 (helper)              (5)
+	 *   0xc41f: nop                               (1)
+	 *   0xc420: vpsrld xmm0, xmm1, 0x19           (5) ; unlifted AVX2 op
+	 *   0xc425: mov r10, qword [rsp + 0x18]       (5) ; reload stack-spilled base
+	 *   0xc42a: xor eax, eax                      (2)
+	 *   0xc42c: test edi, edi                     (2)
+	 *   0xc42e: setnz al                          (3)
+	 *   0xc431: movsxd rax, dword [r10 + rax*4]   (4)
+	 *   0xc435: add rax, r10                      (3)
+	 *   0xc438: jmp rax                           (2) -> {0xc450, 0xc460}
+	 *   0xc450: add rsp, 0x40; ret
+	 *   0xc460: add rsp, 0x40; ret
+	 *   0xc470: ret (callee)
+	 *   0xc480: int32 deltas to 0xc450, 0xc460
+	 */
+	ut8 code[0x100];
+	memset(code, 0x90, sizeof(code));
+	const ut8 entry_and_merge[] = {
+		0x48, 0x83, 0xec, 0x40, /* 0xc400: sub rsp, 0x40 */
+		0x48, 0x8d, 0x05, 0x75, 0x00, 0x00, 0x00, /* 0xc404: lea rax, [0xc480] */
+		0x48, 0x89, 0x44, 0x24, 0x18, /* 0xc40b: mov [rsp+0x18], rax */
+		0xc5, 0xf8, 0x29, 0x74, 0x24, 0x20, /* 0xc410: vmovaps [rsp+0x20], xmm6 */
+		0x85, 0xff, /* 0xc416: test edi, edi */
+		0x74, 0x06, /* 0xc418: jz 0xc420 */
+		0xe8, 0x51, 0x00, 0x00, 0x00, /* 0xc41a: call 0xc470 */
+		0x90, /* 0xc41f: nop */
+		0xc5, 0xf9, 0x72, 0xd1, 0x19, /* 0xc420: vpsrld xmm0, xmm1, 0x19 */
+		0x4c, 0x8b, 0x54, 0x24, 0x18, /* 0xc425: mov r10, [rsp+0x18] */
+		0x31, 0xc0, /* 0xc42a: xor eax, eax */
+		0x85, 0xff, /* 0xc42c: test edi, edi */
+		0x0f, 0x95, 0xc0, /* 0xc42e: setnz al */
+		0x49, 0x63, 0x04, 0x82, /* 0xc431: movsxd rax, dword [r10+rax*4] */
+		0x4c, 0x01, 0xd0, /* 0xc435: add rax, r10 */
+		0xff, 0xe0 /* 0xc438: jmp rax */
+	};
+	const ut8 epi[] = { 0x48, 0x83, 0xc4, 0x40, 0xc3 };
+	memcpy(code, entry_and_merge, sizeof(entry_and_merge));
+	memcpy(code + 0x50, epi, sizeof(epi));
+	memcpy(code + 0x60, epi, sizeof(epi));
+	code[0x70] = 0xc3;
+	rz_write_le32(code + 0x80, (ut32)(st32)(0xc450 - 0xc480));
+	rz_write_le32(code + 0x84, (ut32)(st32)(0xc460 - 0xc480));
+
+	RzCore *core = setup_mem_core("x86", 64, 0xc400, code, sizeof(code), true);
+	mu_assert_notnull(core, "stack-spill core");
+	rz_core_analysis_fcn(core, 0xc400, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	RzAnalysisBlock *join_bb = rz_analysis_get_block_at(core->analysis, 0xc420);
+	mu_assert_notnull(join_bb, "join bb exists");
+	mu_assert_notnull(join_bb->switch_op, "stack-spill + AVX2 invariant resolves 2-way switch");
+	mu_assert_eq(rz_pvector_len(join_bb->switch_op->cases), 2, "2 targets from stack spill");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xc450), "target 0xc450");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xc460), "target 0xc460");
+	rz_core_free(core);
+
+	/* Negative test: overwriting [rsp+0x18] in non-entry branch invalidates stack-spill invariant */
+	const ut8 clobber[] = { 0x48, 0x89, 0x4c, 0x24, 0x18 }; /* mov [rsp+0x18], rcx */
+	memcpy(code + 0x1a, clobber, sizeof(clobber));
+	core = setup_mem_core("x86", 64, 0xc400, code, sizeof(code), true);
+	mu_assert_notnull(core, "clobbered stack-spill core");
+	rz_core_analysis_fcn(core, 0xc400, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	join_bb = rz_analysis_get_block_at(core->analysis, 0xc420);
+	mu_assert_notnull(join_bb, "clobbered join bb");
+	mu_assert_null(join_bb->switch_op, "overwritten stack spill must fail closed");
+	rz_core_free(core);
+
+	/* Positive test 2: rbp callee-saved constant base surviving call + diamond merge */
+	memset(code, 0x90, sizeof(code));
+	const ut8 rbp_test[] = {
+		0x48, 0x8d, 0x2d, 0x79, 0x00, 0x00, 0x00, /* 0xc500: lea rbp, [0xc580] */
+		0x85, 0xff, /* 0xc507: test edi, edi */
+		0x74, 0x05, /* 0xc509: jz 0xc510 */
+		0xe8, 0x60, 0x00, 0x00, 0x00, /* 0xc50b: call 0xc570 */
+		0x31, 0xc0, /* 0xc510: xor eax, eax */
+		0x85, 0xff, /* 0xc512: test edi, edi */
+		0x0f, 0x95, 0xc0, /* 0xc514: setnz al */
+		0x48, 0x63, 0x44, 0x85, 0x00, /* 0xc517: movsxd rax, dword [rbp+rax*4] */
+		0x48, 0x01, 0xe8, /* 0xc51c: add rax, rbp */
+		0xff, 0xe0 /* 0xc51f: jmp rax */
+	};
+	memcpy(code, rbp_test, sizeof(rbp_test));
+	code[0x50] = 0xc3;
+	code[0x60] = 0xc3;
+	code[0x70] = 0xc3;
+	rz_write_le32(code + 0x80, (ut32)(st32)(0xc550 - 0xc580));
+	rz_write_le32(code + 0x84, (ut32)(st32)(0xc560 - 0xc580));
+	core = setup_mem_core("x86", 64, 0xc500, code, sizeof(code), true);
+	mu_assert_notnull(core, "rbp invariant core");
+	rz_core_analysis_fcn(core, 0xc500, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	RzAnalysisBlock *rbp_join = rz_analysis_get_block_at(core->analysis, 0xc510);
+	mu_assert_notnull(rbp_join, "rbp join bb");
+	mu_assert_notnull(rbp_join->switch_op, "rbp callee-saved invariant resolves switch");
+	mu_assert_eq(rz_pvector_len(rbp_join->switch_op->cases), 2, "2 targets via rbp");
+	rz_core_free(core);
+	mu_end;
+}
+
 int all_tests(void) {
 	mu_run_test(test_cfg_repair_push_add_ret_x64);
 	mu_run_test(test_cfg_repair_call_getpc_indirect_jmp_x64);
@@ -1528,6 +1635,7 @@ int all_tests(void) {
 	mu_run_test(test_cfg_repair_fcn_invariant_after_call_and_merge_x64);
 	mu_run_test(test_cfg_repair_multi_cmov_binary_select_x64);
 	mu_run_test(test_cfg_repair_small_domain_mba_switch_x64);
+	mu_run_test(test_cfg_repair_stack_spill_and_simd_invariants_x64);
 	return tests_passed != tests_run;
 }
 
