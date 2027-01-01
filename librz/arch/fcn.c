@@ -1935,12 +1935,40 @@ static bool try_resolve_indirect_reg_jump(ReadAhead *ra, RzAnalysis *analysis,
 	return true;
 }
 
+static bool cfg_repair_switch_matches_targets(const RzAnalysisSwitchOp *sw, const RzVector /*<ut64>*/ *targets) {
+	if (!sw || !sw->cases || !targets) {
+		return false;
+	}
+	size_t n_cases = rz_pvector_len(sw->cases);
+	size_t n_targets = rz_vector_len(targets);
+	if (n_cases != n_targets || n_targets == 0) {
+		return false;
+	}
+	for (size_t i = 0; i < n_targets; i++) {
+		ut64 t = *(const ut64 *)rz_vector_index_ptr(targets, i);
+		bool found = false;
+		void **cit;
+		rz_pvector_foreach (sw->cases, cit) {
+			const RzAnalysisCaseOp *cop = *cit;
+			if (cop && cop->jump == t) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static bool cfg_repair_fcn_multiblock_pass(RzAnalysis *analysis, RzAnalysisFunction *fcn,
-	RzVector /*<RzAnalysisTaskItem>*/ *tasks) {
+	RzVector /*<RzAnalysisTaskItem>*/ *tasks, RZ_NULLABLE RzSetU *repaired_switches) {
 	if (!analysis || !analysis->opt.deobf_cfg || !fcn || !fcn->bbs || !analysis->iob.io) {
 		return false;
 	}
 	bool added = false;
+	bool replaced_switch = false;
 	/* Snapshot existing blocks because resolving targets adds new blocks on next task run */
 	size_t n_bbs = rz_pvector_len(fcn->bbs);
 	for (size_t i = 0; i < n_bbs; i++) {
@@ -1951,28 +1979,16 @@ static bool cfg_repair_fcn_multiblock_pass(RzAnalysis *analysis, RzAnalysisFunct
 		if (!bb || !bb->ninstr) {
 			continue;
 		}
-		bool replace_bad_switch = false;
-		if (bb->switch_op) {
-			if (!bb->switch_op->cases || rz_pvector_len(bb->switch_op->cases) < 2) {
-				replace_bad_switch = true;
-			} else {
-				void **cit;
-				rz_pvector_foreach (bb->switch_op->cases, cit) {
-					const RzAnalysisCaseOp *cop = *cit;
-					if (cop && !rz_analysis_cfg_repair_is_valid_target(analysis, cop->jump)) {
-						replace_bad_switch = true;
-						break;
-					}
-				}
-			}
-			if (!replace_bad_switch) {
+		ut64 last_addr = rz_analysis_block_get_op_addr(bb, bb->ninstr - 1);
+		if (last_addr == UT64_MAX) {
+			continue;
+		}
+		bool has_existing_switch = bb->switch_op != NULL;
+		if (has_existing_switch) {
+			if (repaired_switches && rz_set_u_contains(repaired_switches, last_addr)) {
 				continue;
 			}
 		} else if (bb->jump != UT64_MAX || bb->fail != UT64_MAX) {
-			continue;
-		}
-		ut64 last_addr = rz_analysis_block_get_op_addr(bb, bb->ninstr - 1);
-		if (last_addr == UT64_MAX) {
 			continue;
 		}
 		ut8 buf[32] = { 0 };
@@ -1991,11 +2007,24 @@ static bool cfg_repair_fcn_multiblock_pass(RzAnalysis *analysis, RzAnalysisFunct
 			RzVector /*<ut64>*/ resolved;
 			rz_vector_init(&resolved, sizeof(ut64), NULL, NULL);
 			if (rz_analysis_cfg_repair_resolve_indirect(analysis, fcn, bb, &op, &resolved)) {
-				if (replace_bad_switch && bb->switch_op) {
+				if (repaired_switches) {
+					rz_set_u_add(repaired_switches, last_addr);
+				}
+				if (has_existing_switch && cfg_repair_switch_matches_targets(bb->switch_op, &resolved)) {
+					rz_vector_fini(&resolved);
+					rz_analysis_op_fini(&op);
+					continue;
+				}
+				if (has_existing_switch && bb->switch_op) {
 					rz_analysis_switch_op_free(bb->switch_op);
 					bb->switch_op = NULL;
 					bb->jump = UT64_MAX;
 					bb->fail = UT64_MAX;
+					const char *cmt = rz_meta_get_string(analysis, RZ_META_TYPE_COMMENT, op.addr);
+					if (cmt && rz_str_startswith(cmt, "switch table (")) {
+						rz_meta_del(analysis, RZ_META_TYPE_COMMENT, op.addr, 1);
+					}
+					replaced_switch = true;
 				}
 				RzStackAddr sp_end = rz_analysis_block_get_sp_at_end(bb);
 				if (sp_end == RZ_STACK_ADDR_INVALID) {
@@ -2024,6 +2053,9 @@ static bool cfg_repair_fcn_multiblock_pass(RzAnalysis *analysis, RzAnalysisFunct
 		}
 		rz_analysis_op_fini(&op);
 	}
+	if (replaced_switch && !rz_interrupt_is_breaked(analysis->intr)) {
+		cfg_repair_prune_unreachable_bbs(fcn);
+	}
 	return added;
 }
 
@@ -2032,6 +2064,7 @@ static int cfg_repair_fcn_run(RzAnalysis *analysis, RzAnalysisFunction *fcn,
 	if (!analysis || !analysis->opt.deobf_cfg || !fcn || !fcn->bbs || !analysis->iob.io) {
 		return ret;
 	}
+	RzSetU *repaired_switches = rz_set_u_new();
 	bool ran_tasks = false;
 	for (int round = 0; round < CFG_REPAIR_MAX_ROUNDS; round++) {
 		if (rz_interrupt_is_breaked(analysis->intr)) {
@@ -2044,7 +2077,7 @@ static int cfg_repair_fcn_run(RzAnalysis *analysis, RzAnalysisFunction *fcn,
 		}
 		bool added = cfg_repair_fcn_indirect_pass(analysis, fcn, tasks);
 		if (!rz_interrupt_is_breaked(analysis->intr) &&
-			cfg_repair_fcn_multiblock_pass(analysis, fcn, tasks)) {
+			cfg_repair_fcn_multiblock_pass(analysis, fcn, tasks, repaired_switches)) {
 			added = true;
 		}
 		if (!added) {
@@ -2059,6 +2092,7 @@ static int cfg_repair_fcn_run(RzAnalysis *analysis, RzAnalysisFunction *fcn,
 	if (ran_tasks && !rz_interrupt_is_breaked(analysis->intr)) {
 		cfg_repair_fcn_opaque_pass(analysis, fcn);
 	}
+	rz_set_u_free(repaired_switches);
 	return ret;
 }
 
