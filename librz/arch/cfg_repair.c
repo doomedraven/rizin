@@ -45,7 +45,8 @@ static bool cfg_repair_read_ro(ut64 addr, RZ_OUT RZ_NONNULL ut8 *buf, size_t len
 		: NULL;
 	if (obj) {
 		RzBinSection *sec = analysis->binb.get_vsect_at(analysis->binb.bin, addr);
-		if (!sec || !(sec->perm & RZ_PERM_R) || (sec->perm & RZ_PERM_W) ||
+		bool allow_rw_rdata = sec && sec->name && RZ_STR_EQ(sec->name, ".rdata");
+		if (!sec || !(sec->perm & RZ_PERM_R) || ((sec->perm & RZ_PERM_W) && !allow_rw_rdata) ||
 			cfg_repair_is_dynamic_reloc_section(sec->name)) {
 			return false;
 		}
