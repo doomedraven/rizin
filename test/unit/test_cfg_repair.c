@@ -1272,6 +1272,240 @@ bool test_cfg_repair_binary_select_ro_table_x64(void) {
 	mu_end;
 }
 
+bool test_cfg_repair_fcn_invariant_after_call_and_merge_x64(void) {
+	/*
+	 * Callee-saved entry constant (r14 = 0xc060) survives both CALL and 2-pred merge:
+	 * 0xc000: lea r14, [rip + 0x59] -> 0xc060
+	 * 0xc007: test edi, edi
+	 * 0xc009: jz 0xc014
+	 * 0xc00b: call 0xc050; jmp 0xc020
+	 * 0xc014: call 0xc050; jmp 0xc020
+	 * 0xc020: lea rax, [rip+0x59] (0xc080); lea rdx, [rip+0x56] (0xc084)
+	 *         test esi, esi; cmovz rdx, rax; movsxd rax, [rdx]; add rax, r14; jmp rax
+	 */
+	ut8 code[0xa0];
+	memset(code, 0x90, sizeof(code));
+	const ut8 entry[] = {
+		0x4c, 0x8d, 0x35, 0x59, 0x00, 0x00, 0x00,
+		0x85, 0xff,
+		0x74, 0x09,
+		0xe8, 0x40, 0x00, 0x00, 0x00,
+		0xeb, 0x0e
+	};
+	const ut8 pred2_ok[] = {
+		0xe8, 0x37, 0x00, 0x00, 0x00,
+		0xeb, 0x05
+	};
+	const ut8 disp[] = {
+		0x48, 0x8d, 0x05, 0x59, 0x00, 0x00, 0x00,
+		0x48, 0x8d, 0x15, 0x56, 0x00, 0x00, 0x00,
+		0x85, 0xf6,
+		0x48, 0x0f, 0x44, 0xd0,
+		0x48, 0x63, 0x02,
+		0x4c, 0x01, 0xf0,
+		0xff, 0xe0
+	};
+	const ut8 ret1[] = { 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 ret2[] = { 0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3 };
+	memcpy(code, entry, sizeof(entry));
+	memcpy(code + 0x14, pred2_ok, sizeof(pred2_ok));
+	memcpy(code + 0x20, disp, sizeof(disp));
+	code[0x50] = 0xc3;
+	memcpy(code + 0x60, ret1, sizeof(ret1));
+	memcpy(code + 0x70, ret2, sizeof(ret2));
+	rz_write_le32(code + 0x80, 0);
+	rz_write_le32(code + 0x84, 0x10);
+
+	RzCore *core = setup_mem_core("x86", 64, 0xc000, code, sizeof(code), true);
+	mu_assert_notnull(core, "invariant core");
+	rz_core_analysis_fcn(core, 0xc000, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	RzAnalysisBlock *db = rz_analysis_get_block_at(core->analysis, 0xc020);
+	mu_assert_notnull(db, "merge dispatch bb");
+	mu_assert_notnull(db->switch_op, "invariant r14 resolves post-call merge switch_op");
+	mu_assert_eq(rz_pvector_len(db->switch_op->cases), 2, "2 targets recovered via invariant r14");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xc060), "target 0xc060 discovered");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xc070), "target 0xc070 discovered");
+	rz_core_free(core);
+
+	/* Negative test: clobber r14 in pred2 -> r14 is NOT invariant -> must fail closed */
+	const ut8 pred2_clobber[] = {
+		0x49, 0x89, 0xce, /* mov r14, rcx */
+		0xeb, 0x07 /* jmp 0xc020 */
+	};
+	memset(code + 0x14, 0x90, 0x0c);
+	memcpy(code + 0x14, pred2_clobber, sizeof(pred2_clobber));
+	core = setup_mem_core("x86", 64, 0xc000, code, sizeof(code), true);
+	mu_assert_notnull(core, "clobbered invariant core");
+	rz_core_analysis_fcn(core, 0xc000, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	db = rz_analysis_get_block_at(core->analysis, 0xc020);
+	mu_assert_notnull(db, "clobbered dispatch bb");
+	mu_assert_null(db->switch_op, "clobbered r14 is not treated as invariant");
+	rz_core_free(core);
+	mu_end;
+}
+
+bool test_cfg_repair_multi_cmov_binary_select_x64(void) {
+	/*
+	 * Two chained cmovcc instructions selecting among 3 RO relative-table pointers:
+	 * 0xc100: lea rax, [rip+0x79] (0xc180); lea rcx, [rip+0x76] (0xc184); lea rdx, [rip+0x73] (0xc188)
+	 * 0xc115: test edi, edi; cmovz rax, rcx; test esi, esi; cmovnz rax, rdx
+	 * 0xc121: movsxd rax, dword [rax]; lea r14, [rip+0x25] (0xc150); add rax, r14; jmp rax
+	 */
+	ut8 code[0xa0];
+	memset(code, 0x90, sizeof(code));
+	const ut8 blk[] = {
+		0x48, 0x8d, 0x05, 0x79, 0x00, 0x00, 0x00,
+		0x48, 0x8d, 0x0d, 0x76, 0x00, 0x00, 0x00,
+		0x48, 0x8d, 0x15, 0x73, 0x00, 0x00, 0x00,
+		0x85, 0xff,
+		0x48, 0x0f, 0x44, 0xc1,
+		0x85, 0xf6,
+		0x48, 0x0f, 0x45, 0xc2,
+		0x48, 0x63, 0x00,
+		0x4c, 0x8d, 0x35, 0x25, 0x00, 0x00, 0x00,
+		0x4c, 0x01, 0xf0,
+		0xff, 0xe0
+	};
+	const ut8 ret1[] = { 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 ret2[] = { 0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 ret3[] = { 0xb8, 0x03, 0x00, 0x00, 0x00, 0xc3 };
+	memcpy(code, blk, sizeof(blk));
+	memcpy(code + 0x50, ret1, sizeof(ret1));
+	memcpy(code + 0x60, ret2, sizeof(ret2));
+	memcpy(code + 0x70, ret3, sizeof(ret3));
+	rz_write_le32(code + 0x80, 0x00);
+	rz_write_le32(code + 0x84, 0x10);
+	rz_write_le32(code + 0x88, 0x20);
+
+	RzCore *core = setup_mem_core("x86", 64, 0xc100, code, sizeof(code), true);
+	mu_assert_notnull(core, "multi-cmov core");
+	rz_core_analysis_fcn(core, 0xc100, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	RzAnalysisBlock *b0 = rz_analysis_get_block_at(core->analysis, 0xc100);
+	mu_assert_notnull(b0, "multi-cmov bb");
+	mu_assert_notnull(b0->switch_op, "multi-cmov switch_op created");
+	mu_assert_eq(rz_pvector_len(b0->switch_op->cases), 3, "multi-cmov resolves all 3 targets");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xc150), "target 0xc150");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xc160), "target 0xc160");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xc170), "target 0xc170");
+	rz_core_free(core);
+
+	/* Negative test: corrupt 3rd slot -> fails closed */
+	rz_write_le32(code + 0x88, 0x12345678);
+	core = setup_mem_core("x86", 64, 0xc100, code, sizeof(code), true);
+	mu_assert_notnull(core, "corrupt multi-cmov core");
+	rz_core_analysis_fcn(core, 0xc100, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	b0 = rz_analysis_get_block_at(core->analysis, 0xc100);
+	mu_assert_notnull(b0, "corrupt multi-cmov bb");
+	mu_assert_null(b0->switch_op, "corrupt multi-cmov fails closed");
+	rz_core_free(core);
+	mu_end;
+}
+
+bool test_cfg_repair_small_domain_mba_switch_x64(void) {
+	/*
+	 * MBA-masked small-domain switch index with opaque-zero mod-2^32 addition and
+	 * XOR-encoded RO delta table (unmatchable by legacy jmptbl.c):
+	 * 0xc200: shr edx, 29
+	 * 0xc203: mov ecx, 0x400d427a; xor ecx, 0x400d4279   ; ecx = 3
+	 * 0xc20e: and edx, ecx                                ; 2 unknown bits -> {0..3}
+	 * 0xc210: add edx, 0xca8107b5; add edx, 0x357ef84b    ; +0 mod 2^32
+	 * 0xc21c: lea rcx, [rip + 0x5d]                       ; 0xc280
+	 * 0xc223: movsxd rax, dword [rcx + rdx*4]
+	 * 0xc227: add rax, rcx
+	 * 0xc22a: xor rax, 0x5555
+	 * 0xc230: jmp rax
+	 */
+	ut8 code[0xa0];
+	memset(code, 0x90, sizeof(code));
+	const ut8 blk[] = {
+		0xc1, 0xea, 0x1d,
+		0xb9, 0x7a, 0x42, 0x0d, 0x40,
+		0x81, 0xf1, 0x79, 0x42, 0x0d, 0x40,
+		0x21, 0xca,
+		0x81, 0xc2, 0xb5, 0x07, 0x81, 0xca,
+		0x81, 0xc2, 0x4b, 0xf8, 0x7e, 0x35,
+		0x48, 0x8d, 0x0d, 0x5d, 0x00, 0x00, 0x00,
+		0x48, 0x63, 0x04, 0x91,
+		0x48, 0x01, 0xc8,
+		0x48, 0x35, 0x55, 0x55, 0x00, 0x00,
+		0xff, 0xe0
+	};
+	const ut8 ret1[] = { 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 ret2[] = { 0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 ret3[] = { 0xb8, 0x03, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 ret4[] = { 0xb8, 0x04, 0x00, 0x00, 0x00, 0xc3 };
+	memcpy(code, blk, sizeof(blk));
+	memcpy(code + 0x40, ret1, sizeof(ret1));
+	memcpy(code + 0x50, ret2, sizeof(ret2));
+	memcpy(code + 0x60, ret3, sizeof(ret3));
+	memcpy(code + 0x70, ret4, sizeof(ret4));
+	rz_write_le32(code + 0x80, (ut32)(st32)((st64)(0xc240ULL ^ 0x5555ULL) - (st64)0xc280ULL));
+	rz_write_le32(code + 0x84, (ut32)(st32)((st64)(0xc250ULL ^ 0x5555ULL) - (st64)0xc280ULL));
+	rz_write_le32(code + 0x88, (ut32)(st32)((st64)(0xc260ULL ^ 0x5555ULL) - (st64)0xc280ULL));
+	rz_write_le32(code + 0x8c, (ut32)(st32)((st64)(0xc270ULL ^ 0x5555ULL) - (st64)0xc280ULL));
+
+	RzCore *core = setup_mem_core("x86", 64, 0xc200, code, sizeof(code), true);
+	mu_assert_notnull(core, "small-domain mba core");
+	rz_core_analysis_fcn(core, 0xc200, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	RzAnalysisBlock *b0 = rz_analysis_get_block_at(core->analysis, 0xc200);
+	mu_assert_notnull(b0, "small-domain bb");
+	mu_assert_notnull(b0->switch_op, "small-domain switch_op created");
+	mu_assert_eq(rz_pvector_len(b0->switch_op->cases), 4, "small-domain recovers all 4 MBA targets");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xc240), "case 0");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xc250), "case 1");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xc260), "case 2");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xc270), "case 3");
+	rz_core_free(core);
+
+	/* Negative test: corrupt slot 3 -> fails closed */
+	rz_write_le32(code + 0x8c, 0x12345678);
+	core = setup_mem_core("x86", 64, 0xc200, code, sizeof(code), true);
+	mu_assert_notnull(core, "corrupt small-domain core");
+	rz_core_analysis_fcn(core, 0xc200, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	b0 = rz_analysis_get_block_at(core->analysis, 0xc200);
+	mu_assert_notnull(b0, "corrupt small-domain bb");
+	mu_assert_null(b0->switch_op, "corrupt small-domain fails closed");
+	rz_core_free(core);
+
+	/*
+	 * Oversized legacy heuristic switch replacement:
+	 * `and edx, 1` bounds index strictly to {0, 1}, while 4 valid deltas follow at 0xc380.
+	 * cfg_repair replaces any oversized heuristic switch with the exact 2 proven targets
+	 * and prunes unreachable decoy blocks.
+	 */
+	memset(code, 0x90, sizeof(code));
+	const ut8 ov_blk[] = {
+		0x83, 0xe2, 0x01, /* 0xc300: and edx, 1 */
+		0x48, 0x8d, 0x0d, 0x76, 0x00, 0x00, 0x00, /* 0xc303: lea rcx, [rip + 0x76] -> 0xc380 */
+		0x48, 0x63, 0x04, 0x91, /* 0xc30a: movsxd rax, dword [rcx + rdx*4] */
+		0x48, 0x01, 0xc8, /* 0xc30e: add rax, rcx */
+		0xff, 0xe0 /* 0xc311: jmp rax */
+	};
+	memcpy(code, ov_blk, sizeof(ov_blk));
+	memcpy(code + 0x40, ret1, sizeof(ret1));
+	memcpy(code + 0x50, ret2, sizeof(ret2));
+	memcpy(code + 0x60, ret3, sizeof(ret3));
+	memcpy(code + 0x70, ret4, sizeof(ret4));
+	rz_write_le32(code + 0x80, (ut32)(st32)(0xc340 - 0xc380));
+	rz_write_le32(code + 0x84, (ut32)(st32)(0xc350 - 0xc380));
+	rz_write_le32(code + 0x88, (ut32)(st32)(0xc360 - 0xc380));
+	rz_write_le32(code + 0x8c, (ut32)(st32)(0xc370 - 0xc380));
+
+	core = setup_mem_core("x86", 64, 0xc300, code, sizeof(code), true);
+	mu_assert_notnull(core, "override legacy switch core");
+	rz_core_analysis_fcn(core, 0xc300, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	b0 = rz_analysis_get_block_at(core->analysis, 0xc300);
+	mu_assert_notnull(b0, "override bb");
+	mu_assert_notnull(b0->switch_op, "override switch_op created");
+	mu_assert_eq(rz_pvector_len(b0->switch_op->cases), 2, "proven 2-case domain replaces heuristic switch");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xc340), "proven case 0 kept");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xc350), "proven case 1 kept");
+	mu_assert_null(rz_analysis_get_block_at(core->analysis, 0xc360), "unreachable decoy case 2 pruned");
+	mu_assert_null(rz_analysis_get_block_at(core->analysis, 0xc370), "unreachable decoy case 3 pruned");
+	rz_core_free(core);
+	mu_end;
+}
+
 int all_tests(void) {
 	mu_run_test(test_cfg_repair_push_add_ret_x64);
 	mu_run_test(test_cfg_repair_call_getpc_indirect_jmp_x64);
@@ -1291,6 +1525,9 @@ int all_tests(void) {
 	mu_run_test(test_cfg_repair_bounded_table_negative_conds_x64);
 	mu_run_test(test_cfg_repair_strategy1_safety_and_sp_x64);
 	mu_run_test(test_cfg_repair_binary_select_ro_table_x64);
+	mu_run_test(test_cfg_repair_fcn_invariant_after_call_and_merge_x64);
+	mu_run_test(test_cfg_repair_multi_cmov_binary_select_x64);
+	mu_run_test(test_cfg_repair_small_domain_mba_switch_x64);
 	return tests_passed != tests_run;
 }
 

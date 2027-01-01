@@ -12,12 +12,45 @@
 #include <rz_types_overflow.h>
 #include <string.h>
 
-#define CFG_REPAIR_MAX_INSN_BYTES 32
-#define CFG_REPAIR_DEFAULT_WINDOW 32
-#define CFG_REPAIR_MAX_WINDOW     256
-#define CFG_REPAIR_MAX_PREDS      8
-#define CFG_REPAIR_MAX_TARGETS    16
-#define CFG_REPAIR_MAX_ENUM_CASES 64
+#define CFG_REPAIR_MAX_INSN_BYTES      32
+#define CFG_REPAIR_DEFAULT_WINDOW      32
+#define CFG_REPAIR_MAX_WINDOW          256
+#define CFG_REPAIR_MAX_PREDS           8
+#define CFG_REPAIR_MAX_TARGETS         16
+#define CFG_REPAIR_MAX_ENUM_CASES      64
+#define CFG_REPAIR_MAX_SELECTS         3
+#define CFG_REPAIR_MAX_INV_REGS        12
+#define CFG_REPAIR_MAX_INV_BBS         512
+#define CFG_REPAIR_MAX_INV_OPS         8192
+#define CFG_REPAIR_MAX_DOMAIN_UNK_BITS 5
+#define CFG_REPAIR_MAX_DOMAIN_CANDS    4
+
+typedef struct {
+	char name[16];
+	ut64 val;
+	ut32 width;
+} CfgRepairConstReg;
+
+typedef struct {
+	CfgRepairConstReg regs[CFG_REPAIR_MAX_INV_REGS];
+	size_t count;
+} CfgRepairFcnInvariants;
+
+typedef struct {
+	size_t idx;
+	bool is_setcc;
+	char reg[32];
+	bool merge_low8;
+} CfgRepairSelectOp;
+
+typedef struct {
+	size_t op_idx;
+	char reg[32];
+	ut32 width;
+	ut64 zeros;
+	ut64 ones;
+	ut32 unk_bits;
+} CfgRepairSmallDomainCand;
 
 static bool cfg_repair_is_dynamic_reloc_section(const char *name) {
 	if (!name) {
@@ -222,8 +255,75 @@ static void cfg_repair_lifted_insn_fini(void *e, void *user) {
 	}
 }
 
-static bool eval_lifted_op_into_state(RzAnalysis *analysis, RzILAbsState **st_ptr,
-	const CfgRepairLiftedInsn *item, ut32 pc_bits) {
+static size_t get_callee_saved_candidates(const RzAnalysis *analysis, RZ_NULLABLE const RzAnalysisFunction *fcn,
+	ut32 pc_bits, const char *out[CFG_REPAIR_MAX_INV_REGS]) {
+	if (!analysis || !analysis->cur || !analysis->cur->arch) {
+		return 0;
+	}
+	size_t n = 0;
+	if (RZ_STR_EQ(analysis->cur->arch, "x86")) {
+		if (pc_bits == 64) {
+			out[n++] = "rbx";
+			out[n++] = "r12";
+			out[n++] = "r13";
+			out[n++] = "r14";
+			out[n++] = "r15";
+			bool is_win = (fcn && fcn->cc && RZ_STR_EQ(fcn->cc, "ms")) ||
+				(analysis->os && rz_str_startswith(analysis->os, "win"));
+			if (is_win) {
+				out[n++] = "rdi";
+				out[n++] = "rsi";
+			}
+		} else if (pc_bits == 32) {
+			out[n++] = "ebx";
+			out[n++] = "esi";
+			out[n++] = "edi";
+		}
+	} else if (RZ_STR_EQ(analysis->cur->arch, "arm") && pc_bits == 64) {
+		static const char *const arm64_cs[] = { "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28" };
+		for (size_t i = 0; i < RZ_ARRAY_SIZE(arm64_cs) && n < CFG_REPAIR_MAX_INV_REGS; i++) {
+			out[n++] = arm64_cs[i];
+		}
+	}
+	return n;
+}
+
+static bool seed_invariants_into_state(RzILAbsState *st, RZ_NULLABLE const CfgRepairFcnInvariants *inv) {
+	if (!st || !inv) {
+		return true;
+	}
+	for (size_t i = 0; i < inv->count; i++) {
+		RzILAbsVal v;
+		rz_il_abs_val_init_const(&v, inv->regs[i].width, inv->regs[i].val);
+		if (!rz_il_abs_state_set_global(st, inv->regs[i].name, &v)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void save_callee_saved_consts(const RzAnalysis *analysis, RZ_NULLABLE const RzAnalysisFunction *fcn,
+	const RzILAbsState *st, ut32 pc_bits, CfgRepairFcnInvariants *saved_out) {
+	saved_out->count = 0;
+	if (!st) {
+		return;
+	}
+	const char *cands[CFG_REPAIR_MAX_INV_REGS];
+	size_t ncands = get_callee_saved_candidates(analysis, fcn, pc_bits, cands);
+	for (size_t i = 0; i < ncands && saved_out->count < CFG_REPAIR_MAX_INV_REGS; i++) {
+		const RzILAbsVal *v = rz_il_abs_state_get_global(st, cands[i]);
+		ut64 c = 0;
+		if (v && rz_il_abs_val_is_const_u64(v, &c)) {
+			CfgRepairConstReg *dst = &saved_out->regs[saved_out->count++];
+			rz_str_ncpy(dst->name, cands[i], sizeof(dst->name));
+			dst->val = c;
+			dst->width = v->width;
+		}
+	}
+}
+
+static bool eval_lifted_op_into_state_ex(RzAnalysis *analysis, RZ_NULLABLE const RzAnalysisFunction *fcn,
+	RzILAbsState **st_ptr, const CfgRepairLiftedInsn *item, ut32 pc_bits, bool preserve_callee_saved) {
 	if (!item->valid) {
 		/* Unliftable instruction: conservatively reset state */
 		rz_il_abs_state_free(*st_ptr);
@@ -241,21 +341,45 @@ static bool eval_lifted_op_into_state(RzAnalysis *analysis, RzILAbsState **st_pt
 				return *st_ptr != NULL;
 			}
 		} else if (!try_eval_getpc_thunk(analysis, *st_ptr, wop)) {
-			/* Arbitrary callee clobbers registers and stack */
+			/* Arbitrary callee clobbers volatile registers and stack; preserve proven ABI
+			 * callee-saved constants when explicitly requested by indirect-branch resolution. */
+			CfgRepairFcnInvariants saved = { 0 };
+			if (preserve_callee_saved) {
+				save_callee_saved_consts(analysis, fcn, *st_ptr, pc_bits, &saved);
+			}
 			rz_il_abs_state_free(*st_ptr);
 			*st_ptr = new_seeded_state(analysis, pc_bits);
-			return *st_ptr != NULL;
+			if (!*st_ptr) {
+				return false;
+			}
+			if (preserve_callee_saved && !seed_invariants_into_state(*st_ptr, &saved)) {
+				return false;
+			}
 		}
 		return true;
 	}
 	if (wtype == RZ_ANALYSIS_OP_TYPE_UCALL || wtype == RZ_ANALYSIS_OP_TYPE_RCALL ||
 		wtype == RZ_ANALYSIS_OP_TYPE_ICALL || wtype == RZ_ANALYSIS_OP_TYPE_IRCALL ||
-		wtype == RZ_ANALYSIS_OP_TYPE_CCALL || wtype == RZ_ANALYSIS_OP_TYPE_UCCALL ||
-		wtype == RZ_ANALYSIS_OP_TYPE_SWI || wtype == RZ_ANALYSIS_OP_TYPE_TRAP ||
+		wtype == RZ_ANALYSIS_OP_TYPE_CCALL || wtype == RZ_ANALYSIS_OP_TYPE_UCCALL) {
+		CfgRepairFcnInvariants saved = { 0 };
+		if (preserve_callee_saved) {
+			save_callee_saved_consts(analysis, fcn, *st_ptr, pc_bits, &saved);
+		}
+		rz_il_abs_state_free(*st_ptr);
+		*st_ptr = new_seeded_state(analysis, pc_bits);
+		if (!*st_ptr) {
+			return false;
+		}
+		if (preserve_callee_saved && !seed_invariants_into_state(*st_ptr, &saved)) {
+			return false;
+		}
+		return true;
+	}
+	if (wtype == RZ_ANALYSIS_OP_TYPE_SWI || wtype == RZ_ANALYSIS_OP_TYPE_TRAP ||
 		!wop->il_op ||
 		(wop->il_op->code == RZ_IL_OP_EMPTY && wtype != RZ_ANALYSIS_OP_TYPE_NOP)) {
-		/* Indirect calls, syscalls, and unlifted (empty-IL non-NOP) ops
-		 * such as cpuid/setcc/rdtsc may clobber registers or flags. */
+		/* Syscalls, traps, and unlifted (empty-IL non-NOP) ops such as cpuid/setcc/rdtsc
+		 * may clobber registers or flags. */
 		rz_il_abs_state_free(*st_ptr);
 		*st_ptr = new_seeded_state(analysis, pc_bits);
 		return *st_ptr != NULL;
@@ -267,6 +391,11 @@ static bool eval_lifted_op_into_state(RzAnalysis *analysis, RzILAbsState **st_pt
 		return *st_ptr != NULL;
 	}
 	return true;
+}
+
+static bool eval_lifted_op_into_state(RzAnalysis *analysis, RzILAbsState **st_ptr,
+	const CfgRepairLiftedInsn *item, ut32 pc_bits) {
+	return eval_lifted_op_into_state_ex(analysis, NULL, st_ptr, item, pc_bits, false);
 }
 
 static bool lift_bb_prefix_ops(RzAnalysis *analysis, const RzAnalysisBlock *bb,
@@ -832,14 +961,266 @@ static bool is_binary_select_insn(RzAnalysis *analysis, const RzAnalysisOp *op, 
 	return false;
 }
 
-static bool eval_ops_range_into_state(RzAnalysis *analysis, RzILAbsState **st_ptr,
-	const RzVector /*<CfgRepairLiftedInsn>*/ *ops, size_t start_idx, size_t end_idx, ut32 pc_bits) {
+static void inv_remove_reg(CfgRepairFcnInvariants *inv, const char *reg_name) {
+	if (!inv || !reg_name) {
+		return;
+	}
+	for (size_t i = 0; i < inv->count;) {
+		if (RZ_STR_EQ(inv->regs[i].name, reg_name)) {
+			inv->regs[i] = inv->regs[--inv->count];
+		} else {
+			i++;
+		}
+	}
+}
+
+static void effect_prune_written_invs(const RzILOpEffect *eff, CfgRepairFcnInvariants *inv, int depth) {
+	if (!eff || !inv || inv->count == 0 || depth > 32) {
+		return;
+	}
+	switch (eff->code) {
+	case RZ_IL_OP_SET:
+		if (!eff->op.set.is_local && eff->op.set.v) {
+			inv_remove_reg(inv, eff->op.set.v);
+		}
+		break;
+	case RZ_IL_OP_SEQ:
+		effect_prune_written_invs(eff->op.seq.x, inv, depth + 1);
+		effect_prune_written_invs(eff->op.seq.y, inv, depth + 1);
+		break;
+	case RZ_IL_OP_BRANCH:
+		effect_prune_written_invs(eff->op.branch.true_eff, inv, depth + 1);
+		effect_prune_written_invs(eff->op.branch.false_eff, inv, depth + 1);
+		break;
+	case RZ_IL_OP_REPEAT:
+		effect_prune_written_invs(eff->op.repeat.data_eff, inv, depth + 1);
+		break;
+	default:
+		break;
+	}
+}
+
+static bool fcn_contains_bb_addr(const RzAnalysisFunction *fcn, ut64 addr) {
+	if (!fcn || !fcn->bbs || addr == UT64_MAX) {
+		return false;
+	}
+	void **it;
+	rz_pvector_foreach (fcn->bbs, it) {
+		const RzAnalysisBlock *b = *it;
+		if (b && b->addr == addr) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Return true only if bb provably cannot transfer control to any other block inside fcn
+ * (e.g. a leaf RET epilogue or direct tail-call outside fcn, never an unresolved indirect jump). */
+static bool bb_is_leaf_exit(RzAnalysis *analysis, const RzAnalysisFunction *fcn, const RzAnalysisBlock *bb) {
+	if (!bb || !bb->ninstr || bb->switch_op || bb->fail != UT64_MAX) {
+		return false;
+	}
+	if (bb->jump != UT64_MAX) {
+		return !fcn_contains_bb_addr(fcn, bb->jump);
+	}
+	ut64 last_addr = rz_analysis_block_get_op_addr((RzAnalysisBlock *)bb, bb->ninstr - 1);
+	if (last_addr == UT64_MAX) {
+		return false;
+	}
+	ut8 buf[CFG_REPAIR_MAX_INSN_BYTES] = { 0 };
+	int nread = analysis->iob.nread_at
+		? analysis->iob.nread_at(analysis->iob.io, last_addr, buf, sizeof(buf))
+		: (analysis->iob.read_at && analysis->iob.read_at(analysis->iob.io, last_addr, buf, sizeof(buf)) ? (int)sizeof(buf) : 0);
+	if (nread <= 0) {
+		return false;
+	}
+	RzAnalysisOp op = { 0 };
+	rz_analysis_op_init(&op);
+	int sz = rz_analysis_op(analysis, &op, last_addr, buf, nread, RZ_ANALYSIS_OP_MASK_BASIC);
+	ut32 otype = op.type & RZ_ANALYSIS_OP_TYPE_MASK;
+	bool leaf = sz > 0 &&
+		((otype == RZ_ANALYSIS_OP_TYPE_RET && op.cond == RZ_TYPE_COND_AL) ||
+			otype == RZ_ANALYSIS_OP_TYPE_TRAP || otype == RZ_ANALYSIS_OP_TYPE_ILL);
+	rz_analysis_op_fini(&op);
+	return leaf;
+}
+
+/* Compute ABI callee-saved registers that are proven concrete constants at the end of fcn->addr
+ * and are never written in any non-entry, non-exit basic block of fcn. */
+static void collect_fcn_invariants(RzAnalysis *analysis, const RzAnalysisFunction *fcn,
+	ut32 pc_bits, ut32 max_win, CfgRepairFcnInvariants *inv_out) {
+	inv_out->count = 0;
+	if (!analysis || !fcn || !fcn->bbs || rz_pvector_len(fcn->bbs) > CFG_REPAIR_MAX_INV_BBS) {
+		return;
+	}
+	const RzAnalysisBlock *entry_bb = NULL;
+	void **it;
+	rz_pvector_foreach (fcn->bbs, it) {
+		const RzAnalysisBlock *b = *it;
+		if (b && b->addr == fcn->addr) {
+			entry_bb = b;
+			break;
+		}
+	}
+	if (!entry_bb || !entry_bb->ninstr) {
+		return;
+	}
+	RzILAbsState *st = new_seeded_state(analysis, pc_bits);
+	if (!st) {
+		return;
+	}
+	ut64 stop_addr = rz_analysis_block_get_op_addr((RzAnalysisBlock *)entry_bb, entry_bb->ninstr - 1);
+	int end_idx = entry_bb->ninstr;
+	if (stop_addr != UT64_MAX && end_idx > 0) {
+		end_idx--;
+	}
+	int start_idx = end_idx > (int)max_win ? (end_idx - (int)max_win) : 0;
+	for (int i = start_idx; i < end_idx; i++) {
+		if (rz_interrupt_is_breaked(analysis->intr)) {
+			rz_il_abs_state_free(st);
+			return;
+		}
+		ut64 iaddr = rz_analysis_block_get_op_addr((RzAnalysisBlock *)entry_bb, i);
+		if (iaddr == UT64_MAX) {
+			break;
+		}
+		CfgRepairLiftedInsn item = { 0 };
+		item.valid = lift_insn_at(analysis, iaddr, &item.op);
+		bool ok = eval_lifted_op_into_state_ex(analysis, fcn, &st, &item, pc_bits, true);
+		if (item.valid) {
+			rz_analysis_op_fini(&item.op);
+		}
+		if (!ok) {
+			rz_il_abs_state_free(st);
+			return;
+		}
+	}
+	save_callee_saved_consts(analysis, fcn, st, pc_bits, inv_out);
+	rz_il_abs_state_free(st);
+	if (inv_out->count == 0) {
+		return;
+	}
+
+	/* Verify none of the candidate callee-saved registers are written in any non-entry, non-exit BB */
+	size_t scanned_ops = 0;
+	rz_pvector_foreach (fcn->bbs, it) {
+		if (inv_out->count == 0 || rz_interrupt_is_breaked(analysis->intr)) {
+			break;
+		}
+		const RzAnalysisBlock *b = *it;
+		if (!b || b == entry_bb || !b->ninstr || bb_is_leaf_exit(analysis, fcn, b)) {
+			continue;
+		}
+		for (int i = 0; i < b->ninstr && inv_out->count > 0; i++) {
+			if (++scanned_ops > CFG_REPAIR_MAX_INV_OPS || rz_interrupt_is_breaked(analysis->intr)) {
+				inv_out->count = 0;
+				return;
+			}
+			ut64 iaddr = rz_analysis_block_get_op_addr((RzAnalysisBlock *)b, i);
+			if (iaddr == UT64_MAX) {
+				inv_out->count = 0;
+				return;
+			}
+			RzAnalysisOp op = { 0 };
+			if (!lift_insn_at(analysis, iaddr, &op)) {
+				inv_out->count = 0;
+				return;
+			}
+			ut32 otype = op.type & RZ_ANALYSIS_OP_TYPE_MASK;
+			if (otype == RZ_ANALYSIS_OP_TYPE_CALL || otype == RZ_ANALYSIS_OP_TYPE_UCALL ||
+				otype == RZ_ANALYSIS_OP_TYPE_RCALL || otype == RZ_ANALYSIS_OP_TYPE_ICALL ||
+				otype == RZ_ANALYSIS_OP_TYPE_IRCALL || otype == RZ_ANALYSIS_OP_TYPE_CCALL ||
+				otype == RZ_ANALYSIS_OP_TYPE_UCCALL) {
+				/* ABI callee-saved registers survive function calls */
+				rz_analysis_op_fini(&op);
+				continue;
+			}
+			if (otype == RZ_ANALYSIS_OP_TYPE_SWI || otype == RZ_ANALYSIS_OP_TYPE_TRAP || !op.il_op) {
+				rz_analysis_op_fini(&op);
+				inv_out->count = 0;
+				return;
+			}
+			if (op.il_op->code == RZ_IL_OP_EMPTY) {
+				if (otype == RZ_ANALYSIS_OP_TYPE_NOP) {
+					rz_analysis_op_fini(&op);
+					continue;
+				}
+				/* Unlifted setcc writes only a single 8-bit GPR */
+				bool handled_setcc = false;
+				if (otype == RZ_ANALYSIS_OP_TYPE_CMOV && analysis->reg) {
+					ut8 buf[CFG_REPAIR_MAX_INSN_BYTES] = { 0 };
+					int nread = analysis->iob.nread_at
+						? analysis->iob.nread_at(analysis->iob.io, iaddr, buf, sizeof(buf))
+						: (analysis->iob.read_at && analysis->iob.read_at(analysis->iob.io, iaddr, buf, sizeof(buf)) ? (int)sizeof(buf) : 0);
+					if (nread > 0) {
+						RzAnalysisOp vop = { 0 };
+						rz_analysis_op_init(&vop);
+						int sz = rz_analysis_op(analysis, &vop, iaddr, buf, nread, RZ_ANALYSIS_OP_MASK_VAL);
+						if (sz > 0 && vop.dst && !vop.dst->memref && vop.dst->reg && vop.dst->reg->name &&
+							vop.dst->reg->size == 8) {
+							RzRegItem *ri = rz_reg_get(analysis->reg, vop.dst->reg->name, RZ_REG_TYPE_GPR);
+							RzRegItem *parent = ri ? rz_reg_get_at(analysis->reg, RZ_REG_TYPE_GPR, (int)pc_bits, BITS2BYTES(ri->offset)) : NULL;
+							if (parent && parent->name) {
+								inv_remove_reg(inv_out, parent->name);
+								handled_setcc = true;
+							}
+						}
+						rz_analysis_op_fini(&vop);
+					}
+				}
+				rz_analysis_op_fini(&op);
+				if (!handled_setcc) {
+					inv_out->count = 0;
+					return;
+				}
+				continue;
+			}
+			effect_prune_written_invs(op.il_op, inv_out, 0);
+			rz_analysis_op_fini(&op);
+		}
+	}
+}
+
+static bool eval_ops_range_into_state_ex(RzAnalysis *analysis, RZ_NULLABLE const RzAnalysisFunction *fcn,
+	RzILAbsState **st_ptr, const RzVector /*<CfgRepairLiftedInsn>*/ *ops, size_t start_idx,
+	size_t end_idx, ut32 pc_bits, bool preserve_callee_saved) {
 	for (size_t i = start_idx; i < end_idx; i++) {
 		if (rz_interrupt_is_breaked(analysis->intr)) {
 			return false;
 		}
 		const CfgRepairLiftedInsn *li = rz_vector_index_ptr((RzVector *)ops, i);
-		if (li && !eval_lifted_op_into_state(analysis, st_ptr, li, pc_bits)) {
+		if (li && !eval_lifted_op_into_state_ex(analysis, fcn, st_ptr, li, pc_bits, preserve_callee_saved)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool eval_bb_prefix_into_state_ex(RzAnalysis *analysis, RZ_NULLABLE const RzAnalysisFunction *fcn,
+	RzILAbsState **st_ptr, const RzAnalysisBlock *bb, ut64 stop_addr, ut32 pc_bits, ut32 max_win,
+	bool preserve_callee_saved) {
+	int end_idx = bb->ninstr;
+	if (stop_addr != UT64_MAX && end_idx > 0 &&
+		rz_analysis_block_get_op_addr((RzAnalysisBlock *)bb, end_idx - 1) == stop_addr) {
+		end_idx--;
+	}
+	int start_idx = end_idx > (int)max_win ? (end_idx - (int)max_win) : 0;
+
+	for (int i = start_idx; i < end_idx; i++) {
+		if (rz_interrupt_is_breaked(analysis->intr)) {
+			return false;
+		}
+		ut64 iaddr = rz_analysis_block_get_op_addr((RzAnalysisBlock *)bb, i);
+		if (iaddr == UT64_MAX) {
+			break;
+		}
+		CfgRepairLiftedInsn item = { 0 };
+		item.valid = lift_insn_at(analysis, iaddr, &item.op);
+		bool ok = eval_lifted_op_into_state_ex(analysis, fcn, st_ptr, &item, pc_bits, preserve_callee_saved);
+		if (item.valid) {
+			rz_analysis_op_fini(&item.op);
+		}
+		if (!ok) {
 			return false;
 		}
 	}
@@ -847,7 +1228,8 @@ static bool eval_ops_range_into_state(RzAnalysis *analysis, RzILAbsState **st_pt
 }
 
 static bool eval_single_pred_chain_into_state(RzAnalysis *analysis, const RzAnalysisFunction *fcn,
-	const RzAnalysisBlock *pred, RzILAbsState **st_ptr, ut32 pc_bits, ut32 max_win) {
+	const RzAnalysisBlock *pred, RzILAbsState **st_ptr, ut32 pc_bits, ut32 max_win,
+	bool preserve_callee_saved) {
 	/* Walk back up to 3 single-predecessor ancestors so callee-saved table bases
 	 * (e.g. r14/r12 set in entry or earlier block) propagate into chained indirect branches. */
 	const RzAnalysisBlock *chain[4];
@@ -901,40 +1283,46 @@ static bool eval_single_pred_chain_into_state(RzAnalysis *analysis, const RzAnal
 		cur = only_pred;
 	}
 	for (size_t idx = depth; idx > 0; idx--) {
-		if (!eval_bb_prefix_into_state(analysis, st_ptr, chain[idx - 1], UT64_MAX, pc_bits, max_win)) {
+		if (!eval_bb_prefix_into_state_ex(analysis, fcn, st_ptr, chain[idx - 1], UT64_MAX, pc_bits, max_win, preserve_callee_saved)) {
 			return false;
 		}
 	}
 	return true;
 }
 
-static bool eval_binary_select_branch(RzAnalysis *analysis, const RzAnalysisFunction *fcn,
-	RZ_NULLABLE const RzAnalysisBlock *pred, const RzVector /*<CfgRepairLiftedInsn>*/ *bb_ops,
-	size_t sel_idx, bool is_setcc, RZ_NULLABLE const char *setcc_reg, bool merge_low8,
-	int dir, const RzAnalysisOp *eval_term, ut32 pc_bits, ut32 max_win, ut64 *target_out) {
+static bool eval_multi_select_path(RzAnalysis *analysis, const RzAnalysisFunction *fcn,
+	RZ_NULLABLE const RzAnalysisBlock *pred, RZ_NULLABLE const CfgRepairFcnInvariants *inv,
+	const RzVector /*<CfgRepairLiftedInsn>*/ *bb_ops,
+	const CfgRepairSelectOp *sels, size_t n_sels, ut32 dir_mask,
+	const RzAnalysisOp *eval_term, ut32 pc_bits, ut32 max_win, ut64 *target_out) {
 	RzILAbsState *st = new_seeded_state(analysis, pc_bits);
 	if (!st) {
 		return false;
 	}
-	bool ok = true;
-	if (pred) {
-		ok = eval_single_pred_chain_into_state(analysis, fcn, pred, &st, pc_bits, max_win);
+	bool preserve_cs = inv != NULL;
+	bool ok = seed_invariants_into_state(st, inv);
+	if (ok && pred) {
+		ok = eval_single_pred_chain_into_state(analysis, fcn, pred, &st, pc_bits, max_win, preserve_cs);
 	}
-	if (ok) {
-		ok = eval_ops_range_into_state(analysis, &st, bb_ops, 0, sel_idx, pc_bits);
-	}
-	if (ok) {
-		const CfgRepairLiftedInsn *sel = rz_vector_index_ptr((RzVector *)bb_ops, sel_idx);
+	size_t cursor = 0;
+	for (size_t si = 0; ok && si < n_sels; si++) {
+		const CfgRepairSelectOp *so = &sels[si];
+		ok = eval_ops_range_into_state_ex(analysis, fcn, &st, bb_ops, cursor, so->idx, pc_bits, preserve_cs);
+		if (!ok) {
+			break;
+		}
+		int dir = (dir_mask >> si) & 1;
+		const CfgRepairLiftedInsn *sel = rz_vector_index_ptr((RzVector *)bb_ops, so->idx);
 		if (!sel || !sel->op.il_op) {
 			ok = false;
-		} else if (!is_setcc) {
+		} else if (!so->is_setcc) {
 			RzILOpEffect *chosen = dir ? sel->op.il_op->op.branch.true_eff : sel->op.il_op->op.branch.false_eff;
 			RzILAbsStepResult sstep = { 0 };
 			ok = rz_il_abs_state_eval_effect(st, chosen, &sstep) && !sstep.unmodeled;
-		} else if (setcc_reg) {
+		} else if (so->reg[0]) {
 			RzILAbsVal v;
-			if (merge_low8) {
-				const RzILAbsVal *cur = rz_il_abs_state_get_global(st, setcc_reg);
+			if (so->merge_low8) {
+				const RzILAbsVal *cur = rz_il_abs_state_get_global(st, so->reg);
 				ut64 old_zeros = 0;
 				ut64 old_ones = 0;
 				if (cur && cur->kind == RZ_IL_ABS_KNOWN_BITS && cur->width == pc_bits) {
@@ -949,13 +1337,14 @@ static bool eval_binary_select_branch(RzAnalysis *analysis, const RzAnalysisFunc
 			} else {
 				rz_il_abs_val_init_const(&v, pc_bits, dir ? 1ULL : 0ULL);
 			}
-			ok = rz_il_abs_state_set_global(st, setcc_reg, &v);
+			ok = rz_il_abs_state_set_global(st, so->reg, &v);
 		} else {
 			ok = false;
 		}
+		cursor = so->idx + 1;
 	}
 	if (ok) {
-		ok = eval_ops_range_into_state(analysis, &st, bb_ops, sel_idx + 1, rz_vector_len(bb_ops), pc_bits);
+		ok = eval_ops_range_into_state_ex(analysis, fcn, &st, bb_ops, cursor, rz_vector_len(bb_ops), pc_bits, preserve_cs);
 	}
 	RzILAbsStepResult step = { 0 };
 	if (ok) {
@@ -973,7 +1362,8 @@ static bool eval_binary_select_branch(RzAnalysis *analysis, const RzAnalysisFunc
 
 static bool try_resolve_binary_select_indirect(RzAnalysis *analysis, const RzAnalysisFunction *fcn,
 	const RzAnalysisBlock *bb, const RzAnalysisOp *term_op,
-	const RzAnalysisBlock *const *preds, size_t n_preds, ut32 pc_bits, ut32 max_win,
+	const RzAnalysisBlock *const *preds, size_t n_preds,
+	RZ_NULLABLE const CfgRepairFcnInvariants *inv, ut32 pc_bits, ut32 max_win,
 	RzVector /*<ut64>*/ *targets_out) {
 	RzVector /*<CfgRepairLiftedInsn>*/ bb_ops;
 	rz_vector_init(&bb_ops, sizeof(CfgRepairLiftedInsn), cfg_repair_lifted_insn_fini, NULL);
@@ -993,58 +1383,274 @@ static bool try_resolve_binary_select_indirect(RzAnalysis *analysis, const RzAna
 		eval_term = &term_lifted;
 	}
 
-	/* Locate the last binary-select op (cmovcc/setcc) in bb_ops */
+	/* Collect up to CFG_REPAIR_MAX_SELECTS binary-select ops (cmovcc/setcc) near the end of bb_ops */
 	size_t n_ops = rz_vector_len(&bb_ops);
-	size_t sel_idx = n_ops;
-	bool is_setcc = false;
-	char setcc_reg[32] = { 0 };
-	bool merge_low8 = false;
-	for (size_t i = n_ops; i > 0; i--) {
+	CfgRepairSelectOp rev_sels[CFG_REPAIR_MAX_SELECTS];
+	size_t n_rev = 0;
+	for (size_t i = n_ops; i > 0 && n_rev < CFG_REPAIR_MAX_SELECTS; i--) {
 		const CfgRepairLiftedInsn *li = rz_vector_index_ptr(&bb_ops, i - 1);
-		if (li && is_binary_select_insn(analysis, &li->op, pc_bits, &is_setcc, setcc_reg, sizeof(setcc_reg), &merge_low8)) {
-			sel_idx = i - 1;
-			break;
+		CfgRepairSelectOp cand = { 0 };
+		if (li && is_binary_select_insn(analysis, &li->op, pc_bits, &cand.is_setcc, cand.reg, sizeof(cand.reg), &cand.merge_low8)) {
+			cand.idx = i - 1;
+			rev_sels[n_rev++] = cand;
 		}
 	}
-	if (sel_idx >= n_ops) {
+	if (n_rev == 0) {
 		goto beach;
 	}
 
-	if (n_preds == 0) {
-		ut64 t0 = UT64_MAX, t1 = UT64_MAX;
-		if (!eval_binary_select_branch(analysis, fcn, NULL, &bb_ops, sel_idx, is_setcc, setcc_reg, merge_low8, 0, eval_term, pc_bits, max_win, &t0) ||
-			!eval_binary_select_branch(analysis, fcn, NULL, &bb_ops, sel_idx, is_setcc, setcc_reg, merge_low8, 1, eval_term, pc_bits, max_win, &t1)) {
-			goto beach;
+	/* Try k = 1 (last select, 2 paths), then k = 2 (4 paths), then k = 3 (8 paths) */
+	for (size_t k = 1; k <= n_rev && !resolved; k++) {
+		CfgRepairSelectOp sels[CFG_REPAIR_MAX_SELECTS];
+		for (size_t j = 0; j < k; j++) {
+			sels[j] = rev_sels[k - 1 - j]; /* ascending op order */
 		}
-		if (!vec_add_unique_u64(&found, t0) || !vec_add_unique_u64(&found, t1)) {
-			goto beach;
-		}
-	} else {
-		for (size_t pi = 0; pi < n_preds; pi++) {
-			ut64 t0 = UT64_MAX, t1 = UT64_MAX;
-			if (!eval_binary_select_branch(analysis, fcn, preds[pi], &bb_ops, sel_idx, is_setcc, setcc_reg, merge_low8, 0, eval_term, pc_bits, max_win, &t0) ||
-				!eval_binary_select_branch(analysis, fcn, preds[pi], &bb_ops, sel_idx, is_setcc, setcc_reg, merge_low8, 1, eval_term, pc_bits, max_win, &t1)) {
-				goto beach;
+		ut32 n_combos = 1U << k;
+		rz_vector_clear(&found);
+		bool ok_k = true;
+		if (n_preds == 0) {
+			for (ut32 mask = 0; ok_k && mask < n_combos; mask++) {
+				ut64 t = UT64_MAX;
+				if (!eval_multi_select_path(analysis, fcn, NULL, inv, &bb_ops, sels, k, mask, eval_term, pc_bits, max_win, &t)) {
+					ok_k = false;
+				} else if (rz_vector_len(&found) >= CFG_REPAIR_MAX_TARGETS || !vec_add_unique_u64(&found, t)) {
+					ok_k = false;
+				}
 			}
-			if (rz_vector_len(&found) >= CFG_REPAIR_MAX_TARGETS || !vec_add_unique_u64(&found, t0) ||
-				rz_vector_len(&found) >= CFG_REPAIR_MAX_TARGETS || !vec_add_unique_u64(&found, t1)) {
-				goto beach;
+		} else {
+			for (size_t pi = 0; ok_k && pi < n_preds; pi++) {
+				for (ut32 mask = 0; ok_k && mask < n_combos; mask++) {
+					ut64 t = UT64_MAX;
+					if (!eval_multi_select_path(analysis, fcn, preds[pi], inv, &bb_ops, sels, k, mask, eval_term, pc_bits, max_win, &t)) {
+						ok_k = false;
+					} else if (rz_vector_len(&found) >= CFG_REPAIR_MAX_TARGETS || !vec_add_unique_u64(&found, t)) {
+						ok_k = false;
+					}
+				}
 			}
 		}
-	}
-
-	if (rz_vector_len(&found) > 0) {
-		ut64 *t;
-		resolved = true;
-		rz_vector_foreach (&found, t) {
-			if (!rz_vector_push(targets_out, t)) {
-				resolved = false;
-				break;
+		if (ok_k && rz_vector_len(&found) > 0) {
+			ut64 *t;
+			resolved = true;
+			rz_vector_foreach (&found, t) {
+				if (!rz_vector_push(targets_out, t)) {
+					resolved = false;
+					break;
+				}
 			}
 		}
 	}
 
 beach:
+	rz_vector_fini(&found);
+	rz_analysis_op_fini(&term_lifted);
+	rz_vector_fini(&bb_ops);
+	return resolved;
+}
+
+static ut32 popcount_u64(ut64 x) {
+	ut32 c = 0;
+	while (x) {
+		x &= x - 1;
+		c++;
+	}
+	return c;
+}
+
+static void record_effect_small_domains(const RzAnalysis *analysis, const RzILAbsState *st,
+	const RzILOpEffect *eff, size_t op_idx, CfgRepairSmallDomainCand *cands, size_t *n_cands, int depth) {
+	if (!eff || !st || depth > 16) {
+		return;
+	}
+	switch (eff->code) {
+	case RZ_IL_OP_SET: {
+		if (eff->op.set.is_local || !eff->op.set.v) {
+			return;
+		}
+		if (analysis->reg) {
+			RzRegItem *ri = rz_reg_get(analysis->reg, eff->op.set.v, RZ_REG_TYPE_GPR);
+			if (!ri) {
+				return;
+			}
+			const char *sp = rz_reg_get_name(analysis->reg, RZ_REG_NAME_SP);
+			const char *pc = rz_reg_get_name(analysis->reg, RZ_REG_NAME_PC);
+			if ((sp && RZ_STR_EQ(eff->op.set.v, sp)) || (pc && RZ_STR_EQ(eff->op.set.v, pc))) {
+				return;
+			}
+		}
+		const RzILAbsVal *val = rz_il_abs_state_get_global(st, eff->op.set.v);
+		if (!val || val->kind != RZ_IL_ABS_KNOWN_BITS || val->width == 0 || val->width > 64) {
+			return;
+		}
+		ut64 wmask = val->width == 64 ? UT64_MAX : ((1ULL << val->width) - 1ULL);
+		ut64 unk = (~(val->data.bits.zeros | val->data.bits.ones)) & wmask;
+		ut32 n_unk = popcount_u64(unk);
+		if (n_unk < 1 || n_unk > CFG_REPAIR_MAX_DOMAIN_UNK_BITS) {
+			return;
+		}
+		CfgRepairSmallDomainCand cand = { 0 };
+		cand.op_idx = op_idx;
+		rz_str_ncpy(cand.reg, eff->op.set.v, sizeof(cand.reg));
+		cand.width = val->width;
+		cand.zeros = val->data.bits.zeros & wmask;
+		cand.ones = val->data.bits.ones & wmask;
+		cand.unk_bits = n_unk;
+		if (*n_cands < CFG_REPAIR_MAX_DOMAIN_CANDS) {
+			cands[(*n_cands)++] = cand;
+		} else {
+			memmove(cands, cands + 1, (CFG_REPAIR_MAX_DOMAIN_CANDS - 1) * sizeof(*cands));
+			cands[CFG_REPAIR_MAX_DOMAIN_CANDS - 1] = cand;
+		}
+		break;
+	}
+	case RZ_IL_OP_SEQ:
+		record_effect_small_domains(analysis, st, eff->op.seq.x, op_idx, cands, n_cands, depth + 1);
+		record_effect_small_domains(analysis, st, eff->op.seq.y, op_idx, cands, n_cands, depth + 1);
+		break;
+	default:
+		break;
+	}
+}
+
+/* Strategy 4: Soundly enumerate a GPR whose known-bits mask has <= 5 unknown bits (<= 32 values),
+ * e.g. masked switch indices followed by MBA/opaque-zero arithmetic such as
+ * ((edx >> 29) & 3) + C1 + C2 where C1 + C2 == 0 mod 2^32. */
+static bool try_resolve_small_domain_indirect(RzAnalysis *analysis, const RzAnalysisFunction *fcn,
+	const RzAnalysisBlock *bb, const RzAnalysisOp *term_op,
+	RZ_NULLABLE const RzAnalysisBlock *pred, RZ_NULLABLE const CfgRepairFcnInvariants *inv,
+	ut32 pc_bits, ut32 max_win, RzVector /*<ut64>*/ *targets_out) {
+	RzVector /*<CfgRepairLiftedInsn>*/ bb_ops;
+	rz_vector_init(&bb_ops, sizeof(CfgRepairLiftedInsn), cfg_repair_lifted_insn_fini, NULL);
+	RzAnalysisOp term_lifted = { 0 };
+	const RzAnalysisOp *eval_term = term_op;
+	RzILAbsState *st = NULL;
+	RzVector /*<ut64>*/ found;
+	rz_vector_init(&found, sizeof(ut64), NULL, NULL);
+	bool resolved = false;
+	bool preserve_cs = inv != NULL;
+
+	if (!lift_bb_prefix_ops(analysis, bb, term_op->addr, max_win, &bb_ops)) {
+		goto beach;
+	}
+	if (!term_op->il_op) {
+		if (!lift_insn_at(analysis, term_op->addr, &term_lifted) || !term_lifted.il_op) {
+			goto beach;
+		}
+		eval_term = &term_lifted;
+	}
+
+	st = new_seeded_state(analysis, pc_bits);
+	if (!st || !seed_invariants_into_state(st, inv)) {
+		goto beach;
+	}
+	if (pred && !eval_single_pred_chain_into_state(analysis, fcn, pred, &st, pc_bits, max_win, preserve_cs)) {
+		goto beach;
+	}
+
+	CfgRepairSmallDomainCand cands[CFG_REPAIR_MAX_DOMAIN_CANDS];
+	size_t n_cands = 0;
+	size_t n_ops = rz_vector_len(&bb_ops);
+	for (size_t i = 0; i < n_ops; i++) {
+		if (rz_interrupt_is_breaked(analysis->intr)) {
+			goto beach;
+		}
+		const CfgRepairLiftedInsn *li = rz_vector_index_ptr(&bb_ops, i);
+		if (!li || !eval_lifted_op_into_state_ex(analysis, fcn, &st, li, pc_bits, preserve_cs)) {
+			goto beach;
+		}
+		if (li->valid && li->op.il_op) {
+			record_effect_small_domains(analysis, st, li->op.il_op, i, cands, &n_cands, 0);
+		}
+	}
+	rz_il_abs_state_free(st);
+	st = NULL;
+
+	for (size_t ci = n_cands; ci > 0 && !resolved; ci--) {
+		const CfgRepairSmallDomainCand *cand = &cands[ci - 1];
+		ut64 wmask = cand->width == 64 ? UT64_MAX : ((1ULL << cand->width) - 1ULL);
+		ut64 unk = (~(cand->zeros | cand->ones)) & wmask;
+		ut32 bit_pos[CFG_REPAIR_MAX_DOMAIN_UNK_BITS];
+		ut32 nb = 0;
+		for (ut32 b = 0; b < cand->width && nb < CFG_REPAIR_MAX_DOMAIN_UNK_BITS; b++) {
+			if ((unk >> b) & 1ULL) {
+				bit_pos[nb++] = b;
+			}
+		}
+		if (nb == 0 || nb != cand->unk_bits) {
+			continue;
+		}
+		RzILAbsState *base = new_seeded_state(analysis, pc_bits);
+		if (!base) {
+			continue;
+		}
+		bool ok_base = seed_invariants_into_state(base, inv);
+		if (ok_base && pred) {
+			ok_base = eval_single_pred_chain_into_state(analysis, fcn, pred, &base, pc_bits, max_win, preserve_cs);
+		}
+		if (ok_base) {
+			ok_base = eval_ops_range_into_state_ex(analysis, fcn, &base, &bb_ops, 0, cand->op_idx + 1, pc_bits, preserve_cs);
+		}
+		if (!ok_base) {
+			rz_il_abs_state_free(base);
+			continue;
+		}
+
+		ut32 n_vals = 1U << nb;
+		rz_vector_clear(&found);
+		bool all_ok = true;
+		for (ut32 m = 0; all_ok && m < n_vals; m++) {
+			if (rz_interrupt_is_breaked(analysis->intr)) {
+				all_ok = false;
+				break;
+			}
+			ut64 concrete = cand->ones;
+			for (ut32 j = 0; j < nb; j++) {
+				if ((m >> j) & 1U) {
+					concrete |= (1ULL << bit_pos[j]);
+				}
+			}
+			RzILAbsState *cur = rz_il_abs_state_clone(base);
+			if (!cur) {
+				all_ok = false;
+				break;
+			}
+			RzILAbsVal cv;
+			rz_il_abs_val_init_const(&cv, cand->width, concrete);
+			bool step_ok = rz_il_abs_state_set_global(cur, cand->reg, &cv);
+			if (step_ok) {
+				step_ok = eval_ops_range_into_state_ex(analysis, fcn, &cur, &bb_ops, cand->op_idx + 1, n_ops, pc_bits, preserve_cs);
+			}
+			RzILAbsStepResult step = { 0 };
+			if (step_ok) {
+				step_ok = eval_term_op_in_state(analysis, cur, eval_term, &step);
+			}
+			rz_il_abs_state_free(cur);
+			if (!step_ok || step.unmodeled || !step.has_jmp || !step.jmp_is_const ||
+				step.jmp_target == eval_term->addr ||
+				!rz_analysis_cfg_repair_is_valid_target(analysis, step.jmp_target)) {
+				all_ok = false;
+				break;
+			}
+			if (rz_vector_len(&found) >= CFG_REPAIR_MAX_ENUM_CASES || !vec_add_unique_u64(&found, step.jmp_target)) {
+				all_ok = false;
+				break;
+			}
+		}
+		rz_il_abs_state_free(base);
+		if (all_ok && rz_vector_len(&found) > 0) {
+			ut64 *t;
+			resolved = true;
+			rz_vector_foreach (&found, t) {
+				if (!rz_vector_push(targets_out, t)) {
+					resolved = false;
+					break;
+				}
+			}
+		}
+	}
+
+beach:
+	rz_il_abs_state_free(st);
 	rz_vector_fini(&found);
 	rz_analysis_op_fini(&term_lifted);
 	rz_vector_fini(&bb_ops);
@@ -1071,9 +1677,13 @@ RZ_API bool rz_analysis_cfg_repair_resolve_indirect(RZ_NONNULL RzAnalysis *analy
 		max_win = CFG_REPAIR_MAX_WINDOW;
 	}
 	/* For function entry blocks (or blocks shared across functions), only intra-block
-	 * binary-select recovery with zero predecessor assumptions is sound. */
+	 * binary-select / small-domain recovery with zero predecessor assumptions is sound. */
 	if (bb->addr == fcn->addr || (bb->fcns && rz_list_length(bb->fcns) > 1)) {
-		return try_resolve_binary_select_indirect(analysis, fcn, bb, term_op, NULL, 0, pc_bits, max_win, targets_out);
+		CfgRepairFcnInvariants empty_inv = { 0 };
+		if (try_resolve_binary_select_indirect(analysis, fcn, bb, term_op, NULL, 0, &empty_inv, pc_bits, max_win, targets_out)) {
+			return true;
+		}
+		return try_resolve_small_domain_indirect(analysis, fcn, bb, term_op, NULL, &empty_inv, pc_bits, max_win, targets_out);
 	}
 
 	/* Collect immediate predecessors of bb in fcn, including switch edges and self-loops */
@@ -1114,7 +1724,12 @@ RZ_API bool rz_analysis_cfg_repair_resolve_indirect(RZ_NONNULL RzAnalysis *analy
 		preds[n_preds++] = cand;
 	}
 	if (has_self_loop || n_preds == 0 || too_many_preds) {
-		return try_resolve_binary_select_indirect(analysis, fcn, bb, term_op, NULL, 0, pc_bits, max_win, targets_out);
+		CfgRepairFcnInvariants inv = { 0 };
+		collect_fcn_invariants(analysis, fcn, pc_bits, max_win, &inv);
+		if (try_resolve_binary_select_indirect(analysis, fcn, bb, term_op, NULL, 0, &inv, pc_bits, max_win, targets_out)) {
+			return true;
+		}
+		return try_resolve_small_domain_indirect(analysis, fcn, bb, term_op, NULL, &inv, pc_bits, max_win, targets_out);
 	}
 
 	/* Strategy 1: Every immediate predecessor path proves a concrete executable target */
@@ -1198,11 +1813,28 @@ RZ_API bool rz_analysis_cfg_repair_resolve_indirect(RZ_NONNULL RzAnalysis *analy
 		}
 	}
 	/* Strategy 3: Binary-select (cmovcc/setcc) RO-table indirect branch */
-	if (try_resolve_binary_select_indirect(analysis, fcn, bb, term_op, preds, n_preds, pc_bits, max_win, targets_out)) {
+	if (try_resolve_binary_select_indirect(analysis, fcn, bb, term_op, preds, n_preds, NULL, pc_bits, max_win, targets_out)) {
 		return true;
 	}
-	/* Also allow intra-block binary-select with zero predecessor assumptions if predecessors are complex */
-	if (try_resolve_binary_select_indirect(analysis, fcn, bb, term_op, NULL, 0, pc_bits, max_win, targets_out)) {
+	if (try_resolve_binary_select_indirect(analysis, fcn, bb, term_op, NULL, 0, NULL, pc_bits, max_win, targets_out)) {
+		return true;
+	}
+	/* Strategy 4 (fast intra-block): Known-bits small-domain enumeration */
+	if (try_resolve_small_domain_indirect(analysis, fcn, bb, term_op, n_preds == 1 ? preds[0] : NULL, NULL, pc_bits, max_win, targets_out)) {
+		return true;
+	}
+
+	/* Lazy fallback with proven function-invariant callee-saved entry constants (surviving
+	 * multi-predecessor merges and ABI function calls). */
+	CfgRepairFcnInvariants inv = { 0 };
+	collect_fcn_invariants(analysis, fcn, pc_bits, max_win, &inv);
+	if (try_resolve_binary_select_indirect(analysis, fcn, bb, term_op, preds, n_preds, &inv, pc_bits, max_win, targets_out)) {
+		return true;
+	}
+	if (try_resolve_binary_select_indirect(analysis, fcn, bb, term_op, NULL, 0, &inv, pc_bits, max_win, targets_out)) {
+		return true;
+	}
+	if (try_resolve_small_domain_indirect(analysis, fcn, bb, term_op, n_preds == 1 ? preds[0] : NULL, &inv, pc_bits, max_win, targets_out)) {
 		return true;
 	}
 	return false;
