@@ -192,4 +192,15 @@ RZ_IPI ut64 rz_analysis_block_next_addr(RZ_NONNULL RzAnalysis *analysis, ut64 ad
 RZ_IPI bool rz_analysis_rtti_delphi_recover(RZ_NONNULL RzAnalysis *analysis);
 RZ_IPI int rz_analysis_cc_arg_index(RZ_NONNULL RzAnalysis *analysis, RZ_NULLABLE const char *cc, RZ_NULLABLE const char *regname);
 
+typedef struct cfg_repair_fcn_invariants_t CfgRepairFcnInvariants;
+RZ_IPI RZ_OWN CfgRepairFcnInvariants *rz_analysis_cfg_repair_invariants_new(void);
+RZ_IPI void rz_analysis_cfg_repair_invariants_free(RZ_NULLABLE CfgRepairFcnInvariants *inv);
+RZ_IPI bool rz_analysis_cfg_repair_resolve_indirect_intrablock(RZ_NONNULL RzAnalysis *analysis,
+	RZ_NONNULL const RzAnalysisFunction *fcn, RZ_NONNULL const RzAnalysisBlock *bb,
+	RZ_NONNULL const RzAnalysisOp *term_op, RZ_OUT RZ_NONNULL RzVector /*<ut64>*/ *targets_out);
+RZ_IPI bool rz_analysis_cfg_repair_resolve_indirect_cached(RZ_NONNULL RzAnalysis *analysis,
+	RZ_NONNULL const RzAnalysisFunction *fcn, RZ_NONNULL const RzAnalysisBlock *bb,
+	RZ_NONNULL const RzAnalysisOp *term_op, RZ_INOUT RZ_NULLABLE CfgRepairFcnInvariants *inv_cache,
+	RZ_OUT RZ_NONNULL RzVector /*<ut64>*/ *targets_out);
+
 #endif // RZ_ANALYSIS_PRIVATE_H
