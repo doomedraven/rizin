@@ -190,12 +190,13 @@ static RzStructuredData *te_structure(RzBinFile *bf) {
 }
 
 static bool check_buffer(RzBuffer *b) {
-	ut64 sz = b ? rz_buf_size(b) : 0;
-	if (sz == UT64_MAX || sz < sizeof(TE_image_file_header)) {
+	ut64 sz = rz_buf_size(b);
+	if (sz < sizeof(TE_image_file_header) || sz == UT64_MAX) {
 		return false;
 	}
-	ut8 buf[2];
-	return rz_buf_read_at(b, 0, buf, 2) == 2 && !memcmp(buf, "\x56\x5a", 2);
+	ut8 buf[2] = { 0 };
+	rz_buf_read_at(b, 0, buf, sizeof(buf));
+	return !memcmp(buf, "\x56\x5a", sizeof(buf));
 }
 
 RzBinPlugin rz_bin_plugin_te = {

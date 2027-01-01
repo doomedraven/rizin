@@ -12,7 +12,10 @@
 #include "te.h"
 
 ut64 rz_bin_te_get_stripped_delta(struct rz_bin_te_obj_t *bin) {
-	if (bin && bin->header && bin->header->StrippedSize >= sizeof(TE_image_file_header)) {
+	if (bin && bin->header) {
+		if (bin->header->StrippedSize < sizeof(TE_image_file_header)) {
+			return 0LL;
+		}
 		return bin->header->StrippedSize - sizeof(TE_image_file_header);
 	}
 	return 0LL;
@@ -90,9 +93,6 @@ static int rz_bin_te_init_hdr(struct rz_bin_te_obj_t *bin) {
 ut64 rz_bin_te_get_main_paddr(struct rz_bin_te_obj_t *bin) {
 	ut64 addr = 0LL;
 	ut8 buf[512] = { 0 };
-	if (!bin) {
-		return 0LL;
-	}
 	RzBinAddr *entry = rz_bin_te_get_entrypoint(bin);
 	if (!entry) {
 		return 0LL;
@@ -134,8 +134,7 @@ static TE_DWord rz_bin_te_vaddr_to_paddr(struct rz_bin_te_obj_t *bin, TE_DWord v
 
 static int rz_bin_te_init_sections(struct rz_bin_te_obj_t *bin) {
 	size_t sections_size = sizeof(TE_image_section_header) * (size_t)bin->header->NumberOfSections;
-	if (bin->size < sizeof(TE_image_file_header) ||
-		sections_size > bin->size - sizeof(TE_image_file_header)) {
+	if (sections_size > bin->size - sizeof(TE_image_file_header)) {
 		RZ_LOG_ERROR("Invalid TE NumberOfSections value\n");
 		return false;
 	}
