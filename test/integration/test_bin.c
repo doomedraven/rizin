@@ -3071,12 +3071,16 @@ bool test_rz_bin_golang_buildinfo_large_and_elf_fallback(void) {
 	// Part 1: ELF fallback when .go.buildinfo is renamed to a generic *data* section.
 	size_t elf_sz = 0;
 	ut8 *elf = (ut8 *)rz_file_slurp("bins/golang/go-re-sample-linux-amd64-go121", &elf_sz);
-	mu_assert_notnull(elf, "slurp go-re-sample-linux-amd64-go121");
+	if (!elf) {
+		mu_fail("slurp go-re-sample-linux-amd64-go121");
+		return false;
+	}
 	const char *orig_sec = ".go.buildinfo";
 	const char *renamed_sec = ".data.customx";
+	const size_t orig_len = strlen(orig_sec);
 	bool renamed = false;
-	for (size_t i = 0; i + strlen(orig_sec) <= elf_sz; i++) {
-		if (!memcmp(elf + i, orig_sec, strlen(orig_sec) + 1)) {
+	for (size_t i = 0; i + orig_len + 1 <= elf_sz; i++) {
+		if (!memcmp(elf + i, orig_sec, orig_len + 1)) {
 			memcpy(elf + i, renamed_sec, strlen(renamed_sec));
 			renamed = true;
 		}
@@ -3100,7 +3104,11 @@ bool test_rz_bin_golang_buildinfo_large_and_elf_fallback(void) {
 	// Part 2: Go 1.18+ buildinfo settings exceeding legacy 4 KiB (0x1000) buffer.
 	size_t pe_sz = 0;
 	ut8 *pe = (ut8 *)rz_file_slurp("bins/golang/go-re-sample-windows-amd64-go121.exe", &pe_sz);
-	mu_assert_notnull(pe, "slurp go-re-sample-windows-amd64-go121.exe");
+	if (!pe) {
+		rz_bin_free(bin);
+		mu_fail("slurp go-re-sample-windows-amd64-go121.exe");
+		return false;
+	}
 	const size_t bi_off = 0x13ce00;
 	mu_assert_true(pe_sz > bi_off + 0x2000, "PE size sufficient for >4 KiB buildinfo");
 
@@ -3156,7 +3164,11 @@ bool test_rz_bin_golang_buildinfo_large_and_elf_fallback(void) {
 	// Part 3: Negative test — non-Go ELF must not be misclassified as Go.
 	size_t c_sz = 0;
 	ut8 *c_elf = (ut8 *)rz_file_slurp("bins/elf/analysis/pie", &c_sz);
-	mu_assert_notnull(c_elf, "slurp non-Go ELF");
+	if (!c_elf) {
+		rz_bin_free(bin);
+		mu_fail("slurp non-Go ELF");
+		return false;
+	}
 	buf = rz_buf_new_with_bytes(c_elf, c_sz);
 	free(c_elf);
 	opt.filename = "non-go-pie";

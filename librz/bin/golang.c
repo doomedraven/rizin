@@ -218,6 +218,9 @@ static void parse_go_build_info(RzBinFile *bf, GoBuildInfo *go_info, ut64 bi_pad
 			setting_offset = rz_read_ble64(tmp32 + 16 + ptr_size, big_endian);
 		}
 		go_info->version = go_string_from_table(bf, ptr_size, version_offset, big_endian, NULL);
+		if (!go_info->version) {
+			return;
+		}
 		go_info->settings = go_string_from_table(bf, ptr_size, setting_offset, big_endian, &setting_sz);
 	}
 
@@ -265,9 +268,16 @@ static ut64 scan_go_build_info(const ut8 *buf, ut64 len, void *user) {
 	return len;
 }
 
-static void find_go_build_info(RzBinFile *bf, GoBuildInfo *go_info, ut64 buf_off, ut64 size) {
-	struct scan_go_info_s ctx = { bf, go_info, buf_off };
-	rz_buf_fwd_scan(bf->buf, buf_off, size, scan_go_build_info, &ctx);
+static void find_go_build_info(RzBinFile *bf, GoBuildInfo *go_info, ut64 offset, ut64 size) {
+	const ut64 align = 16;
+	const ut64 skew = (align - (offset % align)) % align;
+	if (size < skew || size - skew < 32) {
+		return;
+	}
+	offset += skew;
+	size -= skew;
+	struct scan_go_info_s ctx = { bf, go_info, offset };
+	rz_buf_fwd_scan(bf->buf, offset, size, scan_go_build_info, &ctx);
 }
 
 /**
@@ -323,10 +333,14 @@ RZ_IPI RZ_OWN char *rz_bin_file_golang_compiler(RZ_NONNULL RzBinFile *bf) {
 	}
 	if (!is_pe && !go_info.version) {
 		// Fallback for stripped/merged ELF or Mach-O binaries lacking a dedicated go.buildinfo section.
+		// Go places buildinfo in writable data sections, so skip read-only sections such as .rodata.
 		scanned = 0;
 		rz_pvector_foreach (sections, it) {
 			section = *it;
 			if (!section || !section->name || section->is_segment || section->paddr < loadaddr || section->size < 32) {
+				continue;
+			}
+			if (!(section->perm & RZ_PERM_W)) {
 				continue;
 			}
 			if (strstr(section->name, "go_buildinfo") || strstr(section->name, "go.buildinfo")) {
@@ -349,6 +363,7 @@ RZ_IPI RZ_OWN char *rz_bin_file_golang_compiler(RZ_NONNULL RzBinFile *bf) {
 	rz_pvector_free(sections);
 
 	if (!go_info.version) {
+		RZ_FREE(go_info.settings);
 		return NULL;
 	} else if (go_info.settings) {
 		char *res = rz_str_newf("%s (%s)", go_info.version, go_info.settings);
