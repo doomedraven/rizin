@@ -349,7 +349,8 @@ static CfgRepairEmptyOpKind classify_empty_il_op(RzAnalysis *analysis, ut64 addr
 	}
 	RzAnalysisOp vop = { 0 };
 	rz_analysis_op_init(&vop);
-	int sz = rz_analysis_op(analysis, &vop, addr, buf, nread, RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_VAL);
+	int sz = rz_analysis_op(analysis, &vop, addr, buf, nread,
+		RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_VAL | RZ_ANALYSIS_OP_MASK_ACCESS);
 	CfgRepairEmptyOpKind kind = CFG_EMPTY_OP_UNKNOWN;
 	if (sz > 0) {
 		ut32 vtype = vop.type & RZ_ANALYSIS_OP_TYPE_MASK;
