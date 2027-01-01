@@ -2106,16 +2106,18 @@ RZ_API void rz_analysis_extract_rarg_cached(RZ_NONNULL RzAnalysis *analysis, RZ_
 		bool is_used_like_an_arg = is_used_like_arg_names(selfreg, opsregs, opdreg, op, analysis);
 		if (reg_set[i] == 1 && is_used_like_an_arg) {
 			RzAnalysisVar *selfvar = rz_analysis_function_get_reg_var_at(fcn, selfreg);
-			if (selfvar) {
+			if (selfvar && selfvar->origin.kind == RZ_ANALYSIS_VAR_ORIGIN_NONE) {
 				rz_analysis_var_set_access(selfvar, selfreg, op->addr, RZ_ANALYSIS_VAR_ACCESS_TYPE_READ, 0);
 				rz_meta_set_string(analysis, RZ_META_TYPE_VARTYPE, op->addr, selfvar->name);
 			}
 		} else if (reg_set[i] != 2 && is_used_like_an_arg) {
 			RzAnalysisVar *existing = rz_analysis_function_get_reg_var_at(fcn, selfreg);
 			RzAnalysisVar *newvar = NULL;
-			if (existing && existing->origin.kind == RZ_ANALYSIS_VAR_ORIGIN_NONE) {
-				newvar = existing;
-			} else if (!existing) {
+			if (existing) {
+				if (existing->origin.kind == RZ_ANALYSIS_VAR_ORIGIN_NONE) {
+					newvar = existing;
+				}
+			} else {
 				RzAnalysisVarStorage stor;
 				rz_analysis_var_storage_init_reg(&stor, selfreg);
 				newvar = rz_analysis_function_set_var(fcn, &stor, NULL, size, "self");
@@ -2123,8 +2125,10 @@ RZ_API void rz_analysis_extract_rarg_cached(RZ_NONNULL RzAnalysis *analysis, RZ_
 			if (newvar) {
 				rz_analysis_var_set_access(newvar, selfreg, op->addr, RZ_ANALYSIS_VAR_ACCESS_TYPE_READ, 0);
 				rz_meta_set_string(analysis, RZ_META_TYPE_VARTYPE, op->addr, newvar->name);
+				reg_set[i] = 1;
+			} else {
+				reg_set[i] = 2;
 			}
-			reg_set[i] = 1;
 		} else {
 			if (is_reg_in_src_names(selfreg, opsregs) || STR_EQUAL(opdreg, selfreg)) {
 				reg_set[i] = 2;
