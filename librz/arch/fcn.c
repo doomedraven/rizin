@@ -425,6 +425,7 @@ static bool is_delta_pointer_table(ReadAhead *ra, RzAnalysis *analysis, ut64 add
 	RzAnalysisValue cur_scr, cur_dst = { 0 };
 	read_ahead(ra, analysis, addr, buf, sizeof(buf));
 	bool isValid = false;
+	bool has_mem_mov = false;
 	for (i = 0; i + 8 < JMPTBL_LEA_SEARCH_SZ; i++) {
 		ut64 at = addr + i;
 		int left = JMPTBL_LEA_SEARCH_SZ - i;
@@ -438,17 +439,16 @@ static bool is_delta_pointer_table(ReadAhead *ra, RzAnalysis *analysis, ut64 add
 		} else if (is_delta_jmptbl_stop(aop->type)) {
 			break;
 		}
-		if (aop->type == RZ_ANALYSIS_OP_TYPE_MOV) {
+		if (aop->type == RZ_ANALYSIS_OP_TYPE_MOV && aop->src[0] && aop->src[0]->memref) {
+			has_mem_mov = true;
 			omov_aop = mov_aop;
 			mov_aop = *aop;
 			o_reg_dst = cur_dst.reg;
 			if (mov_aop.dst) {
 				cur_dst = *mov_aop.dst;
 			}
-			if (mov_aop.src[0]) {
-				cur_scr = *mov_aop.src[0];
-				reg_src = cur_scr.regdelta;
-			}
+			cur_scr = *mov_aop.src[0];
+			reg_src = cur_scr.regdelta;
 		}
 		if (aop->type == RZ_ANALYSIS_OP_TYPE_ADD) {
 			add_aop = *aop;
@@ -456,7 +456,7 @@ static bool is_delta_pointer_table(ReadAhead *ra, RzAnalysis *analysis, ut64 add
 		rz_analysis_op_fini(aop);
 		i += len - 1;
 	}
-	if (!isValid) {
+	if (!isValid || !has_mem_mov) {
 		return false;
 	}
 
@@ -2750,8 +2750,8 @@ static RzAnalysisBBEndCause run_basic_block_analysis(RzAnalysisTaskItem *item,
 				last_reg_mov_lea_val = op.val;
 				last_is_reg_mov_lea = true;
 			}
-			// skip mov reg, reg
-			if (analysis->opt.jmptbl && op.scale && op.ireg) {
+			// skip mov reg, reg and unscaled [base + idx*1] loads (scale 1 is not a table entry size)
+			if (analysis->opt.jmptbl && op.scale > 1 && op.ireg) {
 				movdisp = op.disp;
 				movscale = op.scale;
 				if (op.src[0] && op.src[0]->reg && op.src[0]->reg->name) {
