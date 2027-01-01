@@ -101,9 +101,6 @@ static void var_type_set_sign(RzAnalysis *analysis, RzAnalysisVar *var, bool sig
 }
 
 static bool var_type_can_refine(const RzTypeDB *typedb, RzType *a, RzType *b) {
-	if (a == b) {
-		return false;
-	}
 	// Access widths also produce defaults narrower than the target word.
 	// Signatures and format strings may refine these without widening the slot.
 	if (a->kind == RZ_TYPE_KIND_IDENTIFIER && a->identifier.name && !a->identifier.is_const &&
@@ -297,9 +294,9 @@ static void retype_callee_arg(RzAnalysis *analysis, const char *callee_name, boo
 		if (rz_type_is_default(typedb, type) || rz_type_atomic_is_void(typedb, type)) {
 			return;
 		}
-		// Keep an owned clone across both assignments: on a recursive call, type may
+		// Keep an owned shallow clone across both assignments: on a recursive call, type may
 		// borrow rvar->type and be freed by the first var_type_set_resolve_overlaps().
-		RzType *owned_type = rz_type_clone(type);
+		RzType *owned_type = rz_type_clone_shallow(type);
 		if (!owned_type) {
 			return;
 		}

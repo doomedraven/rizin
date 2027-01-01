@@ -1833,6 +1833,7 @@ static bool run_recursive_retype_case(const char *type_str) {
 	mu_assert_notnull(core, "rz_core_new");
 	rz_config_set(core->config, "asm.arch", "x86");
 	rz_config_set_i(core->config, "asm.bits", 64);
+	rz_config_set_b(core->config, "cfg.bigendian", false);
 	RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
 	rz_type_db_init(typedb, TEST_BUILD_TYPES_DIR, "x86", 64, "linux");
 	rz_core_analysis_cc_init_by_path(core, TEST_BUILD_TYPES_DIR, NULL);
@@ -1938,6 +1939,9 @@ static bool run_recursive_retype_case(const char *type_str) {
 static bool test_rz_core_analysis_type_match_recursive_retype_uaf(void) {
 	mu_assert_true(run_recursive_retype_case("void *"), "void * recursive retype");
 	mu_assert_true(run_recursive_retype_case("int32_t"), "int32_t recursive retype");
+	mu_assert_true(run_recursive_retype_case("int64_t"), "int64_t default recursive retype");
+	RzType invalid_kind = { .kind = (RzTypeKind)99 };
+	mu_assert_null(rz_type_clone_shallow(&invalid_kind), "unknown RzTypeKind returns NULL");
 	mu_end;
 }
 
