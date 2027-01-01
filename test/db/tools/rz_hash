@@ -1834,14 +1834,14 @@ EXPECT=<<EOF
 EOF
 RUN
 
-NAME=rz-hash -qqE/-D xxtea
+NAME=rz-hash -jE/-D xxtea
 FILE==
 CMDS=<<EOF
-!rz-hash -qqE xxtea -K 000102030405060708090a0b0c0d0e0f -s "Hello XXTEA Rizin!!!" | rz-ax -S
+!rz-hash -jE xxtea -K 000102030405060708090a0b0c0d0e0f -s "Hello XXTEA Rizin!!!"
 !rz-hash -D xxtea -K 000102030405060708090a0b0c0d0e0f -x 3e7b0fb83631fc3a54c3060726141d32071aca88
 EOF
 EXPECT=<<EOF
-3e7b0fb83631fc3a54c3060726141d32071aca88
+{"string":["from":0,"to":20,"name":"xxtea","value":"3e7b0fb83631fc3a54c3060726141d32071aca88"]}
 0x00000000-0x00000014 xxtea: Hello XXTEA Rizin!!!
 EOF
 RUN
