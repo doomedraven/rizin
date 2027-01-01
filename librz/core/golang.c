@@ -410,7 +410,7 @@ static bool rz_golang_is_noreturn_symbol(const char *name) {
 }
 
 static bool is_golang_non_func_symbol(const char *name) {
-	return RZ_STR_EQ(name, "go:buildid");
+	return RZ_STR_EQ(name, "go:buildid") || RZ_STR_EQ(name, "go.buildid");
 }
 
 static void add_new_func_symbol(RzCore *core, const char *name, ut64 io_vaddr, ut64 file_vaddr) {
@@ -1110,7 +1110,8 @@ static bool analyse_golang_symgo_function(RzFlagItem *fi, void *user) {
 		return false;
 	}
 
-	if (RZ_STR_EQ(fi->name, "sym.go.go:buildid") || RZ_STR_EQ(fi->name, "sym.go.go_buildid")) {
+	if (RZ_STR_EQ(fi->name, "sym.go.go:buildid") || RZ_STR_EQ(fi->name, "sym.go.go_buildid") ||
+		RZ_STR_EQ(fi->name, "sym.go.go.buildid")) {
 		return true;
 	}
 
