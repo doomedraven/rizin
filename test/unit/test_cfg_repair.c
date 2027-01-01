@@ -1180,6 +1180,98 @@ bool test_cfg_repair_strategy1_safety_and_sp_x64(void) {
 	mu_end;
 }
 
+bool test_cfg_repair_binary_select_ro_table_x64(void) {
+	/*
+	 * OLLVM/Rust indirect-branch obfuscation:
+	 * 0xb000: lea rax, [rip + 0x79] -> 0xb080 (table[0])
+	 * 0xb007: lea rdx, [rip + 0x76] -> 0xb084 (table[1])
+	 * 0xb00e: cmp esi, ebp
+	 * 0xb010: cmovz rdx, rax
+	 * 0xb014: movsxd rax, dword [rdx]
+	 * 0xb017: lea r14, [rip + 0x32] -> 0xb050 (base)
+	 * 0xb01e: add rax, r14
+	 * 0xb021: jmp rax
+	 *
+	 * Target 0 (0xb030): chained setnz + shl 4 using r14 from entry:
+	 * 0xb030: xor r11d, r11d
+	 * 0xb033: cmp rax, rcx
+	 * 0xb036: setnz r11b
+	 * 0xb03a: shl r11d, 2
+	 * 0xb03e: lea r12, [rip + 0x43] -> 0xb088 (table2[0..1])
+	 * 0xb045: movsxd rcx, dword [r12 + r11]
+	 * 0xb049: add rcx, r14
+	 * 0xb04c: jmp rcx
+	 *
+	 * Target 1 (0xb050): mov eax, 1; ret
+	 * Target 2 (0xb060): mov eax, 2; ret
+	 * Target 3 (0xb070): mov eax, 3; ret
+	 */
+	ut8 code[0xa0];
+	memset(code, 0x90, sizeof(code));
+	const ut8 blk0[] = {
+		0x48, 0x8d, 0x05, 0x79, 0x00, 0x00, 0x00, /* 0xb000: lea rax, [rip+0x79] -> 0xb080 */
+		0x48, 0x8d, 0x15, 0x76, 0x00, 0x00, 0x00, /* 0xb007: lea rdx, [rip+0x76] -> 0xb084 */
+		0x39, 0xee, /* 0xb00e: cmp esi, ebp */
+		0x48, 0x0f, 0x44, 0xd0, /* 0xb010: cmovz rdx, rax */
+		0x48, 0x63, 0x02, /* 0xb014: movsxd rax, dword [rdx] */
+		0x4c, 0x8d, 0x35, 0x32, 0x00, 0x00, 0x00, /* 0xb017: lea r14, [rip+0x32] -> 0xb050 */
+		0x4c, 0x01, 0xf0, /* 0xb01e: add rax, r14 */
+		0xff, 0xe0 /* 0xb021: jmp rax */
+	};
+	const ut8 blk1[] = {
+		0x45, 0x31, 0xdb, /* 0xb030: xor r11d, r11d */
+		0x48, 0x39, 0xc8, /* 0xb033: cmp rax, rcx */
+		0x41, 0x0f, 0x95, 0xc3, /* 0xb036: setnz r11b */
+		0x41, 0xc1, 0xe3, 0x02, /* 0xb03a: shl r11d, 2 */
+		0x4c, 0x8d, 0x25, 0x43, 0x00, 0x00, 0x00, /* 0xb03e: lea r12, [rip+0x43] -> 0xb088 */
+		0x4b, 0x63, 0x0c, 0x1c, /* 0xb045: movsxd rcx, dword [r12 + r11] */
+		0x4c, 0x01, 0xf1, /* 0xb049: add rcx, r14 */
+		0xff, 0xe1 /* 0xb04c: jmp rcx */
+	};
+	const ut8 ret1[] = { 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 ret2[] = { 0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 ret3[] = { 0xb8, 0x03, 0x00, 0x00, 0x00, 0xc3 };
+	memcpy(code, blk0, sizeof(blk0));
+	memcpy(code + 0x30, blk1, sizeof(blk1));
+	memcpy(code + 0x50, ret1, sizeof(ret1));
+	memcpy(code + 0x60, ret2, sizeof(ret2));
+	memcpy(code + 0x70, ret3, sizeof(ret3));
+	/* Relative int32 offsets from base 0xb050 */
+	rz_write_le32(code + 0x80, (ut32)(st32)(0xb030 - 0xb050)); /* -0x20 -> 0xb030 */
+	rz_write_le32(code + 0x84, (ut32)(st32)(0xb050 - 0xb050)); /*  0x00 -> 0xb050 */
+	rz_write_le32(code + 0x88, (ut32)(st32)(0xb060 - 0xb050)); /* +0x10 -> 0xb060 */
+	rz_write_le32(code + 0x8c, (ut32)(st32)(0xb070 - 0xb050)); /* +0x20 -> 0xb070 */
+
+	RzCore *core = setup_mem_core("x86", 64, 0xb000, code, sizeof(code), true);
+	mu_assert_notnull(core, "binary-select core");
+	rz_core_analysis_fcn(core, 0xb000, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+
+	RzAnalysisBlock *b0 = rz_analysis_get_block_at(core->analysis, 0xb000);
+	mu_assert_notnull(b0, "entry cmovz bb");
+	mu_assert_notnull(b0->switch_op, "entry cmovz switch_op created");
+	mu_assert_eq(rz_pvector_len(b0->switch_op->cases), 2, "entry cmovz resolves 2 targets");
+
+	RzAnalysisBlock *b1 = rz_analysis_get_block_at(core->analysis, 0xb030);
+	mu_assert_notnull(b1, "chained setnz bb discovered");
+	mu_assert_notnull(b1->switch_op, "chained setnz switch_op created");
+	mu_assert_eq(rz_pvector_len(b1->switch_op->cases), 2, "chained setnz resolves 2 targets");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xb050), "target 0xb050 discovered");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xb060), "target 0xb060 discovered");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xb070), "target 0xb070 discovered");
+	rz_core_free(core);
+
+	/* Negative fail-closed test: corrupt one entry to unmapped target -> reject */
+	rz_write_le32(code + 0x84, (ut32)(st32)0x12345678);
+	core = setup_mem_core("x86", 64, 0xb000, code, sizeof(code), true);
+	mu_assert_notnull(core, "corrupt binary-select core");
+	rz_core_analysis_fcn(core, 0xb000, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	b0 = rz_analysis_get_block_at(core->analysis, 0xb000);
+	mu_assert_notnull(b0, "corrupt entry bb");
+	mu_assert_null(b0->switch_op, "corrupt binary-select fails closed");
+	rz_core_free(core);
+	mu_end;
+}
+
 int all_tests(void) {
 	mu_run_test(test_cfg_repair_push_add_ret_x64);
 	mu_run_test(test_cfg_repair_call_getpc_indirect_jmp_x64);
@@ -1198,6 +1290,7 @@ int all_tests(void) {
 	mu_run_test(test_cfg_repair_bounded_table_exclusive_bounds_x64);
 	mu_run_test(test_cfg_repair_bounded_table_negative_conds_x64);
 	mu_run_test(test_cfg_repair_strategy1_safety_and_sp_x64);
+	mu_run_test(test_cfg_repair_binary_select_ro_table_x64);
 	return tests_passed != tests_run;
 }
 

@@ -1363,7 +1363,27 @@ static bool cfg_repair_fcn_multiblock_pass(RzAnalysis *analysis, RzAnalysisFunct
 			break;
 		}
 		RzAnalysisBlock *bb = rz_pvector_at(fcn->bbs, i);
-		if (!bb || !bb->ninstr || bb->switch_op || bb->jump != UT64_MAX || bb->fail != UT64_MAX) {
+		if (!bb || !bb->ninstr) {
+			continue;
+		}
+		bool replace_bad_switch = false;
+		if (bb->switch_op) {
+			if (!bb->switch_op->cases || rz_pvector_len(bb->switch_op->cases) < 2) {
+				replace_bad_switch = true;
+			} else {
+				void **cit;
+				rz_pvector_foreach (bb->switch_op->cases, cit) {
+					const RzAnalysisCaseOp *cop = *cit;
+					if (cop && !rz_analysis_cfg_repair_is_valid_target(analysis, cop->jump)) {
+						replace_bad_switch = true;
+						break;
+					}
+				}
+			}
+			if (!replace_bad_switch) {
+				continue;
+			}
+		} else if (bb->jump != UT64_MAX || bb->fail != UT64_MAX) {
 			continue;
 		}
 		ut64 last_addr = rz_analysis_block_get_op_addr(bb, bb->ninstr - 1);
@@ -1386,6 +1406,12 @@ static bool cfg_repair_fcn_multiblock_pass(RzAnalysis *analysis, RzAnalysisFunct
 			RzVector /*<ut64>*/ resolved;
 			rz_vector_init(&resolved, sizeof(ut64), NULL, NULL);
 			if (rz_analysis_cfg_repair_resolve_indirect(analysis, fcn, bb, &op, &resolved)) {
+				if (replace_bad_switch && bb->switch_op) {
+					rz_analysis_switch_op_free(bb->switch_op);
+					bb->switch_op = NULL;
+					bb->jump = UT64_MAX;
+					bb->fail = UT64_MAX;
+				}
 				RzStackAddr sp_end = rz_analysis_block_get_sp_at_end(bb);
 				if (sp_end == RZ_STACK_ADDR_INVALID) {
 					sp_end = bb->sp_entry;
