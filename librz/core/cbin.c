@@ -570,7 +570,7 @@ RZ_API bool rz_core_bin_apply_strings(RzCore *r, RzBinFile *binfile) {
 		void **siter;
 		rz_pvector_foreach (o->sections, siter) {
 			const RzBinSection *s = *siter;
-			if (s && !s->is_segment && s->name && strstr(s->name, "__cfstring")) {
+			if (!s->is_segment && s->name && strstr(s->name, "__cfstring")) {
 				has_cfstring = true;
 				break;
 			}
@@ -603,7 +603,7 @@ RZ_API bool rz_core_bin_apply_strings(RzCore *r, RzBinFile *binfile) {
 			for (ut64 k = 0; k < 4; k++) {
 				rz_meta_set(r->analysis, RZ_META_TYPE_DATA, vaddr + k * word, word, NULL);
 			}
-			rz_meta_set_string(r->analysis, RZ_META_TYPE_COMMENT, vaddr, string->string);
+			rz_core_meta_comment_add(r, string->string, vaddr);
 		} else {
 			rz_meta_set_with_subtype(r->analysis, RZ_META_TYPE_STRING, string->type,
 				vaddr, string->size, string->string);

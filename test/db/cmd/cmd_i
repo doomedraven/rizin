@@ -3501,6 +3501,7 @@ EXPECT=<<EOF
             0x000030b0      .dword 0x00000025
 EOF
 RUN
+
 NAME=i (file x86_64)
 FILE=bins/elf/analysis/hello-linux-x86_64
 CMDS=<<EOF

@@ -3575,6 +3575,30 @@ static bool test_core_rpc_pagination_and_streaming(void) {
 	mu_end;
 }
 
+static bool test_core_print_hexdump_byline_edges(void) {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "rz_core_new");
+	RzCoreFile *cf = rz_core_file_open(core, "malloc://16", RZ_PERM_RW, 0);
+	mu_assert_notnull(cf, "open malloc://16");
+
+	// Unmapped read with io.ff=false must be zero-initialized rather than reading uninitialized heap.
+	rz_config_set_b(core->config, "io.ff", false);
+	char *h = rz_core_print_hexdump_byline_str(core, true, 0x100000, 4, 2);
+	mu_assert_streq_free(h, "0x00100000 0x0000\n0x00100002 0x0000\n", "pxH io.ff=false zeroed");
+	char *w = rz_core_print_hexdump_byline_str(core, true, 0x100000, 8, 4);
+	mu_assert_streq_free(w, "0x00100000 0x00000000\n0x00100004 0x00000000\n", "pxW io.ff=false zeroed");
+
+	// INT_MIN negative length must fail cleanly without signed-overflow UB in len_fixup().
+	const ut32 saved_max = core->blocksize_max;
+	core->blocksize_max = 8;
+	char *neg = rz_core_print_hexdump_byline_str(core, true, 0x100010, INT_MIN, 4);
+	core->blocksize_max = saved_max;
+	mu_assert_null(neg, "INT_MIN exceeds blocksize_max cleanly");
+
+	rz_core_free(core);
+	mu_end;
+}
+
 int all_tests() {
 	mu_run_test(test_visual_function_preview);
 	mu_run_test(test_visual_preview_cache);
@@ -3621,6 +3645,7 @@ int all_tests() {
 	mu_run_test(test_core_obf_raw_scan_and_patch);
 	mu_run_test(test_stack_strings_arm64_three_op);
 	mu_run_test(test_struct_infer_call_clobber_and_overflow);
+	mu_run_test(test_core_print_hexdump_byline_edges);
 	return tests_passed != tests_run;
 }
 

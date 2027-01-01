@@ -263,12 +263,12 @@ static inline bool len_fixup(RzCore *core, ut64 *addr, RZ_NONNULL int *len) {
 			abs_len, core->blocksize_max);
 		return false;
 	}
+	*len = (int)abs_len;
 	if (is_positive) {
 		return true;
 	}
-	*len = (int)abs_len;
 	if (addr) {
-		*addr = *addr - *len;
+		*addr = *addr - abs_len;
 	}
 	return true;
 }
@@ -422,14 +422,14 @@ static inline char *ut64_to_hex(const ut64 x, const ut8 width) {
  */
 RZ_API RZ_OWN char *rz_core_print_hexdump_byline_str(RZ_NONNULL RzCore *core, bool hex_offset,
 	ut64 addr, int len, ut8 size) {
-	rz_return_val_if_fail(core, false);
+	rz_return_val_if_fail(core && (size == 1 || size == 2 || size == 4 || size == 8), NULL);
 	if (!len) {
 		return NULL;
 	}
 	if (!len_fixup(core, &addr, &len)) {
 		return NULL;
 	}
-	ut8 *buffer = malloc(len);
+	ut8 *buffer = RZ_NEWS0(ut8, len);
 	if (!buffer) {
 		return NULL;
 	}
@@ -492,13 +492,13 @@ RZ_IPI bool rz_core_print_hexdump_byline(RZ_NONNULL RzCore *core, bool hexoffset
  * the value points to when there is one, as `pxW` prints them.
  */
 RZ_IPI bool rz_core_print_hexdump_byline_json(RZ_NONNULL RzCore *core, RZ_NONNULL PJ *pj, ut64 addr, int len, ut8 size) {
-	rz_return_val_if_fail(core && pj, false);
+	rz_return_val_if_fail(core && pj && (size == 1 || size == 2 || size == 4 || size == 8), false);
 	if (!len) {
 		RZ_LOG_ERROR("fail to print hexdump by line at 0x%" PFMT64x "\n", addr);
 		return false;
 	}
 	len_fixup(core, &addr, &len);
-	ut8 *buffer = malloc(len);
+	ut8 *buffer = RZ_NEWS0(ut8, len);
 	if (!buffer) {
 		return false;
 	}
