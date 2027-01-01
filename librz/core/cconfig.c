@@ -2830,6 +2830,7 @@ static bool cb_analysis_deobf_max_window(void *user, void *data) {
 	} else if (val > 256) {
 		val = 256;
 	}
+	node->i_value = val;
 	opt->deobf_max_window = (ut32)val;
 	return true;
 }

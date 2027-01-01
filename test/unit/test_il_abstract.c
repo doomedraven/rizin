@@ -239,8 +239,8 @@ bool test_state_opaque_predicates_and_branch(void) {
 	RzILOpEffect *br1 = rz_il_op_new_branch(
 		rz_il_op_new_is_zero(
 			rz_il_op_new_log_xor(
-				rz_il_op_new_var("rax", RZ_IL_VAR_KIND_GLOBAL),
-				rz_il_op_new_var("rax", RZ_IL_VAR_KIND_GLOBAL))),
+				rz_il_op_new_unsigned(64, rz_il_op_new_var("rax", RZ_IL_VAR_KIND_GLOBAL)),
+				rz_il_op_new_unsigned(64, rz_il_op_new_var("rax", RZ_IL_VAR_KIND_GLOBAL)))),
 		rz_il_op_new_jmp(rz_il_op_new_bitv_from_ut64(64, 0x402000ULL)),
 		rz_il_op_new_empty());
 	RzILAbsStepResult step = { 0 };
@@ -408,8 +408,9 @@ bool test_extra_ops_and_formatting(void) {
 
 	/* LET + ITE + complement pairs */
 	RzILOpPure *let_op = rz_il_op_new_let("t",
-		rz_il_op_new_log_and(rz_il_op_new_var("rdx", RZ_IL_VAR_KIND_GLOBAL),
-			rz_il_op_new_log_not(rz_il_op_new_var("rdx", RZ_IL_VAR_KIND_GLOBAL))),
+		rz_il_op_new_log_and(
+			rz_il_op_new_unsigned(64, rz_il_op_new_var("rdx", RZ_IL_VAR_KIND_GLOBAL)),
+			rz_il_op_new_log_not(rz_il_op_new_unsigned(64, rz_il_op_new_var("rdx", RZ_IL_VAR_KIND_GLOBAL)))),
 		rz_il_op_new_ite(rz_il_op_new_is_zero(rz_il_op_new_var("t", RZ_IL_VAR_KIND_LOCAL_PURE)),
 			rz_il_op_new_bitv_from_ut64(32, 0x42),
 			rz_il_op_new_bitv_from_ut64(32, 0x99)));
@@ -554,6 +555,261 @@ bool test_wide_and_edge_coverage(void) {
 	mu_end;
 }
 
+static RzILOpPure *build_nested_ite(ut32 depth) {
+	if (depth == 0) {
+		return rz_il_op_new_bitv_from_ut64(32, 0x1234);
+	}
+	return rz_il_op_new_ite(
+		rz_il_op_new_var("cond", RZ_IL_VAR_KIND_GLOBAL),
+		build_nested_ite(depth - 1),
+		build_nested_ite(depth - 1));
+}
+
+static RzILOpEffect *build_nested_branch(ut32 depth) {
+	if (depth == 0) {
+		return rz_il_op_new_set("r0", false, rz_il_op_new_bitv_from_ut64(64, 1));
+	}
+	return rz_il_op_new_branch(
+		rz_il_op_new_var("cond", RZ_IL_VAR_KIND_GLOBAL),
+		build_nested_branch(depth - 1),
+		build_nested_branch(depth - 1));
+}
+
+bool test_review_regression_fixes(void) {
+	ut64 c = 0;
+
+	/* 1. STOREW with unknown width (TOP(0)) AND unknown addr must invalidate stack;
+	 *    non-zero mem STOREW must leave stack untouched. */
+	RzILAbsState *st = rz_il_abs_state_new(64, false);
+	mu_assert_notnull(st, "state_new");
+	rz_il_abs_state_seed_sp(st, "rsp", 64);
+
+	RzILOpEffect *st_slot = rz_il_op_new_storew(0,
+		rz_il_op_new_var("rsp", RZ_IL_VAR_KIND_GLOBAL),
+		rz_il_op_new_bitv_from_ut64(64, 0x11223344ULL));
+	mu_assert_true(rz_il_abs_state_eval_effect(st, st_slot, NULL), "store stack slot");
+
+	/* Non-zero mem STOREW with unknown addr/value must NOT invalidate mem 0 stack */
+	RzILOpEffect *st_other_mem = rz_il_op_new_storew(1,
+		rz_il_op_new_var("rdi", RZ_IL_VAR_KIND_GLOBAL),
+		rz_il_op_new_var("rsi", RZ_IL_VAR_KIND_GLOBAL));
+	mu_assert_true(rz_il_abs_state_eval_effect(st, st_other_mem, NULL), "store mem 1");
+	RzILOpPure *ld_sp = rz_il_op_new_loadw(0, rz_il_op_new_var("rsp", RZ_IL_VAR_KIND_GLOBAL), 64);
+	RzILAbsVal v;
+	rz_il_abs_state_eval_pure(st, ld_sp, &v);
+	mu_assert_true(rz_il_abs_val_is_const_u64(&v, &c) && c == 0x11223344ULL,
+		"non-zero mem store keeps stack slot");
+	rz_il_abs_val_fini(&v);
+
+	/* mem 0 STOREW with unknown addr (rdi=TOP(0)) AND unknown value width (rsi=TOP(0)) */
+	RzILOpEffect *st_unk_both = rz_il_op_new_storew(0,
+		rz_il_op_new_var("rdi", RZ_IL_VAR_KIND_GLOBAL),
+		rz_il_op_new_var("rsi", RZ_IL_VAR_KIND_GLOBAL));
+	mu_assert_true(rz_il_abs_state_eval_effect(st, st_unk_both, NULL), "storew unk addr+width");
+	rz_il_abs_state_eval_pure(st, ld_sp, &v);
+	mu_assert_true(rz_il_abs_val_is_top(&v), "storew unk addr+width invalidated stack");
+	rz_il_abs_val_fini(&v);
+	rz_il_op_effect_free(st_other_mem);
+	rz_il_op_effect_free(st_unk_both);
+
+	/* 2. REPEAT must havoc modified vars and stack while preserving untouched globals */
+	mu_assert_true(rz_il_abs_state_eval_effect(st, st_slot, NULL), "re-store stack slot");
+	RzILAbsVal init_v;
+	rz_il_abs_val_init_const(&init_v, 64, 0xaaaaULL);
+	rz_il_abs_state_set_global(st, "rcx", &init_v);
+	rz_il_abs_val_init_const(&init_v, 64, 0xbbbbULL);
+	rz_il_abs_state_set_global(st, "r8", &init_v);
+	RzILOpEffect *rep = rz_il_op_new_repeat(
+		rz_il_op_new_var("zf", RZ_IL_VAR_KIND_GLOBAL),
+		rz_il_op_new_seq(
+			rz_il_op_new_set("rcx", false,
+				rz_il_op_new_sub(rz_il_op_new_var("rcx", RZ_IL_VAR_KIND_GLOBAL),
+					rz_il_op_new_bitv_from_ut64(64, 1))),
+			rz_il_op_new_store(0, rz_il_op_new_var("rdi", RZ_IL_VAR_KIND_GLOBAL),
+				rz_il_op_new_bitv_from_ut64(8, 0))));
+	RzILAbsStepResult step = { 0 };
+	mu_assert_true(rz_il_abs_state_eval_effect(st, rep, &step), "eval repeat havoc");
+	mu_assert_true(step.unmodeled, "repeat sets unmodeled");
+	mu_assert_null(rz_il_abs_state_get_global(st, "rcx"), "repeat havoced loop var rcx");
+	const RzILAbsVal *r8 = rz_il_abs_state_get_global(st, "r8");
+	mu_assert_notnull(r8, "repeat kept untouched r8");
+	mu_assert_true(rz_il_abs_val_is_const_u64(r8, &c) && c == 0xbbbbULL, "untouched r8 value");
+	rz_il_abs_state_eval_pure(st, ld_sp, &v);
+	mu_assert_true(rz_il_abs_val_is_top(&v), "repeat store invalidated stack");
+	rz_il_abs_val_fini(&v);
+	rz_il_op_effect_free(rep);
+	rz_il_op_effect_free(st_slot);
+	rz_il_op_pure_free(ld_sp);
+
+	/* 3. 24-bit and 40-bit LOADW RO reads (LE and BE) + non-zero mem returns TOP */
+	const ut8 ro_bytes[8] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88 };
+	TestRoMem ro = { .base = 0x700000ULL, .data = ro_bytes, .len = sizeof(ro_bytes) };
+	rz_il_abs_state_set_ro_mem(st, test_ro_read, &ro);
+
+	RzILOpPure *ld24 = rz_il_op_new_loadw(0, rz_il_op_new_bitv_from_ut64(64, 0x700000ULL), 24);
+	RzILOpPure *ld40 = rz_il_op_new_loadw(0, rz_il_op_new_bitv_from_ut64(64, 0x700000ULL), 40);
+	RzILOpPure *ld_mem1 = rz_il_op_new_loadw(1, rz_il_op_new_bitv_from_ut64(64, 0x700000ULL), 32);
+	rz_il_abs_state_eval_pure(st, ld24, &v);
+	mu_assert_true(rz_il_abs_val_is_const_u64(&v, &c) && c == 0x332211ULL, "24-bit LE RO load");
+	rz_il_abs_val_fini(&v);
+	rz_il_abs_state_eval_pure(st, ld40, &v);
+	mu_assert_true(rz_il_abs_val_is_const_u64(&v, &c) && c == 0x5544332211ULL, "40-bit LE RO load");
+	rz_il_abs_val_fini(&v);
+	rz_il_abs_state_eval_pure(st, ld_mem1, &v);
+	mu_assert_true(rz_il_abs_val_is_top(&v) && v.width == 32, "non-zero mem load returns TOP(32)");
+	rz_il_abs_val_fini(&v);
+
+	RzILAbsState *st_be = rz_il_abs_state_new(64, true);
+	mu_assert_notnull(st_be, "st_be");
+	rz_il_abs_state_set_ro_mem(st_be, test_ro_read, &ro);
+	rz_il_abs_state_eval_pure(st_be, ld24, &v);
+	mu_assert_true(rz_il_abs_val_is_const_u64(&v, &c) && c == 0x112233ULL, "24-bit BE RO load");
+	rz_il_abs_val_fini(&v);
+	rz_il_abs_state_eval_pure(st_be, ld40, &v);
+	mu_assert_true(rz_il_abs_val_is_const_u64(&v, &c) && c == 0x1122334455ULL, "40-bit BE RO load");
+	rz_il_abs_val_fini(&v);
+	rz_il_abs_state_free(st_be);
+	rz_il_op_pure_free(ld24);
+	rz_il_op_pure_free(ld40);
+	rz_il_op_pure_free(ld_mem1);
+
+	/* 4. Untyped VAR same-expr identities must NOT fabricate pc_width; typed CAST still folds */
+	RzILOpPure *untyped_xor = rz_il_op_new_log_xor(
+		rz_il_op_new_var("es", RZ_IL_VAR_KIND_GLOBAL),
+		rz_il_op_new_var("es", RZ_IL_VAR_KIND_GLOBAL));
+	rz_il_abs_state_eval_pure(st, untyped_xor, &v);
+	mu_assert_true(rz_il_abs_val_is_top(&v) && v.width == 0, "untyped es^es stays TOP(0)");
+	rz_il_abs_val_fini(&v);
+	rz_il_op_pure_free(untyped_xor);
+
+	RzILOpPure *typed_xor = rz_il_op_new_log_xor(
+		rz_il_op_new_unsigned(16, rz_il_op_new_var("es", RZ_IL_VAR_KIND_GLOBAL)),
+		rz_il_op_new_unsigned(16, rz_il_op_new_var("es", RZ_IL_VAR_KIND_GLOBAL)));
+	rz_il_abs_state_eval_pure(st, typed_xor, &v);
+	mu_assert_true(rz_il_abs_val_is_const_u64(&v, &c) && c == 0 && v.width == 16,
+		"typed 16-bit cast^cast folds to 16-bit 0");
+	rz_il_abs_val_fini(&v);
+	rz_il_op_pure_free(typed_xor);
+
+	RzILOpPure *untyped_eq = rz_il_op_new_eq(
+		rz_il_op_new_var("es", RZ_IL_VAR_KIND_GLOBAL),
+		rz_il_op_new_var("es", RZ_IL_VAR_KIND_GLOBAL));
+	rz_il_abs_state_eval_pure(st, untyped_eq, &v);
+	mu_assert_true(v.kind == RZ_IL_ABS_BOOL && rz_il_abs_val_may_be_bool(&v, true) &&
+			!rz_il_abs_val_may_be_bool(&v, false),
+		"boolean identity eq(es, es) still folds to true");
+	rz_il_abs_val_fini(&v);
+	rz_il_op_pure_free(untyped_eq);
+
+	/* 5. 32-bit STACK_OFF wraparound + mismatched width / non-KNOWN_BITS rejection */
+	RzILAbsVal sp32, half32, c64, btrue;
+	rz_il_abs_val_init_stack_off(&sp32, 32, 0);
+	rz_il_abs_val_init_const(&half32, 32, 0x80000000ULL);
+	rz_il_abs_val_eval_binop(RZ_IL_OP_ADD, &sp32, &half32);
+	mu_assert_eq(sp32.kind, RZ_IL_ABS_STACK_OFF, "sp32 + 0x80000000 kind");
+	mu_assert_eq(sp32.data.stack_delta, (st64)-0x80000000LL, "sp32 sign-extended delta");
+	rz_il_abs_val_eval_binop(RZ_IL_OP_ADD, &sp32, &half32);
+	mu_assert_eq(sp32.kind, RZ_IL_ABS_STACK_OFF, "sp32 wraparound kind");
+	mu_assert_eq(sp32.data.stack_delta, 0, "32-bit sp wraparound returns to 0");
+
+	rz_il_abs_val_init_const(&c64, 64, 4);
+	rz_il_abs_val_eval_binop(RZ_IL_OP_ADD, &sp32, &c64);
+	mu_assert_true(rz_il_abs_val_is_top(&sp32), "mismatched-width STACK_OFF + 64-bit const -> TOP");
+
+	rz_il_abs_val_init_stack_off(&sp32, 32, 0);
+	rz_il_abs_val_init_const_bool(&btrue, true);
+	rz_il_abs_val_eval_binop(RZ_IL_OP_ADD, &sp32, &btrue);
+	mu_assert_true(rz_il_abs_val_is_top(&sp32), "STACK_OFF + BOOL -> TOP");
+
+	/* 6. Nested BRANCH inside unknown outer BRANCH must NOT clobber outer branch_known=false */
+	RzILOpEffect *nested_br = rz_il_op_new_branch(
+		rz_il_op_new_var("unk_cond", RZ_IL_VAR_KIND_GLOBAL),
+		rz_il_op_new_branch(
+			rz_il_op_new_b1(),
+			rz_il_op_new_jmp(rz_il_op_new_bitv_from_ut64(64, 0x401000ULL)),
+			rz_il_op_new_empty()),
+		rz_il_op_new_branch(
+			rz_il_op_new_b1(),
+			rz_il_op_new_jmp(rz_il_op_new_bitv_from_ut64(64, 0x402000ULL)),
+			rz_il_op_new_empty()));
+	memset(&step, 0, sizeof(step));
+	mu_assert_true(rz_il_abs_state_eval_effect(st, nested_br, &step), "eval nested branch");
+	mu_assert_true(step.has_branch, "nested branch has_branch");
+	mu_assert_false(step.branch_known, "nested known branches do not clobber outer unknown branch");
+	mu_assert_true(step.has_jmp && !step.jmp_is_const, "merged distinct targets not const");
+	rz_il_op_effect_free(nested_br);
+
+	/* Sequential known branches also collapse to branch_known=false */
+	RzILOpEffect *seq_br = rz_il_op_new_seq(
+		rz_il_op_new_branch(rz_il_op_new_b1(),
+			rz_il_op_new_jmp(rz_il_op_new_bitv_from_ut64(64, 0x401000ULL)),
+			rz_il_op_new_empty()),
+		rz_il_op_new_branch(rz_il_op_new_b0(),
+			rz_il_op_new_jmp(rz_il_op_new_bitv_from_ut64(64, 0x402000ULL)),
+			rz_il_op_new_empty()));
+	memset(&step, 0, sizeof(step));
+	mu_assert_true(rz_il_abs_state_eval_effect(st, seq_br, &step), "eval seq branch");
+	mu_assert_true(step.has_branch, "seq branch has_branch");
+	mu_assert_false(step.branch_known, "two sequential branches -> branch_known=false");
+	rz_il_op_effect_free(seq_br);
+
+	/* 7. 64-bit LOGAND(TOP(0), 1) preserves known zero bits ~1ULL */
+	RzILAbsVal top0, one64;
+	rz_il_abs_val_init_top(&top0, 0);
+	rz_il_abs_val_init_const(&one64, 64, 1ULL);
+	rz_il_abs_val_eval_binop(RZ_IL_OP_LOGAND, &top0, &one64);
+	mu_assert_eq(top0.kind, RZ_IL_ABS_KNOWN_BITS, "LOGAND(TOP(0), 1) produces known bits");
+	mu_assert_eq(top0.width, 64, "LOGAND(TOP(0), 1) promoted width=64");
+	mu_assert_eq(top0.data.bits.zeros, ~1ULL, "LOGAND(TOP(0), 1) known zeros ~1ULL");
+	mu_assert_eq(top0.data.bits.ones, 0ULL, "LOGAND(TOP(0), 1) known ones 0");
+
+	/* 8. Wide (>64-bit) mismatched-width rejection + APPEND with TOP(0) width */
+	RzBitVector *bv128 = rz_bv_new_from_ut64(128, 0x42);
+	RzILAbsVal w128, u64;
+	mu_assert_true(rz_il_abs_val_init_bv(&w128, bv128), "init w128");
+	rz_il_abs_val_init_const(&u64, 64, 1);
+	rz_il_abs_val_eval_binop(RZ_IL_OP_ADD, &w128, &u64);
+	mu_assert_true(rz_il_abs_val_is_top(&w128) && w128.width == 128,
+		"wide ADD with mismatched width falls back to TOP(128)");
+	rz_il_abs_val_fini(&w128);
+
+	mu_assert_true(rz_il_abs_val_init_bv(&w128, bv128), "re-init w128");
+	rz_il_abs_val_init_top(&top0, 0);
+	rz_il_abs_val_eval_binop(RZ_IL_OP_APPEND, &w128, &top0);
+	mu_assert_true(rz_il_abs_val_is_top(&w128) && w128.width == 0,
+		"wide APPEND with TOP(0) keeps width=0");
+	rz_il_abs_val_fini(&w128);
+	rz_bv_free(bv128);
+
+	/* 10. Nested ITE & BRANCH budget bound (prevents exponential blowup) + locals clearing */
+	RzILOpPure *deep_ite = build_nested_ite(10); /* 2^10 = 1024 leaves, >32 splits */
+	rz_il_abs_state_eval_pure(st, deep_ite, &v);
+	mu_assert_true(rz_il_abs_val_is_top(&v), "nested ITE hits split budget -> TOP");
+	rz_il_abs_val_fini(&v);
+	rz_il_op_pure_free(deep_ite);
+
+	rz_il_abs_val_init_const(&init_v, 64, 0x9999ULL);
+	rz_il_abs_state_set_global(st, "r0", &init_v);
+	RzILOpEffect *deep_br = build_nested_branch(8); /* 2^8 = 256 leaves, >32 splits */
+	memset(&step, 0, sizeof(step));
+	rz_il_abs_state_eval_effect(st, deep_br, &step);
+	mu_assert_true(step.unmodeled, "nested BRANCH hits split budget -> unmodeled");
+	mu_assert_null(rz_il_abs_state_get_global(st, "r0"), "exhausted BRANCH havocs written var");
+	rz_il_op_effect_free(deep_br);
+
+	/* Locals cleared cleanly via ht_up_clear between instruction evaluations */
+	RzILOpEffect *set_loc = rz_il_op_new_set("tmp", true, rz_il_op_new_bitv_from_ut64(64, 0x77));
+	RzILOpEffect *read_loc = rz_il_op_new_set("r9", false, rz_il_op_new_var("tmp", RZ_IL_VAR_KIND_LOCAL));
+	mu_assert_true(rz_il_abs_state_eval_effect(st, set_loc, NULL), "eval set local");
+	mu_assert_true(rz_il_abs_state_eval_effect(st, read_loc, NULL), "eval read stale local");
+	mu_assert_null(rz_il_abs_state_get_global(st, "r9"), "local did not leak across effects");
+	rz_il_op_effect_free(set_loc);
+	rz_il_op_effect_free(read_loc);
+
+	rz_il_abs_state_free(st);
+	mu_end;
+}
+
 int all_tests(void) {
 	mu_run_test(test_known_bits_basic);
 	mu_run_test(test_known_bits_add_sub_soundness);
@@ -564,6 +820,7 @@ int all_tests(void) {
 	mu_run_test(test_state_join_and_invalidation);
 	mu_run_test(test_extra_ops_and_formatting);
 	mu_run_test(test_wide_and_edge_coverage);
+	mu_run_test(test_review_regression_fixes);
 	return tests_passed != tests_run;
 }
 

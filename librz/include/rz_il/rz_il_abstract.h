@@ -18,6 +18,8 @@ extern "C" {
 #endif
 
 #define RZ_IL_ABS_MAX_DEPTH       64
+#define RZ_IL_ABS_MAX_NODES       4096
+#define RZ_IL_ABS_MAX_SPLITS      32
 #define RZ_IL_ABS_MAX_VARS        256
 #define RZ_IL_ABS_MAX_STACK_BYTES 256
 #define RZ_IL_ABS_MAX_STACK_PTRS  16

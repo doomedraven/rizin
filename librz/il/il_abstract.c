@@ -9,7 +9,6 @@
 #include <rz_il/rz_il_abstract.h>
 #include <rz_util/ht_up.h>
 #include <rz_util/rz_assert.h>
-#include <rz_endian.h>
 #include <rz_types_overflow.h>
 #include <rz_vector.h>
 #include <string.h>
@@ -222,7 +221,7 @@ RZ_API void rz_il_abs_val_init_stack_off(RZ_OUT RZ_NONNULL RzILAbsVal *val, ut32
 	}
 	val->kind = RZ_IL_ABS_STACK_OFF;
 	val->width = width;
-	val->data.stack_delta = delta;
+	val->data.stack_delta = sign_extend_u64((ut64)delta, width);
 }
 
 /**
@@ -675,44 +674,56 @@ RZ_API void rz_il_abs_val_eval_unop(RzILOpPureCode code, RZ_INOUT RZ_NONNULL RzI
 }
 
 static bool eval_binop_wide_const(RzILOpPureCode code, RzILAbsVal *x, const RzILAbsVal *y) {
-	RzBitVector xv, yv;
-	rz_bv_init(&xv, x->width ? x->width : 64);
-	rz_bv_init(&yv, y->width ? y->width : 64);
+	RzBitVector xv = { 0 }, yv = { 0 };
+	if (!rz_bv_init(&xv, x->width ? x->width : 64) ||
+		!rz_bv_init(&yv, y->width ? y->width : 64)) {
+		rz_bv_fini(&xv);
+		rz_bv_fini(&yv);
+		return false;
+	}
 	bool ok = rz_il_abs_val_to_bv(x, &xv) && rz_il_abs_val_to_bv(y, &yv);
-	if (!ok) {
+	if (!ok || (code != RZ_IL_OP_APPEND && xv.len != yv.len)) {
 		rz_bv_fini(&xv);
 		rz_bv_fini(&yv);
 		return false;
 	}
 	bool bool_res = false;
 	bool is_bool = false;
+	bool op_ok = true;
 	switch (code) {
-	case RZ_IL_OP_APPEND:
+	case RZ_IL_OP_APPEND: {
+		if (UT32_ADD_OVFCHK(xv.len, yv.len)) {
+			op_ok = false;
+			break;
+		}
+		ut32 expected = xv.len + yv.len;
 		rz_bv_append_inplace(&xv, &yv);
+		op_ok = (rz_bv_len(&xv) == expected);
 		break;
+	}
 	case RZ_IL_OP_LOGAND:
-		rz_bv_and_inplace(&xv, &yv);
+		op_ok = rz_bv_and_inplace(&xv, &yv);
 		break;
 	case RZ_IL_OP_LOGOR:
-		rz_bv_or_inplace(&xv, &yv);
+		op_ok = rz_bv_or_inplace(&xv, &yv);
 		break;
 	case RZ_IL_OP_LOGXOR:
-		rz_bv_xor_inplace(&xv, &yv);
+		op_ok = rz_bv_xor_inplace(&xv, &yv);
 		break;
 	case RZ_IL_OP_ADD:
-		rz_bv_add_inplace(&xv, &yv, NULL);
+		op_ok = rz_bv_add_inplace(&xv, &yv, NULL);
 		break;
 	case RZ_IL_OP_SUB:
-		rz_bv_sub_inplace(&xv, &yv, NULL);
+		op_ok = rz_bv_sub_inplace(&xv, &yv, NULL);
 		break;
 	case RZ_IL_OP_MUL:
-		rz_bv_mul_inplace(&xv, &yv);
+		op_ok = rz_bv_mul_inplace(&xv, &yv);
 		break;
 	case RZ_IL_OP_DIV:
-		rz_bv_div_inplace(&xv, &yv);
+		op_ok = rz_bv_div_inplace(&xv, &yv);
 		break;
 	case RZ_IL_OP_MOD:
-		rz_bv_mod_inplace(&xv, &yv);
+		op_ok = rz_bv_mod_inplace(&xv, &yv);
 		break;
 	case RZ_IL_OP_EQ:
 		is_bool = true;
@@ -727,6 +738,11 @@ static bool eval_binop_wide_const(RzILOpPureCode code, RzILAbsVal *x, const RzIL
 		bool_res = rz_bv_sle(&xv, &yv);
 		break;
 	default:
+		rz_bv_fini(&xv);
+		rz_bv_fini(&yv);
+		return false;
+	}
+	if (!op_ok) {
 		rz_bv_fini(&xv);
 		rz_bv_fini(&yv);
 		return false;
@@ -770,19 +786,28 @@ RZ_API void rz_il_abs_val_eval_binop(RzILOpPureCode code, RZ_INOUT RZ_NONNULL Rz
 	/* Symbolic stack-offset arithmetic */
 	if (x->kind == RZ_IL_ABS_STACK_OFF || y->kind == RZ_IL_ABS_STACK_OFF) {
 		ut64 c = 0;
-		if (code == RZ_IL_OP_ADD && x->kind == RZ_IL_ABS_STACK_OFF && rz_il_abs_val_is_const_u64(y, &c)) {
+		if (code == RZ_IL_OP_ADD && x->kind == RZ_IL_ABS_STACK_OFF &&
+			y->kind == RZ_IL_ABS_KNOWN_BITS && x->width == y->width &&
+			rz_il_abs_val_is_const_u64(y, &c)) {
 			st64 d = sign_extend_u64(c, y->width);
-			x->data.stack_delta = (st64)((ut64)x->data.stack_delta + (ut64)d);
+			ut64 new_delta = (ut64)x->data.stack_delta + (ut64)d;
+			x->data.stack_delta = sign_extend_u64(new_delta, x->width);
 			return;
 		}
-		if (code == RZ_IL_OP_ADD && y->kind == RZ_IL_ABS_STACK_OFF && rz_il_abs_val_is_const_u64(x, &c)) {
+		if (code == RZ_IL_OP_ADD && y->kind == RZ_IL_ABS_STACK_OFF &&
+			x->kind == RZ_IL_ABS_KNOWN_BITS && x->width == y->width &&
+			rz_il_abs_val_is_const_u64(x, &c)) {
 			st64 d = sign_extend_u64(c, x->width);
-			rz_il_abs_val_init_stack_off(x, y->width, (st64)((ut64)y->data.stack_delta + (ut64)d));
+			ut64 new_delta = (ut64)y->data.stack_delta + (ut64)d;
+			rz_il_abs_val_init_stack_off(x, y->width, sign_extend_u64(new_delta, y->width));
 			return;
 		}
-		if (code == RZ_IL_OP_SUB && x->kind == RZ_IL_ABS_STACK_OFF && rz_il_abs_val_is_const_u64(y, &c)) {
+		if (code == RZ_IL_OP_SUB && x->kind == RZ_IL_ABS_STACK_OFF &&
+			y->kind == RZ_IL_ABS_KNOWN_BITS && x->width == y->width &&
+			rz_il_abs_val_is_const_u64(y, &c)) {
 			st64 d = sign_extend_u64(c, y->width);
-			x->data.stack_delta = (st64)((ut64)x->data.stack_delta - (ut64)d);
+			ut64 new_delta = (ut64)x->data.stack_delta - (ut64)d;
+			x->data.stack_delta = sign_extend_u64(new_delta, x->width);
 			return;
 		}
 		if (code == RZ_IL_OP_SUB && x->kind == RZ_IL_ABS_STACK_OFF && y->kind == RZ_IL_ABS_STACK_OFF && x->width == y->width) {
@@ -791,11 +816,13 @@ RZ_API void rz_il_abs_val_eval_binop(RzILOpPureCode code, RZ_INOUT RZ_NONNULL Rz
 			return;
 		}
 		if (code == RZ_IL_OP_EQ && x->kind == RZ_IL_ABS_STACK_OFF && y->kind == RZ_IL_ABS_STACK_OFF && x->width == y->width) {
-			rz_il_abs_val_init_const_bool(x, x->data.stack_delta == y->data.stack_delta);
+			ut64 m = width_mask(x->width);
+			rz_il_abs_val_init_const_bool(x, ((ut64)x->data.stack_delta & m) == ((ut64)y->data.stack_delta & m));
 			return;
 		}
 		bool is_cmp = (code == RZ_IL_OP_EQ || code == RZ_IL_OP_ULE || code == RZ_IL_OP_SLE);
-		val_set_top_preserve_width(x, is_cmp ? 1 : x->width);
+		ut32 out_w = is_cmp ? 1 : (code == RZ_IL_OP_APPEND ? ((x->width && y->width) ? (x->width + y->width) : 0) : x->width);
+		val_set_top_preserve_width(x, out_w);
 		return;
 	}
 
@@ -804,7 +831,7 @@ RZ_API void rz_il_abs_val_eval_binop(RzILOpPureCode code, RZ_INOUT RZ_NONNULL Rz
 		(code == RZ_IL_OP_APPEND && x->width > 0 && y->width > 0 && x->width + y->width > 64)) {
 		if (!eval_binop_wide_const(code, x, y)) {
 			bool is_cmp = (code == RZ_IL_OP_EQ || code == RZ_IL_OP_ULE || code == RZ_IL_OP_SLE);
-			ut32 out_w = is_cmp ? 1 : (code == RZ_IL_OP_APPEND ? (x->width + y->width) : x->width);
+			ut32 out_w = is_cmp ? 1 : (code == RZ_IL_OP_APPEND ? ((x->width && y->width) ? (x->width + y->width) : 0) : x->width);
 			val_set_top_preserve_width(x, out_w);
 		}
 		return;
@@ -814,26 +841,24 @@ RZ_API void rz_il_abs_val_eval_binop(RzILOpPureCode code, RZ_INOUT RZ_NONNULL Rz
 	ut64 zx = 0, ox = 0, zy = 0, oy = 0;
 	bool has_x = extract_bits_u64(x, &wx, &zx, &ox);
 	bool has_y = extract_bits_u64(y, &wy, &zy, &oy);
+	if (code != RZ_IL_OP_APPEND) {
+		if (!has_x && has_y && x->kind == RZ_IL_ABS_TOP && x->width == 0) {
+			has_x = true;
+			wx = wy;
+			zx = 0;
+			ox = 0;
+		} else if (!has_y && has_x && y->kind == RZ_IL_ABS_TOP && y->width == 0) {
+			has_y = true;
+			wy = wx;
+			zy = 0;
+			oy = 0;
+		}
+	}
 	if (!has_x || !has_y) {
 		if (code == RZ_IL_OP_APPEND) {
 			/* Combined APPEND width is wx + wy; if either side has unknown width,
 			 * never narrow the result to the other operand's width. */
 			val_set_top_preserve_width(x, 0);
-			return;
-		}
-		/* If one side is untyped TOP, preserve width where known */
-		if (code == RZ_IL_OP_LOGAND && has_x && (zx == width_mask(wx))) {
-			return;
-		}
-		if (code == RZ_IL_OP_LOGAND && has_y && (zy == width_mask(wy))) {
-			rz_il_abs_val_init_const(x, wy, 0);
-			return;
-		}
-		if (code == RZ_IL_OP_LOGOR && has_x && (ox == width_mask(wx))) {
-			return;
-		}
-		if (code == RZ_IL_OP_LOGOR && has_y && (oy == width_mask(wy))) {
-			rz_il_abs_val_init_const(x, wy, width_mask(wy));
 			return;
 		}
 		bool is_cmp = (code == RZ_IL_OP_EQ || code == RZ_IL_OP_ULE || code == RZ_IL_OP_SLE);
@@ -1324,7 +1349,11 @@ static bool state_set_var_hash(HtUP *table, ut64 hash, const RzILAbsVal *val) {
 	}
 	RzILAbsVal *existing = ht_up_find(table, hash, NULL);
 	if (existing) {
-		return val_assign(existing, val);
+		if (!val_assign(existing, val)) {
+			ht_up_delete(table, hash);
+			return false;
+		}
+		return true;
 	}
 	if (ht_up_size(table) >= RZ_IL_ABS_MAX_VARS) {
 		return false;
@@ -1544,11 +1573,21 @@ static bool pure_is_complement_pair(const RzILOpPure *a, const RzILOpPure *b, Rz
 	return false;
 }
 
-static void eval_pure_rec(RzILAbsState *st, const RzILOpPure *op, RzILAbsVal *out, ut32 depth) {
-	if (!op || depth > RZ_IL_ABS_MAX_DEPTH) {
+typedef struct {
+	ut32 nodes_left;
+	ut32 splits_left;
+	bool exhausted;
+} AbsEvalBudget;
+
+static void eval_pure_rec(RzILAbsState *st, const RzILOpPure *op, RzILAbsVal *out, ut32 depth, AbsEvalBudget *budget) {
+	if (!op || depth > RZ_IL_ABS_MAX_DEPTH || budget->nodes_left == 0) {
+		if (budget->nodes_left == 0) {
+			budget->exhausted = true;
+		}
 		rz_il_abs_val_init_top(out, 0);
 		return;
 	}
+	budget->nodes_left--;
 	switch (op->code) {
 	case RZ_IL_OP_B0:
 		rz_il_abs_val_init_const_bool(out, false);
@@ -1578,7 +1617,7 @@ static void eval_pure_rec(RzILAbsState *st, const RzILOpPure *op, RzILAbsVal *ou
 	}
 	case RZ_IL_OP_LET: {
 		RzILAbsVal bound;
-		eval_pure_rec(st, op->op.let.exp, &bound, depth + 1);
+		eval_pure_rec(st, op->op.let.exp, &bound, depth + 1, budget);
 		RzILAbsVal *prev = ht_up_find(st->lets, op->op.let.hash, NULL);
 		RzILAbsVal saved;
 		bool had_prev = false;
@@ -1587,7 +1626,7 @@ static void eval_pure_rec(RzILAbsState *st, const RzILOpPure *op, RzILAbsVal *ou
 		}
 		state_set_var_hash(st->lets, op->op.let.hash, &bound);
 		rz_il_abs_val_fini(&bound);
-		eval_pure_rec(st, op->op.let.body, out, depth + 1);
+		eval_pure_rec(st, op->op.let.body, out, depth + 1, budget);
 		if (had_prev) {
 			state_set_var_hash(st->lets, op->op.let.hash, &saved);
 			rz_il_abs_val_fini(&saved);
@@ -1598,18 +1637,22 @@ static void eval_pure_rec(RzILAbsState *st, const RzILOpPure *op, RzILAbsVal *ou
 	}
 	case RZ_IL_OP_ITE: {
 		RzILAbsVal cond;
-		eval_pure_rec(st, op->op.ite.condition, &cond, depth + 1);
+		eval_pure_rec(st, op->op.ite.condition, &cond, depth + 1, budget);
 		bool mt = rz_il_abs_val_may_be_bool(&cond, true);
 		bool mf = rz_il_abs_val_may_be_bool(&cond, false);
 		rz_il_abs_val_fini(&cond);
 		if (mt && !mf) {
-			eval_pure_rec(st, op->op.ite.x, out, depth + 1);
+			eval_pure_rec(st, op->op.ite.x, out, depth + 1, budget);
 		} else if (mf && !mt) {
-			eval_pure_rec(st, op->op.ite.y, out, depth + 1);
+			eval_pure_rec(st, op->op.ite.y, out, depth + 1, budget);
+		} else if (budget->splits_left == 0) {
+			budget->exhausted = true;
+			rz_il_abs_val_init_top(out, 0);
 		} else {
+			budget->splits_left--;
 			RzILAbsVal vy;
-			eval_pure_rec(st, op->op.ite.x, out, depth + 1);
-			eval_pure_rec(st, op->op.ite.y, &vy, depth + 1);
+			eval_pure_rec(st, op->op.ite.x, out, depth + 1, budget);
+			eval_pure_rec(st, op->op.ite.y, &vy, depth + 1, budget);
 			rz_il_abs_val_join(out, &vy);
 			rz_il_abs_val_fini(&vy);
 		}
@@ -1621,13 +1664,13 @@ static void eval_pure_rec(RzILAbsState *st, const RzILOpPure *op, RzILAbsVal *ou
 	case RZ_IL_OP_IS_ZERO:
 	case RZ_IL_OP_LSB:
 	case RZ_IL_OP_MSB:
-		eval_pure_rec(st, op->op.unop.x, out, depth + 1);
+		eval_pure_rec(st, op->op.unop.x, out, depth + 1, budget);
 		rz_il_abs_val_eval_unop(op->code, out);
 		return;
 	case RZ_IL_OP_CAST: {
 		RzILAbsVal fill;
-		eval_pure_rec(st, op->op.cast.val, out, depth + 1);
-		eval_pure_rec(st, op->op.cast.fill, &fill, depth + 1);
+		eval_pure_rec(st, op->op.cast.val, out, depth + 1, budget);
+		eval_pure_rec(st, op->op.cast.fill, &fill, depth + 1, budget);
 		rz_il_abs_val_eval_cast(op->op.cast.length, &fill, out);
 		rz_il_abs_val_fini(&fill);
 		return;
@@ -1635,9 +1678,9 @@ static void eval_pure_rec(RzILAbsState *st, const RzILOpPure *op, RzILAbsVal *ou
 	case RZ_IL_OP_SHIFTL:
 	case RZ_IL_OP_SHIFTR: {
 		RzILAbsVal y, fill;
-		eval_pure_rec(st, op->op.shift.x, out, depth + 1);
-		eval_pure_rec(st, op->op.shift.y, &y, depth + 1);
-		eval_pure_rec(st, op->op.shift.fill_bit, &fill, depth + 1);
+		eval_pure_rec(st, op->op.shift.x, out, depth + 1, budget);
+		eval_pure_rec(st, op->op.shift.y, &y, depth + 1, budget);
+		eval_pure_rec(st, op->op.shift.fill_bit, &fill, depth + 1, budget);
 		rz_il_abs_val_eval_shift(op->code == RZ_IL_OP_SHIFTR, out, &y, &fill);
 		rz_il_abs_val_fini(&y);
 		rz_il_abs_val_fini(&fill);
@@ -1645,8 +1688,8 @@ static void eval_pure_rec(RzILAbsState *st, const RzILOpPure *op, RzILAbsVal *ou
 	}
 	case RZ_IL_OP_APPEND: {
 		RzILAbsVal high;
-		eval_pure_rec(st, op->op.append.low, out, depth + 1);
-		eval_pure_rec(st, op->op.append.high, &high, depth + 1);
+		eval_pure_rec(st, op->op.append.low, out, depth + 1, budget);
+		eval_pure_rec(st, op->op.append.high, &high, depth + 1, budget);
 		rz_il_abs_val_eval_binop(RZ_IL_OP_APPEND, out, &high);
 		rz_il_abs_val_fini(&high);
 		return;
@@ -1680,10 +1723,14 @@ static void eval_pure_rec(RzILAbsState *st, const RzILOpPure *op, RzILAbsVal *ou
 				return;
 			}
 			if (op->code == RZ_IL_OP_LOGXOR || op->code == RZ_IL_OP_SUB) {
-				eval_pure_rec(st, px, out, depth + 1);
-				ut32 w = out->width ? out->width : st->pc_width;
+				eval_pure_rec(st, px, out, depth + 1, budget);
+				ut32 w = out->width;
 				rz_il_abs_val_fini(out);
-				rz_il_abs_val_init_const(out, w, 0);
+				if (w > 0 && w <= 64) {
+					rz_il_abs_val_init_const(out, w, 0);
+				} else {
+					rz_il_abs_val_init_top(out, w);
+				}
 				return;
 			}
 		}
@@ -1696,25 +1743,33 @@ static void eval_pure_rec(RzILAbsState *st, const RzILOpPure *op, RzILAbsVal *ou
 			return;
 		}
 		if (op->code == RZ_IL_OP_LOGAND && pure_is_complement_pair(px, py, RZ_IL_OP_LOGNOT)) {
-			eval_pure_rec(st, px, out, depth + 1);
-			ut32 w = out->width ? out->width : st->pc_width;
+			eval_pure_rec(st, px, out, depth + 1, budget);
+			ut32 w = out->width;
 			rz_il_abs_val_fini(out);
-			rz_il_abs_val_init_const(out, w, 0);
+			if (w > 0 && w <= 64) {
+				rz_il_abs_val_init_const(out, w, 0);
+			} else {
+				rz_il_abs_val_init_top(out, w);
+			}
 			return;
 		}
 		if (op->code == RZ_IL_OP_LOGOR && pure_is_complement_pair(px, py, RZ_IL_OP_LOGNOT)) {
-			eval_pure_rec(st, px, out, depth + 1);
-			ut32 w = out->width ? out->width : st->pc_width;
+			eval_pure_rec(st, px, out, depth + 1, budget);
+			ut32 w = out->width;
 			rz_il_abs_val_fini(out);
-			rz_il_abs_val_init_const(out, w, width_mask(w));
+			if (w > 0 && w <= 64) {
+				rz_il_abs_val_init_const(out, w, width_mask(w));
+			} else {
+				rz_il_abs_val_init_top(out, w);
+			}
 			return;
 		}
 		RzILAbsVal vy;
-		eval_pure_rec(st, px, out, depth + 1);
-		eval_pure_rec(st, py, &vy, depth + 1);
+		eval_pure_rec(st, px, out, depth + 1, budget);
+		eval_pure_rec(st, py, &vy, depth + 1, budget);
 		rz_il_abs_val_eval_binop(op->code, out, &vy);
 		if (op->code == RZ_IL_OP_MUL && pure_is_consecutive_mul_pair(px, py)) {
-			ut32 w = out->width ? out->width : st->pc_width;
+			ut32 w = out->width;
 			if (w > 0 && w <= 64) {
 				if (out->kind == RZ_IL_ABS_TOP) {
 					rz_il_abs_val_init_known_bits(out, w, 1ULL, 0ULL);
@@ -1729,15 +1784,15 @@ static void eval_pure_rec(RzILAbsState *st, const RzILOpPure *op, RzILAbsVal *ou
 	}
 	case RZ_IL_OP_LOAD:
 	case RZ_IL_OP_LOADW: {
+		RzILMemIndex mem = op->code == RZ_IL_OP_LOAD ? op->op.load.mem : op->op.loadw.mem;
 		const RzILOpPure *key = op->code == RZ_IL_OP_LOAD ? op->op.load.key : op->op.loadw.key;
 		ut32 nbits = op->code == RZ_IL_OP_LOAD ? 8 : op->op.loadw.n_bits;
-		RzILAbsVal addr;
-		eval_pure_rec(st, key, &addr, depth + 1);
-		if (nbits == 0 || (nbits % 8) != 0) {
-			rz_il_abs_val_fini(&addr);
+		if (mem != 0 || nbits == 0 || (nbits % 8) != 0) {
 			rz_il_abs_val_init_top(out, nbits);
 			return;
 		}
+		RzILAbsVal addr;
+		eval_pure_rec(st, key, &addr, depth + 1, budget);
 		size_t nbytes = nbits / 8;
 		if (addr.kind == RZ_IL_ABS_STACK_OFF) {
 			stack_load_val(st, addr.data.stack_delta, nbytes, out);
@@ -1749,7 +1804,11 @@ static void eval_pure_rec(RzILAbsState *st, const RzILOpPure *op, RzILAbsVal *ou
 			ut8 buf[8] = { 0 };
 			if (!UT64_ADD_OVFCHK(caddr, nbytes) &&
 				st->read_ro(caddr, buf, nbytes, st->read_ro_user)) {
-				ut64 v = rz_read_ble(buf, st->big_endian, (int)nbits);
+				ut64 v = 0;
+				for (size_t i = 0; i < nbytes; i++) {
+					size_t shift_bits = st->big_endian ? ((nbytes - 1 - i) * 8) : (i * 8);
+					v |= ((ut64)buf[i]) << shift_bits;
+				}
 				rz_il_abs_val_init_const(out, nbits, v);
 				rz_il_abs_val_fini(&addr);
 				return;
@@ -1770,28 +1829,93 @@ static void eval_pure_rec(RzILAbsState *st, const RzILOpPure *op, RzILAbsVal *ou
  */
 RZ_API void rz_il_abs_state_eval_pure(RZ_NONNULL RzILAbsState *st, RZ_NONNULL const RzILOpPure *op, RZ_OUT RZ_NONNULL RzILAbsVal *out) {
 	rz_return_if_fail(st && op && out);
-	eval_pure_rec(st, op, out, 0);
+	AbsEvalBudget budget = {
+		.nodes_left = RZ_IL_ABS_MAX_NODES,
+		.splits_left = RZ_IL_ABS_MAX_SPLITS,
+		.exhausted = false,
+	};
+	eval_pure_rec(st, op, out, 0, &budget);
 }
 
-static bool effect_contains_jmp(const RzILOpEffect *eff, ut32 depth) {
-	if (!eff || depth > RZ_IL_ABS_MAX_DEPTH) {
+static bool effect_contains_jmp_rec(const RzILOpEffect *eff, ut32 depth, ut32 *nodes_left) {
+	if (!eff || depth > RZ_IL_ABS_MAX_DEPTH || *nodes_left == 0) {
 		return false;
 	}
+	(*nodes_left)--;
 	switch (eff->code) {
 	case RZ_IL_OP_JMP:
 		return true;
 	case RZ_IL_OP_SEQ:
-		return effect_contains_jmp(eff->op.seq.x, depth + 1) ||
-			effect_contains_jmp(eff->op.seq.y, depth + 1);
+		return effect_contains_jmp_rec(eff->op.seq.x, depth + 1, nodes_left) ||
+			effect_contains_jmp_rec(eff->op.seq.y, depth + 1, nodes_left);
 	case RZ_IL_OP_BLK:
-		return effect_contains_jmp(eff->op.blk.data_eff, depth + 1) ||
-			effect_contains_jmp(eff->op.blk.ctrl_eff, depth + 1);
+		return effect_contains_jmp_rec(eff->op.blk.data_eff, depth + 1, nodes_left) ||
+			effect_contains_jmp_rec(eff->op.blk.ctrl_eff, depth + 1, nodes_left);
 	case RZ_IL_OP_BRANCH:
-		return effect_contains_jmp(eff->op.branch.true_eff, depth + 1) ||
-			effect_contains_jmp(eff->op.branch.false_eff, depth + 1);
+		return effect_contains_jmp_rec(eff->op.branch.true_eff, depth + 1, nodes_left) ||
+			effect_contains_jmp_rec(eff->op.branch.false_eff, depth + 1, nodes_left);
 	default:
 		return false;
 	}
+}
+
+static bool effect_contains_jmp(const RzILOpEffect *eff, ut32 depth) {
+	ut32 nodes_left = RZ_IL_ABS_MAX_NODES;
+	return effect_contains_jmp_rec(eff, depth, &nodes_left);
+}
+
+static void havoc_effect_targets_rec(RzILAbsState *st, const RzILOpEffect *eff, ut32 depth, ut32 *nodes_left) {
+	if (!eff) {
+		return;
+	}
+	if (depth > RZ_IL_ABS_MAX_DEPTH || *nodes_left == 0) {
+		ht_up_clear(st->globals);
+		ht_up_clear(st->locals);
+		stack_invalidate_all(st);
+		return;
+	}
+	(*nodes_left)--;
+	switch (eff->code) {
+	case RZ_IL_OP_EMPTY:
+	case RZ_IL_OP_NOP:
+	case RZ_IL_OP_JMP:
+	case RZ_IL_OP_GOTO:
+		return;
+	case RZ_IL_OP_SET: {
+		HtUP *tbl = eff->op.set.is_local ? st->locals : st->globals;
+		ht_up_delete(tbl, eff->op.set.hash);
+		return;
+	}
+	case RZ_IL_OP_STORE:
+	case RZ_IL_OP_STOREW:
+		stack_invalidate_all(st);
+		return;
+	case RZ_IL_OP_SEQ:
+		havoc_effect_targets_rec(st, eff->op.seq.x, depth + 1, nodes_left);
+		havoc_effect_targets_rec(st, eff->op.seq.y, depth + 1, nodes_left);
+		return;
+	case RZ_IL_OP_BLK:
+		havoc_effect_targets_rec(st, eff->op.blk.data_eff, depth + 1, nodes_left);
+		havoc_effect_targets_rec(st, eff->op.blk.ctrl_eff, depth + 1, nodes_left);
+		return;
+	case RZ_IL_OP_BRANCH:
+		havoc_effect_targets_rec(st, eff->op.branch.true_eff, depth + 1, nodes_left);
+		havoc_effect_targets_rec(st, eff->op.branch.false_eff, depth + 1, nodes_left);
+		return;
+	case RZ_IL_OP_REPEAT:
+		havoc_effect_targets_rec(st, eff->op.repeat.data_eff, depth + 1, nodes_left);
+		return;
+	default:
+		ht_up_clear(st->globals);
+		ht_up_clear(st->locals);
+		stack_invalidate_all(st);
+		return;
+	}
+}
+
+static void havoc_effect_targets(RzILAbsState *st, const RzILOpEffect *eff, ut32 depth) {
+	ut32 nodes_left = RZ_IL_ABS_MAX_NODES;
+	havoc_effect_targets_rec(st, eff, depth, &nodes_left);
 }
 
 static void record_jmp(RzILAbsStepResult *res, const RzILAbsVal *dst) {
@@ -1822,35 +1946,48 @@ static void merge_step_results(RzILAbsStepResult *dst, const RzILAbsStepResult *
 			dst->jmp_is_const = false;
 		}
 	}
+	if (src->has_branch) {
+		dst->has_branch = true;
+		dst->branch_known = false;
+		dst->branch_taken = false;
+	}
 	if (src->unmodeled) {
 		dst->unmodeled = true;
 	}
 }
 
-static bool eval_effect_rec(RzILAbsState *st, const RzILOpEffect *eff, RzILAbsStepResult *res, ut32 depth) {
-	if (!eff || depth > RZ_IL_ABS_MAX_DEPTH) {
+static bool eval_effect_rec(RzILAbsState *st, const RzILOpEffect *eff, RzILAbsStepResult *res, ut32 depth, AbsEvalBudget *budget) {
+	if (!eff) {
+		return false;
+	}
+	if (depth > RZ_IL_ABS_MAX_DEPTH || budget->nodes_left == 0) {
+		if (budget->nodes_left == 0) {
+			budget->exhausted = true;
+		}
+		havoc_effect_targets(st, eff, depth);
 		if (res) {
 			res->unmodeled = true;
 		}
 		return false;
 	}
+	budget->nodes_left--;
 	switch (eff->code) {
 	case RZ_IL_OP_EMPTY:
 	case RZ_IL_OP_NOP:
 		return true;
 	case RZ_IL_OP_SEQ:
-		if (!eval_effect_rec(st, eff->op.seq.x, res, depth + 1)) {
+		if (!eval_effect_rec(st, eff->op.seq.x, res, depth + 1, budget)) {
 			return false;
 		}
-		return eval_effect_rec(st, eff->op.seq.y, res, depth + 1);
+		return eval_effect_rec(st, eff->op.seq.y, res, depth + 1, budget);
 	case RZ_IL_OP_BLK:
-		if (!eval_effect_rec(st, eff->op.blk.data_eff, res, depth + 1)) {
+		if (!eval_effect_rec(st, eff->op.blk.data_eff, res, depth + 1, budget)) {
 			return false;
 		}
-		return eval_effect_rec(st, eff->op.blk.ctrl_eff, res, depth + 1);
+		return eval_effect_rec(st, eff->op.blk.ctrl_eff, res, depth + 1, budget);
 	case RZ_IL_OP_SET: {
 		RzILAbsVal val;
-		eval_pure_rec(st, eff->op.set.x, &val, depth + 1);
+		eval_pure_rec(st, eff->op.set.x, &val, depth + 1, budget);
 		HtUP *tbl = eff->op.set.is_local ? st->locals : st->globals;
 		state_set_var_hash(tbl, eff->op.set.hash, &val);
 		rz_il_abs_val_fini(&val);
@@ -1858,26 +1995,30 @@ static bool eval_effect_rec(RzILAbsState *st, const RzILOpEffect *eff, RzILAbsSt
 	}
 	case RZ_IL_OP_JMP: {
 		RzILAbsVal dst;
-		eval_pure_rec(st, eff->op.jmp.dst, &dst, depth + 1);
+		eval_pure_rec(st, eff->op.jmp.dst, &dst, depth + 1, budget);
 		record_jmp(res, &dst);
 		rz_il_abs_val_fini(&dst);
 		return true;
 	}
 	case RZ_IL_OP_STORE:
 	case RZ_IL_OP_STOREW: {
+		RzILMemIndex mem = eff->code == RZ_IL_OP_STORE ? eff->op.store.mem : eff->op.storew.mem;
+		if (mem != 0) {
+			return true;
+		}
 		const RzILOpPure *key = eff->code == RZ_IL_OP_STORE ? eff->op.store.key : eff->op.storew.key;
 		const RzILOpPure *pval = eff->code == RZ_IL_OP_STORE ? eff->op.store.value : eff->op.storew.value;
 		RzILAbsVal addr, val;
-		eval_pure_rec(st, key, &addr, depth + 1);
-		eval_pure_rec(st, pval, &val, depth + 1);
+		eval_pure_rec(st, key, &addr, depth + 1, budget);
+		eval_pure_rec(st, pval, &val, depth + 1, budget);
 		size_t nbytes = eff->code == RZ_IL_OP_STORE ? 1 : ((val.width + 7) / 8);
-		if (eff->code == RZ_IL_OP_STOREW && nbytes == 0) {
-			/* Unknown width store to stack invalidates stack slots conservatively */
-			if (addr.kind == RZ_IL_ABS_STACK_OFF) {
+		if (addr.kind == RZ_IL_ABS_STACK_OFF) {
+			if (nbytes == 0) {
+				/* Unknown width store to stack invalidates stack slots conservatively */
 				stack_invalidate_all(st);
+			} else {
+				stack_store_val(st, addr.data.stack_delta, &val, nbytes);
 			}
-		} else if (addr.kind == RZ_IL_ABS_STACK_OFF) {
-			stack_store_val(st, addr.data.stack_delta, &val, nbytes);
 		} else if (!rz_il_abs_val_is_const_u64(&addr, NULL)) {
 			/* Unknown address write may alias stack */
 			stack_invalidate_all(st);
@@ -1888,7 +2029,7 @@ static bool eval_effect_rec(RzILAbsState *st, const RzILOpEffect *eff, RzILAbsSt
 	}
 	case RZ_IL_OP_BRANCH: {
 		RzILAbsVal cond;
-		eval_pure_rec(st, eff->op.branch.condition, &cond, depth + 1);
+		eval_pure_rec(st, eff->op.branch.condition, &cond, depth + 1, budget);
 		bool mt = rz_il_abs_val_may_be_bool(&cond, true);
 		bool mf = rz_il_abs_val_may_be_bool(&cond, false);
 		rz_il_abs_val_fini(&cond);
@@ -1896,32 +2037,52 @@ static bool eval_effect_rec(RzILAbsState *st, const RzILOpEffect *eff, RzILAbsSt
 		bool is_ctrl_branch = effect_contains_jmp(eff->op.branch.true_eff, 0) ||
 			effect_contains_jmp(eff->op.branch.false_eff, 0);
 		if (res && is_ctrl_branch) {
-			res->has_branch = true;
-			if (mt != mf) {
-				res->branch_known = true;
-				res->branch_taken = mt;
+			if (!res->has_branch) {
+				res->has_branch = true;
+				if (mt != mf) {
+					res->branch_known = true;
+					res->branch_taken = mt;
+				}
+			} else {
+				res->branch_known = false;
+				res->branch_taken = false;
 			}
 		}
 
 		if (mt && !mf) {
-			return eval_effect_rec(st, eff->op.branch.true_eff, res, depth + 1);
+			return eval_effect_rec(st, eff->op.branch.true_eff, res, depth + 1, budget);
 		}
 		if (mf && !mt) {
-			return eval_effect_rec(st, eff->op.branch.false_eff, res, depth + 1);
+			return eval_effect_rec(st, eff->op.branch.false_eff, res, depth + 1, budget);
 		}
+		if (budget->splits_left == 0) {
+			budget->exhausted = true;
+			havoc_effect_targets(st, eff->op.branch.true_eff, depth + 1);
+			havoc_effect_targets(st, eff->op.branch.false_eff, depth + 1);
+			if (res) {
+				res->unmodeled = true;
+			}
+			return true;
+		}
+		budget->splits_left--;
 		RzILAbsState *tstate = rz_il_abs_state_clone(st);
 		if (!tstate) {
 			return false;
 		}
 		RzILAbsStepResult tres = { 0 };
-		bool ok_t = eval_effect_rec(tstate, eff->op.branch.true_eff, &tres, depth + 1);
-		bool ok_f = eval_effect_rec(st, eff->op.branch.false_eff, res, depth + 1);
+		bool ok_t = eval_effect_rec(tstate, eff->op.branch.true_eff, &tres, depth + 1, budget);
+		bool ok_f = eval_effect_rec(st, eff->op.branch.false_eff, res, depth + 1, budget);
 		rz_il_abs_state_join(st, tstate);
 		rz_il_abs_state_free(tstate);
 		merge_step_results(res, &tres);
 		return ok_t && ok_f;
 	}
 	case RZ_IL_OP_REPEAT:
+		havoc_effect_targets(st, eff->op.repeat.data_eff, depth + 1);
+		if (res) {
+			res->unmodeled = true;
+		}
+		return true;
 	case RZ_IL_OP_GOTO:
 	default:
 		if (res) {
@@ -1940,16 +2101,20 @@ RZ_API bool rz_il_abs_state_eval_effect(RZ_NONNULL RzILAbsState *st, RZ_NONNULL 
 	RZ_NULLABLE RZ_OUT RzILAbsStepResult *res_out) {
 	rz_return_val_if_fail(st && eff, false);
 	RzILAbsStepResult res = { 0 };
-	ht_up_free(st->locals);
-	st->locals = ht_up_new(NULL, abs_val_free_cb);
-	if (!st->locals) {
-		return false;
+	if (ht_up_size(st->locals) > 0) {
+		ht_up_clear(st->locals);
 	}
-	bool ok = eval_effect_rec(st, eff, &res, 0);
-	ht_up_free(st->locals);
-	st->locals = ht_up_new(NULL, abs_val_free_cb);
-	if (!st->locals) {
-		return false;
+	AbsEvalBudget budget = {
+		.nodes_left = RZ_IL_ABS_MAX_NODES,
+		.splits_left = RZ_IL_ABS_MAX_SPLITS,
+		.exhausted = false,
+	};
+	bool ok = eval_effect_rec(st, eff, &res, 0, &budget);
+	if (budget.exhausted) {
+		res.unmodeled = true;
+	}
+	if (ht_up_size(st->locals) > 0) {
+		ht_up_clear(st->locals);
 	}
 	if (res_out) {
 		*res_out = res;

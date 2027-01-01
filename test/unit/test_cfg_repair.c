@@ -410,6 +410,266 @@ bool test_cfg_repair_trampoline_folding_x86(void) {
 	mu_end;
 }
 
+bool test_cfg_repair_arm64_tbz_opaque(void) {
+	/*
+	 * ARM64 TBZ lifts as BRANCH(bit, NULL, JMP(tgt)) (jump in false_eff).
+	 * Case 1 (taken): bit 0 of x0 == 0 -> jump to 0x4114, prune fallthrough 0x4108.
+	 *   0x4100: mov x0, #0          ; 00 00 80 d2
+	 *   0x4104: tbz x0, #0, 0x4114  ; 80 00 00 36
+	 *   0x4108: mov x0, #2          ; 40 00 80 d2
+	 *   0x410c: ret                 ; c0 03 5f d6
+	 *   0x4114: mov x0, #7          ; e0 00 80 d2
+	 *   0x4118: ret                 ; c0 03 5f d6
+	 */
+	ut8 code[0x30];
+	memset(code, 0, sizeof(code));
+	const ut8 taken_seq[] = {
+		0x00, 0x00, 0x80, 0xd2,
+		0x80, 0x00, 0x00, 0x36,
+		0x40, 0x00, 0x80, 0xd2,
+		0xc0, 0x03, 0x5f, 0xd6
+	};
+	const ut8 tgt_seq[] = {
+		0xe0, 0x00, 0x80, 0xd2,
+		0xc0, 0x03, 0x5f, 0xd6
+	};
+	memcpy(code, taken_seq, sizeof(taken_seq));
+	memcpy(code + 0x14, tgt_seq, sizeof(tgt_seq));
+
+	RzCore *core = setup_mem_core("arm", 64, 0x4100, code, sizeof(code), true);
+	mu_assert_notnull(core, "arm64 tbz taken core");
+	rz_core_analysis_fcn(core, 0x4100, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+
+	RzAnalysisBlock *b0 = rz_analysis_get_block_at(core->analysis, 0x4100);
+	mu_assert_notnull(b0, "arm64 tbz taken bb0");
+	mu_assert_eq(b0->jump, 0x4114, "opaque taken tbz folds to jump target 0x4114");
+	mu_assert_eq(b0->fail, UT64_MAX, "opaque taken tbz drops fail edge");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0x4114), "live tbz target kept");
+	mu_assert_null(rz_analysis_get_block_at(core->analysis, 0x4108), "dead tbz fallthrough pruned");
+	rz_core_free(core);
+
+	/*
+	 * Case 2 (not-taken): bit 0 of x0 == 1 -> fall through to 0x4208, prune 0x4214.
+	 *   0x4200: mov x0, #1          ; 20 00 80 d2
+	 *   0x4204: tbz x0, #0, 0x4214  ; 80 00 00 36
+	 *   0x4208: mov x0, #2          ; 40 00 80 d2
+	 *   0x420c: ret                 ; c0 03 5f d6
+	 *   0x4214: mov x0, #7          ; e0 00 80 d2
+	 *   0x4218: ret                 ; c0 03 5f d6
+	 */
+	memset(code, 0, sizeof(code));
+	const ut8 not_taken_seq[] = {
+		0x20, 0x00, 0x80, 0xd2,
+		0x80, 0x00, 0x00, 0x36,
+		0x40, 0x00, 0x80, 0xd2,
+		0xc0, 0x03, 0x5f, 0xd6
+	};
+	memcpy(code, not_taken_seq, sizeof(not_taken_seq));
+	memcpy(code + 0x14, tgt_seq, sizeof(tgt_seq));
+
+	core = setup_mem_core("arm", 64, 0x4200, code, sizeof(code), true);
+	mu_assert_notnull(core, "arm64 tbz not-taken core");
+	rz_core_analysis_fcn(core, 0x4200, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+
+	b0 = rz_analysis_get_block_at(core->analysis, 0x4200);
+	mu_assert_notnull(b0, "arm64 tbz not-taken bb0");
+	mu_assert_eq(b0->jump, 0x4208, "opaque not-taken tbz folds to fallthrough 0x4208");
+	mu_assert_eq(b0->fail, UT64_MAX, "opaque not-taken tbz drops dead target");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0x4208), "live tbz fallthrough kept");
+	mu_assert_null(rz_analysis_get_block_at(core->analysis, 0x4214), "dead tbz jump target pruned");
+	rz_core_free(core);
+	mu_end;
+}
+
+bool test_cfg_repair_shared_epilogue_not_rewritten(void) {
+	/*
+	 * Two predecessors share `jmp rax` at 0x900c:
+	 *   0x9000: test edi, edi           ; 85 ff
+	 *   0x9002: jz 0x9012               ; 74 0e
+	 *   0x9004: mov rax, 0x9030         ; 48 c7 c0 30 90 00 00
+	 *   0x900b: nop                     ; 90
+	 *   0x900c: jmp rax                 ; ff e0       <-- shared join point
+	 *   0x9012: mov rax, rbx            ; 48 89 d8
+	 *   0x9015: jmp 0x900c              ; eb f5
+	 *   0x9030: ret                     ; c3
+	 */
+	ut8 code[0x40];
+	memset(code, 0x90, sizeof(code));
+	const ut8 jmp_seq[] = {
+		0x85, 0xff,
+		0x74, 0x0e,
+		0x48, 0xc7, 0xc0, 0x30, 0x90, 0x00, 0x00,
+		0x90,
+		0xff, 0xe0
+	};
+	const ut8 other_jmp[] = { 0x48, 0x89, 0xd8, 0xeb, 0xf5 };
+	memcpy(code, jmp_seq, sizeof(jmp_seq));
+	memcpy(code + 0x12, other_jmp, sizeof(other_jmp));
+	code[0x30] = 0xc3;
+
+	RzCore *core = setup_mem_core("x86", 64, 0x9000, code, sizeof(code), true);
+	mu_assert_notnull(core, "shared jmp core");
+	rz_core_analysis_fcn(core, 0x9000, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+
+	RzAnalysisBlock *shared_jmp = rz_analysis_get_block_at(core->analysis, 0x900c);
+	mu_assert_notnull(shared_jmp, "shared jmp rax split into own block");
+	mu_assert_eq(shared_jmp->jump, UT64_MAX, "shared jmp rax not falsely rewritten to 0x9030");
+	mu_assert_null(rz_analysis_get_block_at(core->analysis, 0x9030), "spurious target block not created");
+	RzAnalysisHint *hint = rz_analysis_hint_get(core->analysis, 0x900c);
+	mu_assert_true(!hint || hint->jump == UT64_MAX, "no spurious jump hint on shared jmp rax");
+	rz_analysis_hint_free(hint);
+	rz_core_free(core);
+
+	/*
+	 * Two predecessors share `ret` at 0x9109:
+	 *   0x9100: test edi, edi           ; 85 ff
+	 *   0x9102: jz 0x910c               ; 74 08
+	 *   0x9104: push 0x9130             ; 68 30 91 00 00
+	 *   0x9109: ret                     ; c3          <-- shared join point
+	 *   0x910c: nop                     ; 90
+	 *   0x910d: jmp 0x9109              ; eb fa
+	 *   0x9130: ret                     ; c3
+	 */
+	memset(code, 0x90, sizeof(code));
+	const ut8 ret_seq[] = {
+		0x85, 0xff,
+		0x74, 0x08,
+		0x68, 0x30, 0x91, 0x00, 0x00,
+		0xc3
+	};
+	const ut8 other_ret[] = { 0x90, 0xeb, 0xfa };
+	memcpy(code, ret_seq, sizeof(ret_seq));
+	memcpy(code + 0x0c, other_ret, sizeof(other_ret));
+	code[0x30] = 0xc3;
+
+	core = setup_mem_core("x86", 64, 0x9100, code, sizeof(code), true);
+	mu_assert_notnull(core, "shared ret core");
+	rz_core_analysis_fcn(core, 0x9100, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+
+	RzAnalysisBlock *shared_ret = rz_analysis_get_block_at(core->analysis, 0x9109);
+	mu_assert_notnull(shared_ret, "shared ret split into own block");
+	mu_assert_eq(shared_ret->jump, UT64_MAX, "shared ret not falsely rewritten to 0x9130");
+	mu_assert_null(rz_analysis_get_block_at(core->analysis, 0x9130), "spurious ret target block not created");
+	hint = rz_analysis_hint_get(core->analysis, 0x9109);
+	mu_assert_true(!hint || hint->jump == UT64_MAX, "no spurious jump hint on shared ret");
+	rz_analysis_hint_free(hint);
+	rz_core_free(core);
+	mu_end;
+}
+
+bool test_cfg_repair_config_max_window_clamp(void) {
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "core");
+	rz_config_set_i(core->config, "analysis.deobf.max_window", 0);
+	mu_assert_eq(rz_config_get_i(core->config, "analysis.deobf.max_window"), 1, "clamped low value synced to config node");
+	mu_assert_eq(rz_analysis_get_options(core->analysis)->deobf_max_window, 1, "clamped low value synced to analysis opt");
+
+	rz_config_set_i(core->config, "analysis.deobf.max_window", 999);
+	mu_assert_eq(rz_config_get_i(core->config, "analysis.deobf.max_window"), 256, "clamped high value synced to config node");
+	mu_assert_eq(rz_analysis_get_options(core->analysis)->deobf_max_window, 256, "clamped high value synced to analysis opt");
+
+	rz_core_free(core);
+	mu_end;
+}
+
+static void add_test_bin_section(RzBinObject *obj, const char *name, ut64 vaddr, ut64 vsize, ut32 perm) {
+	RzBinSection *sec = RZ_NEW0(RzBinSection);
+	if (!sec) {
+		return;
+	}
+	sec->name = rz_str_dup(name);
+	sec->vaddr = vaddr;
+	sec->vsize = vsize;
+	sec->size = vsize;
+	sec->perm = perm;
+	sec->is_segment = false;
+	rz_pvector_push(obj->sections, sec);
+}
+
+bool test_cfg_repair_bin_sections_rebase_and_perms(void) {
+	/*
+	 * Simulate a PIE/rebased binary (baddr_shift = 0x400000) mapped into a single RX IO map:
+	 *   .text                 : vaddr 0x1000 -> 0x401000 (RZ_PERM_RX)
+	 *   .rodata               : vaddr 0x2000 -> 0x402000 (RZ_PERM_R)
+	 *   __DATA_CONST.__auth_got: vaddr 0x3000 -> 0x403000 (RZ_PERM_R, dynamic reloc section)
+	 */
+	const ut64 baddr = 0x400000;
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "core");
+	rz_config_set_b(core->config, "scr.interactive", false);
+	RzCoreFile *cf = rz_core_file_open(core, "malloc://0x4000", RZ_PERM_RWX, baddr);
+	mu_assert_notnull(cf, "open malloc");
+	rz_core_bin_load(core, "malloc://0x4000", baddr);
+	RzBinFile *bf = rz_bin_cur(core->bin);
+	if (!bf) {
+		RzBinOptions opt;
+		rz_bin_options_init(&opt, cf->fd, baddr, 0, false);
+		opt.filename = "rebased_test";
+		rz_bin_open_io(core->bin, &opt);
+		bf = rz_bin_cur(core->bin);
+	}
+	mu_assert_notnull(bf, "bin file");
+	mu_assert_notnull(bf->o, "bin object");
+
+	bf->o->baddr_shift = baddr;
+	if (!bf->o->sections) {
+		bf->o->sections = rz_pvector_new((RzPVectorFree)rz_bin_section_free);
+	}
+	add_test_bin_section(bf->o, ".text", 0x1000, 0x1000, RZ_PERM_RX);
+	add_test_bin_section(bf->o, ".rodata", 0x2000, 0x1000, RZ_PERM_R);
+	add_test_bin_section(bf->o, "__DATA_CONST.__auth_got", 0x3000, 0x1000, RZ_PERM_R);
+
+	/* Ensure IO map is RX so non-X target rejection must come from section perm check */
+	RzIOMap *map = rz_io_map_get(core->io, baddr + 0x1000);
+	mu_assert_notnull(map, "io map");
+	map->perm = RZ_PERM_RX;
+
+	/*
+	 * 0x401000: mov rax, qword [rip + 0xff9] ; reads [0x402000] = 0x401030 (.rodata)
+	 * 0x401007: jmp rax
+	 * 0x401030: ret
+	 * 0x401100: mov rax, qword [rip + 0x1ef9]; reads [0x403000] = 0x401030 (__auth_got)
+	 * 0x401107: jmp rax
+	 */
+	ut8 ro_fn[] = { 0x48, 0x8b, 0x05, 0xf9, 0x0f, 0x00, 0x00, 0xff, 0xe0 };
+	ut8 got_fn[] = { 0x48, 0x8b, 0x05, 0xf9, 0x1e, 0x00, 0x00, 0xff, 0xe0 };
+	ut8 ret_op[] = { 0xc3 };
+	ut8 ptr_buf[8];
+	rz_write_le64(ptr_buf, baddr + 0x1030);
+
+	map->perm = RZ_PERM_RWX;
+	rz_io_write_at(core->io, baddr + 0x1000, ro_fn, sizeof(ro_fn));
+	rz_io_write_at(core->io, baddr + 0x1030, ret_op, sizeof(ret_op));
+	rz_io_write_at(core->io, baddr + 0x1100, got_fn, sizeof(got_fn));
+	rz_io_write_at(core->io, baddr + 0x2000, ptr_buf, sizeof(ptr_buf));
+	rz_io_write_at(core->io, baddr + 0x3000, ptr_buf, sizeof(ptr_buf));
+	map->perm = RZ_PERM_RX;
+
+	rz_config_set(core->config, "asm.arch", "x86");
+	rz_config_set_i(core->config, "asm.bits", 64);
+	rz_config_set_b(core->config, "analysis.deobf.cfg", true);
+	rz_config_set_b(core->config, "analysis.deobf.ro_mem", true);
+
+	/* Target validation must accept .text (RX) and reject .rodata (R-only inside RX IO map) */
+	mu_assert_true(rz_analysis_cfg_repair_is_valid_target(core->analysis, baddr + 0x1030), ".text target accepted");
+	mu_assert_false(rz_analysis_cfg_repair_is_valid_target(core->analysis, baddr + 0x2000), ".rodata target rejected despite RX IO map");
+
+	/* Rebased .rodata pointer load resolves */
+	rz_core_analysis_fcn(core, baddr + 0x1000, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	RzAnalysisBlock *b_ro = rz_analysis_get_block_at(core->analysis, baddr + 0x1000);
+	mu_assert_notnull(b_ro, "rodata bb");
+	mu_assert_eq(b_ro->jump, baddr + 0x1030, "rebased .rodata indirect jump resolves");
+
+	/* Mach-O __DATA_CONST.__auth_got pointer load is rejected */
+	rz_core_analysis_fcn(core, baddr + 0x1100, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	RzAnalysisBlock *b_got = rz_analysis_get_block_at(core->analysis, baddr + 0x1100);
+	mu_assert_notnull(b_got, "auth_got bb");
+	mu_assert_eq(b_got->jump, UT64_MAX, "Mach-O __auth_got indirect jump stays unresolved");
+
+	rz_core_free(core);
+	mu_end;
+}
+
 bool test_cfg_repair_multiblock_diamond_targets_x64(void) {
 	/*
 	 * 0x7000: test edi, edi           ; 85 ff
@@ -454,13 +714,13 @@ bool test_cfg_repair_multiblock_diamond_targets_x64(void) {
 
 bool test_cfg_repair_encrypted_jmptbl_x64(void) {
 	/*
-	 * Obfuscated XOR-encoded indirect branch table in RO memory:
-	 * 0x8000: cmp edi, 2                      ; 83 ff 02
-	 * 0x8003: ja 0x8050                       ; 77 4b
-	 * 0x8005: lea rax, [rip + 0x54]           ; 48 8d 05 54 00 00 00  -> 0x8060
-	 * 0x800c: mov rax, [rax + rdi*8]          ; 48 8b 04 f8
-	 * 0x8010: xor rax, 0x5555                 ; 48 35 55 55 00 00
-	 * 0x8016: jmp rax                         ; ff e0
+	 * Obfuscated XOR-encoded indirect branch table in RO memory (64-bit cmp):
+	 * 0x8000: cmp rdi, 2                      ; 48 83 ff 02
+	 * 0x8004: ja 0x8050                       ; 77 4a
+	 * 0x8006: lea rax, [rip + 0x53]           ; 48 8d 05 53 00 00 00  -> 0x8060
+	 * 0x800d: mov rax, [rax + rdi*8]          ; 48 8b 04 f8
+	 * 0x8011: xor rax, 0x5555                 ; 48 35 55 55 00 00
+	 * 0x8017: jmp rax                         ; ff e0
 	 * 0x8030: mov eax, 1; ret
 	 * 0x8040: mov eax, 2; ret
 	 * 0x8050: mov eax, 3; ret
@@ -469,9 +729,9 @@ bool test_cfg_repair_encrypted_jmptbl_x64(void) {
 	ut8 code[0x90];
 	memset(code, 0x90, sizeof(code));
 	const ut8 hdr[] = {
-		0x83, 0xff, 0x02,
-		0x77, 0x4b,
-		0x48, 0x8d, 0x05, 0x54, 0x00, 0x00, 0x00,
+		0x48, 0x83, 0xff, 0x02,
+		0x77, 0x4a,
+		0x48, 0x8d, 0x05, 0x53, 0x00, 0x00, 0x00,
 		0x48, 0x8b, 0x04, 0xf8,
 		0x48, 0x35, 0x55, 0x55, 0x00, 0x00,
 		0xff, 0xe0
@@ -491,7 +751,7 @@ bool test_cfg_repair_encrypted_jmptbl_x64(void) {
 	mu_assert_notnull(core, "enc jmptbl core");
 	rz_core_analysis_fcn(core, 0x8000, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
 
-	RzAnalysisBlock *db = rz_analysis_get_block_at(core->analysis, 0x8005);
+	RzAnalysisBlock *db = rz_analysis_get_block_at(core->analysis, 0x8006);
 	mu_assert_notnull(db, "dispatch bb");
 	mu_assert_notnull(db->switch_op, "XOR jmptbl switch_op created");
 	mu_assert_eq(rz_pvector_len(db->switch_op->cases), 3, "3 XOR-decoded targets recovered");
@@ -500,14 +760,422 @@ bool test_cfg_repair_encrypted_jmptbl_x64(void) {
 	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0x8050), "case 2 bb");
 	rz_core_free(core);
 
+	/* 32-bit cmp edi, 2 with explicit zero-extending mov ecx, edi in dispatch bb succeeds */
+	memset(code, 0x90, sizeof(code));
+	const ut8 hdr32[] = {
+		0x83, 0xff, 0x02, /* 0x8100: cmp edi, 2 */
+		0x77, 0x4b, /* 0x8103: ja 0x8150 */
+		0x89, 0xf9, /* 0x8105: mov ecx, edi */
+		0x48, 0x8d, 0x05, 0x52, 0x00, 0x00, 0x00, /* 0x8107: lea rax, [rip + 0x52] -> 0x8160 */
+		0x48, 0x8b, 0x04, 0xc8, /* 0x810e: mov rax, [rax + rcx*8] */
+		0x48, 0x35, 0x55, 0x55, 0x00, 0x00, /* 0x8112: xor rax, 0x5555 */
+		0xff, 0xe0 /* 0x8118: jmp rax */
+	};
+	memcpy(code, hdr32, sizeof(hdr32));
+	memcpy(code + 0x30, t0, sizeof(t0));
+	memcpy(code + 0x40, t1, sizeof(t1));
+	memcpy(code + 0x50, t2, sizeof(t2));
+	rz_write_le64(code + 0x60, 0x8130ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x68, 0x8140ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x70, 0x8150ULL ^ 0x5555ULL);
+
+	core = setup_mem_core("x86", 64, 0x8100, code, sizeof(code), true);
+	mu_assert_notnull(core, "enc jmptbl 32-bit zext core");
+	rz_core_analysis_fcn(core, 0x8100, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	db = rz_analysis_get_block_at(core->analysis, 0x8105);
+	mu_assert_notnull(db, "32-bit zext dispatch bb");
+	mu_assert_notnull(db->switch_op, "32-bit cmp + mov ecx, edi recovers switch_op");
+	mu_assert_eq(rz_pvector_len(db->switch_op->cases), 3, "3 targets recovered via zero-extended 32-bit index");
+	rz_core_free(core);
+
 	/* Negative fail-closed test: corrupt entry 1 to unmapped address -> must reject entire table */
+	memset(code, 0x90, sizeof(code));
+	memcpy(code, hdr, sizeof(hdr));
+	memcpy(code + 0x30, t0, sizeof(t0));
+	memcpy(code + 0x40, t1, sizeof(t1));
+	memcpy(code + 0x50, t2, sizeof(t2));
+	rz_write_le64(code + 0x60, 0x8030ULL ^ 0x5555ULL);
 	rz_write_le64(code + 0x68, 0xdeadbeefULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x70, 0x8050ULL ^ 0x5555ULL);
 	core = setup_mem_core("x86", 64, 0x8000, code, sizeof(code), true);
 	mu_assert_notnull(core, "corrupt jmptbl core");
 	rz_core_analysis_fcn(core, 0x8000, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
-	db = rz_analysis_get_block_at(core->analysis, 0x8005);
+	db = rz_analysis_get_block_at(core->analysis, 0x8006);
 	mu_assert_notnull(db, "corrupt dispatch bb");
 	mu_assert_null(db->switch_op, "corrupt table fails closed with no switch_op");
+	rz_core_free(core);
+	mu_end;
+}
+
+bool test_cfg_repair_bounded_table_exclusive_bounds_x64(void) {
+	ut8 code[0x90];
+	const ut8 t0[] = { 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 t1[] = { 0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 t2[] = { 0xb8, 0x03, 0x00, 0x00, 0x00, 0xc3 };
+
+	/*
+	 * Exclusive upper bound via jae (HS): cmp rdi, 2; jae default -> strictly 0..1.
+	 * XOR-encoded so built-in analysis.jmptbl cannot match; slot [2] is deliberately
+	 * corrupt (0xdeadbeef) to verify index 2 is NOT read.
+	 */
+	memset(code, 0x90, sizeof(code));
+	const ut8 jae_seq[] = {
+		0x48, 0x83, 0xff, 0x02, /* 0x8200: cmp rdi, 2 */
+		0x73, 0x4a, /* 0x8204: jae 0x8250 */
+		0x48, 0x8d, 0x05, 0x53, 0x00, 0x00, 0x00, /* 0x8206: lea rax, [rip + 0x53] -> 0x8260 */
+		0x48, 0x8b, 0x04, 0xf8, /* 0x820d: mov rax, [rax + rdi*8] */
+		0x48, 0x35, 0x55, 0x55, 0x00, 0x00, /* 0x8211: xor rax, 0x5555 */
+		0xff, 0xe0 /* 0x8217: jmp rax */
+	};
+	memcpy(code, jae_seq, sizeof(jae_seq));
+	memcpy(code + 0x30, t0, sizeof(t0));
+	memcpy(code + 0x40, t1, sizeof(t1));
+	memcpy(code + 0x50, t2, sizeof(t2));
+	rz_write_le64(code + 0x60, 0x8230ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x68, 0x8240ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x70, 0xdeadbeefULL ^ 0x5555ULL);
+
+	RzCore *core = setup_mem_core("x86", 64, 0x8200, code, sizeof(code), true);
+	mu_assert_notnull(core, "jae core");
+	rz_core_analysis_fcn(core, 0x8200, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	RzAnalysisBlock *db = rz_analysis_get_block_at(core->analysis, 0x8206);
+	mu_assert_notnull(db, "jae dispatch bb");
+	mu_assert_notnull(db->switch_op, "jae switch_op created");
+	mu_assert_eq(rz_pvector_len(db->switch_op->cases), 2, "jae enumerates strictly 0..N-1 (2 cases)");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0x8230), "jae case 0");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0x8240), "jae case 1");
+	rz_core_free(core);
+
+	/*
+	 * Exclusive upper bound via jb (LO): cmp rdi, 2; jb in_bounds -> strictly 0..1.
+	 * Slot [2] is deliberately corrupt (0xdeadbeef) to verify index 2 is NOT read.
+	 */
+	memset(code, 0x90, sizeof(code));
+	const ut8 jb_hdr[] = {
+		0x48, 0x83, 0xff, 0x02, /* 0x8300: cmp rdi, 2 */
+		0x72, 0x0a, /* 0x8304: jb 0x8310 */
+		0xc3 /* 0x8306: ret (default) */
+	};
+	const ut8 jb_disp[] = {
+		0x48, 0x8d, 0x05, 0x49, 0x00, 0x00, 0x00, /* 0x8310: lea rax, [rip + 0x49] -> 0x8360 */
+		0x48, 0x8b, 0x04, 0xf8, /* 0x8317: mov rax, [rax + rdi*8] */
+		0x48, 0x35, 0x55, 0x55, 0x00, 0x00, /* 0x831b: xor rax, 0x5555 */
+		0xff, 0xe0 /* 0x8321: jmp rax */
+	};
+	memcpy(code, jb_hdr, sizeof(jb_hdr));
+	memcpy(code + 0x10, jb_disp, sizeof(jb_disp));
+	memcpy(code + 0x30, t0, sizeof(t0));
+	memcpy(code + 0x40, t1, sizeof(t1));
+	rz_write_le64(code + 0x60, 0x8330ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x68, 0x8340ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x70, 0xdeadbeefULL ^ 0x5555ULL);
+
+	core = setup_mem_core("x86", 64, 0x8300, code, sizeof(code), true);
+	mu_assert_notnull(core, "jb core");
+	rz_core_analysis_fcn(core, 0x8300, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	db = rz_analysis_get_block_at(core->analysis, 0x8310);
+	mu_assert_notnull(db, "jb dispatch bb");
+	mu_assert_notnull(db->switch_op, "jb switch_op created");
+	mu_assert_eq(rz_pvector_len(db->switch_op->cases), 2, "jb enumerates strictly 0..N-1 (2 cases)");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0x8330), "jb case 0");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0x8340), "jb case 1");
+	rz_core_free(core);
+
+	/* Inclusive upper bound via jbe (LS): cmp rdi, 2; jbe in_bounds -> 0..2 (3 cases) */
+	memset(code, 0x90, sizeof(code));
+	ut8 jbe_hdr[sizeof(jb_hdr)];
+	memcpy(jbe_hdr, jb_hdr, sizeof(jb_hdr));
+	jbe_hdr[4] = 0x76; /* jbe */
+	memcpy(code, jbe_hdr, sizeof(jbe_hdr));
+	memcpy(code + 0x10, jb_disp, sizeof(jb_disp));
+	memcpy(code + 0x30, t0, sizeof(t0));
+	memcpy(code + 0x40, t1, sizeof(t1));
+	memcpy(code + 0x50, t2, sizeof(t2));
+	rz_write_le64(code + 0x60, 0x8430ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x68, 0x8440ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x70, 0x8450ULL ^ 0x5555ULL);
+
+	core = setup_mem_core("x86", 64, 0x8400, code, sizeof(code), true);
+	mu_assert_notnull(core, "jbe core");
+	rz_core_analysis_fcn(core, 0x8400, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	db = rz_analysis_get_block_at(core->analysis, 0x8410);
+	mu_assert_notnull(db, "jbe dispatch bb");
+	mu_assert_notnull(db->switch_op, "jbe switch_op created");
+	mu_assert_eq(rz_pvector_len(db->switch_op->cases), 3, "jbe enumerates 0..N (3 cases)");
+	rz_core_free(core);
+	mu_end;
+}
+
+bool test_cfg_repair_bounded_table_negative_conds_x64(void) {
+	ut8 code[0x90];
+	const ut8 t0[] = { 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 t1[] = { 0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3 };
+	const ut8 t2[] = { 0xb8, 0x03, 0x00, 0x00, 0x00, 0xc3 };
+
+	/* 1. Wrong polarity: cmp rdi, 2; ja bb (bb is out-of-bounds default arm > 2) */
+	memset(code, 0x90, sizeof(code));
+	const ut8 wrong_pol_hdr[] = {
+		0x48, 0x83, 0xff, 0x02, /* 0x8500: cmp rdi, 2 */
+		0x77, 0x0a, /* 0x8504: ja 0x8510 */
+		0xc3 /* 0x8506: ret */
+	};
+	const ut8 disp_at_10[] = {
+		0x48, 0x8d, 0x05, 0x49, 0x00, 0x00, 0x00, /* +0x10: lea rax, [rip + 0x49] -> +0x60 */
+		0x48, 0x8b, 0x04, 0xf8, /* +0x17: mov rax, [rax + rdi*8] */
+		0x48, 0x35, 0x55, 0x55, 0x00, 0x00, /* +0x1b: xor rax, 0x5555 */
+		0xff, 0xe0 /* +0x21: jmp rax */
+	};
+	memcpy(code, wrong_pol_hdr, sizeof(wrong_pol_hdr));
+	memcpy(code + 0x10, disp_at_10, sizeof(disp_at_10));
+	memcpy(code + 0x30, t0, sizeof(t0));
+	memcpy(code + 0x40, t1, sizeof(t1));
+	memcpy(code + 0x50, t2, sizeof(t2));
+	rz_write_le64(code + 0x60, 0x8530ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x68, 0x8540ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x70, 0x8550ULL ^ 0x5555ULL);
+
+	RzCore *core = setup_mem_core("x86", 64, 0x8500, code, sizeof(code), true);
+	mu_assert_notnull(core, "wrong polarity core");
+	rz_core_analysis_fcn(core, 0x8500, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	RzAnalysisBlock *db = rz_analysis_get_block_at(core->analysis, 0x8510);
+	mu_assert_notnull(db, "wrong polarity dispatch bb");
+	mu_assert_null(db->switch_op, "ja bb (out-of-bounds arm) must NOT be enumerated");
+	rz_core_free(core);
+
+	/* 2. Signed jg / jge and equality je / jne must NOT be enumerated */
+	const ut8 rejected_opcodes[] = {
+		0x7f, /* jg default (signed <= 2 allows negative indices) */
+		0x7d, /* jge default (signed < 2 allows negative indices) */
+		0x74, /* je default (neq 2) */
+		0x75 /* jne default (eq 2) */
+	};
+	for (size_t k = 0; k < RZ_ARRAY_SIZE(rejected_opcodes); k++) {
+		memset(code, 0x90, sizeof(code));
+		ut8 seq[] = {
+			0x48, 0x83, 0xff, 0x02, /* 0x8600: cmp rdi, 2 */
+			rejected_opcodes[k], 0x4a, /* 0x8604: jcc 0x8650 */
+			0x48, 0x8d, 0x05, 0x53, 0x00, 0x00, 0x00, /* 0x8606: lea rax, [rip + 0x53] -> 0x8660 */
+			0x48, 0x8b, 0x04, 0xf8, /* 0x860d: mov rax, [rax + rdi*8] */
+			0x48, 0x35, 0x55, 0x55, 0x00, 0x00, /* 0x8611: xor rax, 0x5555 */
+			0xff, 0xe0 /* 0x8617: jmp rax */
+		};
+		memcpy(code, seq, sizeof(seq));
+		memcpy(code + 0x30, t0, sizeof(t0));
+		memcpy(code + 0x40, t1, sizeof(t1));
+		memcpy(code + 0x50, t2, sizeof(t2));
+		rz_write_le64(code + 0x60, 0x8630ULL ^ 0x5555ULL);
+		rz_write_le64(code + 0x68, 0x8640ULL ^ 0x5555ULL);
+		rz_write_le64(code + 0x70, 0x8650ULL ^ 0x5555ULL);
+
+		core = setup_mem_core("x86", 64, 0x8600, code, sizeof(code), true);
+		mu_assert_notnull(core, "rejected cond core");
+		rz_core_analysis_fcn(core, 0x8600, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+		db = rz_analysis_get_block_at(core->analysis, 0x8606);
+		mu_assert_notnull(db, "rejected cond dispatch bb");
+		mu_assert_null(db->switch_op, "signed/equality branch must NOT be enumerated");
+		rz_core_free(core);
+	}
+
+	/* 3. Multi-predecessor non-dominating cmp must NOT be enumerated */
+	memset(code, 0x90, sizeof(code));
+	const ut8 non_dom_entry[] = {
+		0x85, 0xf6, /* 0x8700: test esi, esi */
+		0x74, 0x16, /* 0x8702: jz 0x871a (bypasses cmp directly into dispatch!) */
+		0x48, 0x83, 0xff, 0x02, /* 0x8704: cmp rdi, 2 */
+		0x77, 0x46, /* 0x8708: ja 0x8750 */
+		0xeb, 0x0e /* 0x870a: jmp 0x871a */
+	};
+	const ut8 non_dom_disp[] = {
+		0x48, 0x8d, 0x05, 0x3f, 0x00, 0x00, 0x00, /* 0x871a: lea rax, [rip + 0x3f] -> 0x8760 */
+		0x48, 0x8b, 0x04, 0xf8, /* 0x8721: mov rax, [rax + rdi*8] */
+		0x48, 0x35, 0x55, 0x55, 0x00, 0x00, /* 0x8725: xor rax, 0x5555 */
+		0xff, 0xe0 /* 0x872b: jmp rax */
+	};
+	memcpy(code, non_dom_entry, sizeof(non_dom_entry));
+	memcpy(code + 0x1a, non_dom_disp, sizeof(non_dom_disp));
+	memcpy(code + 0x30, t0, sizeof(t0));
+	memcpy(code + 0x40, t1, sizeof(t1));
+	memcpy(code + 0x50, t2, sizeof(t2));
+	rz_write_le64(code + 0x60, 0x8730ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x68, 0x8740ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x70, 0x8750ULL ^ 0x5555ULL);
+
+	core = setup_mem_core("x86", 64, 0x8700, code, sizeof(code), true);
+	mu_assert_notnull(core, "non-dom core");
+	rz_core_analysis_fcn(core, 0x8700, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	db = rz_analysis_get_block_at(core->analysis, 0x871a);
+	mu_assert_notnull(db, "non-dom dispatch bb");
+	mu_assert_null(db->switch_op, "non-dominating multi-pred cmp must NOT be enumerated");
+	rz_core_free(core);
+
+	/* 4. Narrow 8-bit cmp al, 2 with unzeroed upper rax must NOT fabricate upper zeros */
+	memset(code, 0x90, sizeof(code));
+	const ut8 narrow_seq[] = {
+		0x3c, 0x02, /* 0x8800: cmp al, 2 */
+		0x77, 0x4c, /* 0x8802: ja 0x8850 */
+		0x48, 0x8d, 0x0d, 0x55, 0x00, 0x00, 0x00, /* 0x8804: lea rcx, [rip + 0x55] -> 0x8860 */
+		0x48, 0x8b, 0x04, 0xc1, /* 0x880b: mov rax, [rcx + rax*8] */
+		0x48, 0x35, 0x55, 0x55, 0x00, 0x00, /* 0x880f: xor rax, 0x5555 */
+		0xff, 0xe0 /* 0x8815: jmp rax */
+	};
+	memcpy(code, narrow_seq, sizeof(narrow_seq));
+	memcpy(code + 0x30, t0, sizeof(t0));
+	memcpy(code + 0x40, t1, sizeof(t1));
+	memcpy(code + 0x50, t2, sizeof(t2));
+	rz_write_le64(code + 0x60, 0x8830ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x68, 0x8840ULL ^ 0x5555ULL);
+	rz_write_le64(code + 0x70, 0x8850ULL ^ 0x5555ULL);
+
+	core = setup_mem_core("x86", 64, 0x8800, code, sizeof(code), true);
+	mu_assert_notnull(core, "narrow cmp al core");
+	rz_core_analysis_fcn(core, 0x8800, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	db = rz_analysis_get_block_at(core->analysis, 0x8804);
+	mu_assert_notnull(db, "narrow cmp al dispatch bb");
+	mu_assert_null(db->switch_op, "cmp al, 2 with unzeroed upper rax must NOT fabricate upper zeros");
+	rz_core_free(core);
+	mu_end;
+}
+
+bool test_cfg_repair_strategy1_safety_and_sp_x64(void) {
+	/*
+	 * 1. End-of-block SP propagation across multi-block indirect dispatch:
+	 *   0xa400: test edi, edi           ; 85 ff
+	 *   0xa402: jz 0xa410               ; 74 0c
+	 *   0xa404: mov rax, 0xa430         ; 48 c7 c0 30 a4 00 00
+	 *   0xa40b: jmp 0xa420              ; eb 13
+	 *   0xa410: mov rax, 0xa440         ; 48 c7 c0 40 a4 00 00
+	 *   0xa417: jmp 0xa420              ; eb 07
+	 *   0xa420: sub rsp, 0x20           ; 48 83 ec 20
+	 *   0xa424: jmp rax                 ; ff e0
+	 *   0xa430: add rsp, 0x20; ret      ; 48 83 c4 20 c3
+	 *   0xa440: add rsp, 0x20; ret      ; 48 83 c4 20 c3
+	 */
+	ut8 code[0x60];
+	memset(code, 0x90, sizeof(code));
+	const ut8 b0[] = { 0x85, 0xff, 0x74, 0x0c };
+	const ut8 b1[] = { 0x48, 0xc7, 0xc0, 0x30, 0xa4, 0x00, 0x00, 0xeb, 0x13 };
+	const ut8 b2[] = { 0x48, 0xc7, 0xc0, 0x40, 0xa4, 0x00, 0x00, 0xeb, 0x07 };
+	const ut8 disp[] = { 0x48, 0x83, 0xec, 0x20, 0xff, 0xe0 };
+	const ut8 epil[] = { 0x48, 0x83, 0xc4, 0x20, 0xc3 };
+	memcpy(code + 0x00, b0, sizeof(b0));
+	memcpy(code + 0x04, b1, sizeof(b1));
+	memcpy(code + 0x10, b2, sizeof(b2));
+	memcpy(code + 0x20, disp, sizeof(disp));
+	memcpy(code + 0x30, epil, sizeof(epil));
+	memcpy(code + 0x40, epil, sizeof(epil));
+
+	RzCore *core = setup_mem_core("x86", 64, 0xa400, code, sizeof(code), true);
+	mu_assert_notnull(core, "sp core");
+	rz_core_analysis_fcn(core, 0xa400, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+
+	RzAnalysisBlock *t1 = rz_analysis_get_block_at(core->analysis, 0xa430);
+	RzAnalysisBlock *t2 = rz_analysis_get_block_at(core->analysis, 0xa440);
+	mu_assert_notnull(t1, "sp target 0xa430 created");
+	mu_assert_notnull(t2, "sp target 0xa440 created");
+	mu_assert_eq(t1->sp_entry, -0x20, "target 0xa430 inherits end-of-block sp (-0x20)");
+	mu_assert_eq(t2->sp_entry, -0x20, "target 0xa440 inherits end-of-block sp (-0x20)");
+	rz_core_free(core);
+
+	/*
+	 * 2. Pass ordering: opaque branch pruning must run BEFORE multi-block resolution
+	 * so a dead branch with unknown rax does not block Strategy 1.
+	 *   0xa500: xor ecx, ecx            ; 31 c9
+	 *   0xa502: jz 0xa510               ; 74 0c (always taken -> live branch)
+	 *   0xa504: mov rax, rbx            ; 48 89 d8 (dead branch with unknown rax)
+	 *   0xa507: jmp 0xa520              ; eb 17
+	 *   0xa510: mov rax, 0xa530         ; 48 c7 c0 30 a5 00 00
+	 *   0xa517: jmp 0xa520              ; eb 07
+	 *   0xa520: jmp rax                 ; ff e0 -> resolves to 0xa530 once dead arm pruned
+	 *   0xa530: ret                     ; c3
+	 */
+	memset(code, 0x90, sizeof(code));
+	const ut8 ord_b0[] = { 0x31, 0xc9, 0x74, 0x0c };
+	const ut8 ord_dead[] = { 0x48, 0x89, 0xd8, 0xeb, 0x17 };
+	const ut8 ord_live[] = { 0x48, 0xc7, 0xc0, 0x30, 0xa5, 0x00, 0x00, 0xeb, 0x07 };
+	const ut8 ord_disp[] = { 0xff, 0xe0 };
+	memcpy(code + 0x00, ord_b0, sizeof(ord_b0));
+	memcpy(code + 0x04, ord_dead, sizeof(ord_dead));
+	memcpy(code + 0x10, ord_live, sizeof(ord_live));
+	memcpy(code + 0x20, ord_disp, sizeof(ord_disp));
+	code[0x30] = 0xc3;
+
+	core = setup_mem_core("x86", 64, 0xa500, code, sizeof(code), true);
+	mu_assert_notnull(core, "pass order core");
+	rz_core_analysis_fcn(core, 0xa500, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+	RzAnalysisBlock *ord_db = rz_analysis_get_block_at(core->analysis, 0xa520);
+	mu_assert_notnull(ord_db, "pass order dispatch bb");
+	mu_assert_eq(ord_db->jump, 0xa530, "opaque pruning unblocks multi-block indirect resolution");
+	mu_assert_notnull(rz_analysis_get_block_at(core->analysis, 0xa530), "resolved target 0xa530");
+	rz_core_free(core);
+
+	/*
+	 * 3. Direct Strategy 1 safety rejections:
+	 *    - function entry block (bb->addr == fcn->addr)
+	 *    - self-loop (bb->jump == bb->addr)
+	 *    - switch predecessor (cand->switch_op->cases targets bb->addr)
+	 */
+	memset(code, 0x90, sizeof(code));
+	const ut8 pred_mov[] = { 0x48, 0xc7, 0xc0, 0x30, 0xa6, 0x00, 0x00, 0xeb, 0x07 }; /* 0xa600: mov rax, 0xa630; jmp 0xa610 */
+	const ut8 jmp_rax[] = { 0xff, 0xe0 }; /* 0xa610: jmp rax */
+	memcpy(code + 0x00, pred_mov, sizeof(pred_mov));
+	memcpy(code + 0x10, jmp_rax, sizeof(jmp_rax));
+	code[0x30] = 0xc3;
+
+	core = setup_mem_core("x86", 64, 0xa600, code, sizeof(code), true);
+	mu_assert_notnull(core, "safety core");
+	RzAnalysisFunction *fcn = rz_analysis_create_function(core->analysis, "safety_fcn", 0xa600, RZ_ANALYSIS_FCN_TYPE_FCN);
+	mu_assert_notnull(fcn, "safety fcn");
+	RzAnalysisBlock *b_pred = rz_analysis_create_block(core->analysis, 0xa600, sizeof(pred_mov));
+	RzAnalysisBlock *b_disp = rz_analysis_create_block(core->analysis, 0xa610, sizeof(jmp_rax));
+	mu_assert_notnull(b_pred, "b_pred");
+	mu_assert_notnull(b_disp, "b_disp");
+	b_pred->ninstr = 2;
+	rz_analysis_block_set_op_offset(b_pred, 0, 0);
+	rz_analysis_block_set_op_offset(b_pred, 1, 7);
+	b_pred->jump = 0xa610;
+	b_disp->ninstr = 1;
+	rz_analysis_block_set_op_offset(b_disp, 0, 0);
+	rz_analysis_function_add_block(fcn, b_pred);
+	rz_analysis_function_add_block(fcn, b_disp);
+
+	RzAnalysisOp term = { 0 };
+	rz_analysis_op_init(&term);
+	mu_assert_true(rz_analysis_op(core->analysis, &term, 0xa610, jmp_rax, sizeof(jmp_rax),
+			       RZ_ANALYSIS_OP_MASK_BASIC | RZ_ANALYSIS_OP_MASK_IL) > 0,
+		"lift jmp rax");
+
+	/* Baseline: valid single pred resolves to 0xa630 */
+	RzVector targets;
+	rz_vector_init(&targets, sizeof(ut64), NULL, NULL);
+	mu_assert_true(rz_analysis_cfg_repair_resolve_indirect(core->analysis, fcn, b_disp, &term, &targets),
+		"baseline Strategy 1 resolves");
+	mu_assert_eq(rz_vector_len(&targets), 1, "baseline resolves 1 target");
+	rz_vector_clear(&targets);
+
+	/* Reject when bb->addr == fcn->addr */
+	fcn->addr = 0xa610;
+	mu_assert_false(rz_analysis_cfg_repair_resolve_indirect(core->analysis, fcn, b_disp, &term, &targets),
+		"Strategy 1 rejects function entry block");
+	fcn->addr = 0xa600;
+	rz_vector_clear(&targets);
+
+	/* Reject self-loop (bb->fail == bb->addr) */
+	b_disp->fail = 0xa610;
+	mu_assert_false(rz_analysis_cfg_repair_resolve_indirect(core->analysis, fcn, b_disp, &term, &targets),
+		"Strategy 1 rejects self-loop block");
+	b_disp->fail = UT64_MAX;
+	rz_vector_clear(&targets);
+
+	/* Reject when a switch_op predecessor targets bb->addr */
+	b_pred->jump = UT64_MAX;
+	rz_analysis_block_add_switch_case(b_pred, 0xa607, 0, 0xa610);
+	mu_assert_false(rz_analysis_cfg_repair_resolve_indirect(core->analysis, fcn, b_disp, &term, &targets),
+		"Strategy 1 rejects switch predecessor");
+
+	rz_vector_fini(&targets);
+	rz_analysis_op_fini(&term);
+	rz_analysis_block_unref(b_pred);
+	rz_analysis_block_unref(b_disp);
 	rz_core_free(core);
 	mu_end;
 }
@@ -521,8 +1189,15 @@ int all_tests(void) {
 	mu_run_test(test_cfg_repair_ro_mem_and_thunk);
 	mu_run_test(test_cfg_repair_ucall_havoc_and_self_loop_x64);
 	mu_run_test(test_cfg_repair_trampoline_folding_x86);
+	mu_run_test(test_cfg_repair_arm64_tbz_opaque);
+	mu_run_test(test_cfg_repair_shared_epilogue_not_rewritten);
+	mu_run_test(test_cfg_repair_config_max_window_clamp);
+	mu_run_test(test_cfg_repair_bin_sections_rebase_and_perms);
 	mu_run_test(test_cfg_repair_multiblock_diamond_targets_x64);
 	mu_run_test(test_cfg_repair_encrypted_jmptbl_x64);
+	mu_run_test(test_cfg_repair_bounded_table_exclusive_bounds_x64);
+	mu_run_test(test_cfg_repair_bounded_table_negative_conds_x64);
+	mu_run_test(test_cfg_repair_strategy1_safety_and_sp_x64);
 	return tests_passed != tests_run;
 }
 
