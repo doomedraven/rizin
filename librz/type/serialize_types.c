@@ -37,15 +37,36 @@ static char *get_type_data(Sdb *sdb, const char *type, const char *sname) {
 }
 
 static bool is_qualified_ident_char(unsigned char c) {
-	return isalnum(c) || c == '_' || c == '.';
+	return isalnum(c) || c == '_' || c == '.' || c == '/' || c == '-';
+}
+
+static bool is_generic_arg_char(unsigned char c) {
+	return is_qualified_ident_char(c) || c == '*' || c == '[' || c == ']';
+}
+
+static bool is_array_dim_bracket(const char *p) {
+	if (*p != '[') {
+		return false;
+	}
+	const char *q = rz_str_trim_head_ro(p + 1);
+	if (!isdigit((unsigned char)*q)) {
+		return false;
+	}
+	while (isdigit((unsigned char)*q)) {
+		q++;
+	}
+	q = rz_str_trim_head_ro(q);
+	return *q == ']';
 }
 
 /**
  * \brief Fallback parser for SDB-serialized non-C qualified type names (e.g. Go `struct pkg.Type *`).
  *
- * The C parser rejects dots inside identifiers, so structs/unions/typedefs whose
- * members reference dot-qualified names (such as `struct config.Config *` or
- * `struct vpn.TunnelStats[2]`) fail `rz_type_parse_string_single()`.
+ * The C parser rejects dots, slashes, hyphens, and generic `[...]` suffixes inside
+ * identifiers, so structs/unions/typedefs whose members reference qualified Go names
+ * (such as `struct config.Config *`, `struct atomic.Pointer[sync.readOnly] *`,
+ * `struct my-pkg/sub.Type *`, or `struct pkg.Generic[a.B][4]`) fail
+ * `rz_type_parse_string_single()`.
  */
 static RZ_OWN RzType *parse_qualified_type_fallback(RZ_NONNULL const char *str) {
 	if (!strchr(str, '.')) {
@@ -72,18 +93,58 @@ static RZ_OWN RzType *parse_qualified_type_fallback(RZ_NONNULL const char *str) 
 	bool has_dot = false;
 	bool has_alpha = false;
 	while (*p && is_qualified_ident_char((unsigned char)*p)) {
-		if (*p == '.') {
-			if (p == id_start || p[-1] == '.') {
+		if (*p == '.' || *p == '/') {
+			if (p == id_start || p[-1] == '.' || p[-1] == '/' || p[-1] == '-') {
 				return NULL;
 			}
-			has_dot = true;
+			if (*p == '.') {
+				has_dot = true;
+			}
+		} else if (*p == '-') {
+			if (p == id_start || p[-1] == '.' || p[-1] == '/') {
+				return NULL;
+			}
 		} else if (isalpha((unsigned char)*p) || *p == '_') {
 			has_alpha = true;
 		}
 		p++;
 	}
+	size_t base_len = (size_t)(p - id_start);
+	if (!base_len || !has_dot || !has_alpha ||
+		id_start[base_len - 1] == '.' || id_start[base_len - 1] == '/' || id_start[base_len - 1] == '-') {
+		return NULL;
+	}
+
+	// Optional balanced non-numeric generic parameter suffix (e.g. `[sync.readOnly]`).
+	if (*p == '[' && !is_array_dim_bracket(p)) {
+		const char *gstart = p;
+		p++;
+		int depth = 1;
+		bool generic_has_alpha = false;
+		while (*p && depth > 0) {
+			unsigned char c = (unsigned char)*p;
+			if (!is_generic_arg_char(c)) {
+				return NULL;
+			}
+			if (c == '[') {
+				depth++;
+				if (depth > 8) {
+					return NULL;
+				}
+			} else if (c == ']') {
+				depth--;
+			} else if (isalpha(c) || c == '_') {
+				generic_has_alpha = true;
+			}
+			p++;
+		}
+		if (depth != 0 || (size_t)(p - gstart) <= 2 || !generic_has_alpha) {
+			return NULL;
+		}
+	}
+
 	size_t id_len = (size_t)(p - id_start);
-	if (!id_len || id_len > 512 || !has_dot || !has_alpha || id_start[id_len - 1] == '.') {
+	if (!id_len || id_len > 512) {
 		return NULL;
 	}
 
