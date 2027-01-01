@@ -4445,7 +4445,10 @@ static bool test_golang_rtti_seq_127_layout(void) {
 	// UncommonType methods, itab classes/vtables/xrefs, and typed nested/pointer struct fields.
 	const ut32 total = 0x6000;
 	ut8 *mem = calloc(1, total);
-	mu_assert_notnull(mem, "alloc mem");
+	if (!mem) {
+		mu_fail("alloc mem");
+		return false;
+	}
 
 	const ut64 text_va = 0x1000;
 	const ut64 pcln_va = 0x1200;
@@ -5038,7 +5041,10 @@ static bool test_golang_rtti_126_epclntab_bfs_and_bounds(void) {
 	// BFS discovery of a struct referenced only via PtrType.Elem, and 32-bit itab Fun[0] at +16.
 	const ut32 total = 0x4000;
 	ut8 *mem = calloc(1, total);
-	mu_assert_notnull(mem, "alloc mem");
+	if (!mem) {
+		mu_fail("alloc mem");
+		return false;
+	}
 
 	const ut64 text_va = 0x1000;
 	const ut64 pcln_va = 0x1100;
@@ -5446,6 +5452,358 @@ static bool test_rust_rtti_macho_text_const_not_exec(void) {
 	mu_end;
 }
 
+static bool test_golang_rtti_rebased_baddr_shift(void) {
+	// Verify pclntab and RTTI recovery succeed when the binary is rebased (o->baddr_shift != 0)
+	// and mapped only at rebased VAs while section/moduledata/type pointers hold raw file VAs.
+	const ut32 total = 0x5000;
+	const ut64 shift = 0x100000;
+	ut8 *mem = calloc(1, total);
+	if (!mem) {
+		mu_fail("alloc mem");
+		return false;
+	}
+
+	const ut64 text_va = 0x1000;
+	const ut64 pcln_va = 0x1100;
+	const ut64 fnname_off = 0x80;
+	const ut64 cutab_off = 0xa0;
+	const ut64 filetab_off = 0xc0;
+	const ut64 pctab_off = 0xe0;
+	const ut64 functab_off = 0x100;
+
+	rz_write_le32(mem + pcln_va + 0, 0xfffffff1U);
+	mem[pcln_va + 6] = 1;
+	mem[pcln_va + 7] = 8;
+	rz_write_le64(mem + pcln_va + 8 + 0 * 8, 1);
+	rz_write_le64(mem + pcln_va + 8 + 1 * 8, 1);
+	rz_write_le64(mem + pcln_va + 8 + 2 * 8, text_va);
+	rz_write_le64(mem + pcln_va + 8 + 3 * 8, fnname_off);
+	rz_write_le64(mem + pcln_va + 8 + 4 * 8, cutab_off);
+	rz_write_le64(mem + pcln_va + 8 + 5 * 8, filetab_off);
+	rz_write_le64(mem + pcln_va + 8 + 6 * 8, pctab_off);
+	rz_write_le64(mem + pcln_va + 8 + 7 * 8, functab_off);
+	memcpy(mem + pcln_va + fnname_off, "main.main", 10);
+	rz_write_le32(mem + pcln_va + functab_off + 0, 0);
+	rz_write_le32(mem + pcln_va + functab_off + 4, 0x20);
+	rz_write_le32(mem + pcln_va + functab_off + 8, 0x10);
+	rz_write_le32(mem + pcln_va + functab_off + 0x20, 0);
+	rz_write_le32(mem + pcln_va + functab_off + 0x24, 0);
+
+	const ut64 types_va = 0x2000;
+	const ut64 names_off = 0x500;
+	ut64 ncur = names_off;
+	const ut64 n_u32 = ncur;
+	ncur += write_go_abi_name_varint(mem + types_va + ncur, 0x01, "uint32");
+	const ut64 n_cfg = ncur;
+	ncur += write_go_abi_name_varint(mem + types_va + ncur, 0x01, "main.RebasedCfg");
+	const ut64 n_f_port = ncur;
+	ncur += write_go_abi_name_varint(mem + types_va + ncur, 0x01, "Port");
+
+	ut64 td = types_va + 8;
+	const ut64 td_u32 = td;
+	rz_write_le64(mem + td + 0, 4);
+	mem[td + 20] = 0x04;
+	mem[td + 23] = 10; // KindUint32
+	rz_write_le32(mem + td + 40, (ut32)n_u32);
+	td += 48;
+
+	const ut64 td_cfg = td;
+	const ut64 cfg_fields = td + 80;
+	rz_write_le64(mem + td + 0, 4);
+	mem[td + 20] = 0x04;
+	mem[td + 23] = 25; // KindStruct
+	rz_write_le32(mem + td + 40, (ut32)n_cfg);
+	rz_write_le64(mem + td + 56, cfg_fields);
+	rz_write_le64(mem + td + 64, 1);
+	rz_write_le64(mem + td + 72, 1);
+	rz_write_le64(mem + cfg_fields + 0, types_va + n_f_port);
+	rz_write_le64(mem + cfg_fields + 8, td_u32);
+	rz_write_le64(mem + cfg_fields + 16, 0);
+	td += 80 + 24;
+
+	const ut64 typedesclen = td - types_va;
+	const ut64 etypes_va = types_va + 0x800;
+
+	const ut64 md_va = 0x3000;
+	rz_write_le64(mem + md_va + 0 * 8, pcln_va);
+	rz_write_le64(mem + md_va + 1 * 8, pcln_va + fnname_off);
+	rz_write_le64(mem + md_va + 16 * 8, pcln_va + functab_off);
+	rz_write_le64(mem + md_va + 17 * 8, 2);
+	rz_write_le64(mem + md_va + 18 * 8, 2);
+	rz_write_le64(mem + md_va + 37 * 8, types_va);
+	rz_write_le64(mem + md_va + 38 * 8, typedesclen);
+	rz_write_le64(mem + md_va + 39 * 8, etypes_va);
+	rz_write_le64(mem + md_va + 40 * 8, 0);
+	rz_write_le64(mem + md_va + 41 * 8, 0);
+	rz_write_le64(mem + md_va + 42 * 8, types_va);
+	rz_write_le64(mem + md_va + 46 * 8, 1);
+	rz_write_le64(mem + md_va + 47 * 8, 1);
+
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "rz_core_new");
+	RzCoreFile *cf = rz_core_file_open(core, "malloc://0x5000", RZ_PERM_RWX, shift);
+	mu_assert_notnull(cf, "open rebased malloc");
+	rz_core_bin_load(core, "malloc://0x5000", shift);
+	rz_io_write_at(core->io, shift, mem, total);
+	free(mem);
+
+	RzBinFile *bf = rz_bin_cur(core->bin);
+	if (!bf) {
+		RzBinOptions opt;
+		rz_bin_options_init(&opt, cf->fd, shift, 0, false);
+		opt.filename = "synthetic_go_rebased";
+		rz_bin_open_io(core->bin, &opt);
+		bf = rz_bin_cur(core->bin);
+	}
+	if (!bf || !bf->o) {
+		rz_core_free(core);
+		mu_fail("cur bin object");
+		return false;
+	}
+	bf->o->baddr_shift = shift;
+	if (!bf->o->sections) {
+		bf->o->sections = rz_pvector_new((RzPVectorFree)rz_bin_section_free);
+	}
+	if (!bf->o->symbols) {
+		bf->o->symbols = rz_pvector_new((RzPVectorFree)rz_bin_symbol_free);
+	}
+	add_mock_section(bf->o, ".text", text_va, 0x100, RZ_PERM_RX);
+	add_mock_section(bf->o, ".gopclntab", pcln_va, 0x300, RZ_PERM_R);
+	add_mock_section(bf->o, ".rodata", types_va, 0x1000, RZ_PERM_R);
+	add_mock_section(bf->o, ".noptrdata", md_va, 0x400, RZ_PERM_RW);
+
+	rz_config_set(core->config, "asm.arch", "x86");
+	rz_config_set_i(core->config, "asm.bits", 64);
+	rz_config_set_b(core->config, "analysis.golang.fcns", false);
+
+	mu_assert_true(rz_core_analysis_recover_golang_functions(core), "recover rebased go functions + rtti");
+
+	RzFlagItem *f_main = rz_flag_get(core->flags, "sym.go.main.main");
+	mu_assert_notnull(f_main, "rebased sym.go.main.main flag");
+	mu_assert_eq(f_main->offset, text_va + shift, "rebased main.main addr");
+
+	RzFlagItem *f_cfg = rz_flag_get(core->flags, "go.type.main.RebasedCfg");
+	mu_assert_notnull(f_cfg, "rebased go.type.main.RebasedCfg flag");
+	mu_assert_eq(f_cfg->offset, td_cfg + shift, "rebased go.type addr");
+
+	RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
+	RzBaseType *bt = rz_type_db_get_struct(typedb, "main.RebasedCfg");
+	mu_assert_notnull(bt, "rebased main.RebasedCfg struct registered");
+	mu_assert_eq(rz_vector_len(&bt->struct_data.members), 1, "rebased struct member count");
+
+	rz_core_free(core);
+	mu_end;
+}
+
+static bool test_golang_rtti_sdb_base_collision_and_struct_names(void) {
+	// Verify SDB-sanitized self-inheritance collision (iname="foo.Bar", cname="foo_Bar")
+	// skips adding a self-base cycle while still recovering the vtable/method,
+	// and verify generic struct name sanitization & unbalanced bracket rejection.
+	const ut32 total = 0x5000;
+	ut8 *mem = calloc(1, total);
+	if (!mem) {
+		mu_fail("alloc mem");
+		return false;
+	}
+
+	const ut64 text_va = 0x1000;
+	const ut64 pcln_va = 0x1100;
+	const ut64 fnname_off = 0x80;
+	const ut64 cutab_off = 0xa0;
+	const ut64 filetab_off = 0xc0;
+	const ut64 pctab_off = 0xe0;
+	const ut64 functab_off = 0x100;
+
+	rz_write_le32(mem + pcln_va + 0, 0xfffffff1U);
+	mem[pcln_va + 6] = 1;
+	mem[pcln_va + 7] = 8;
+	rz_write_le64(mem + pcln_va + 8 + 0 * 8, 1);
+	rz_write_le64(mem + pcln_va + 8 + 1 * 8, 1);
+	rz_write_le64(mem + pcln_va + 8 + 2 * 8, text_va);
+	rz_write_le64(mem + pcln_va + 8 + 3 * 8, fnname_off);
+	rz_write_le64(mem + pcln_va + 8 + 4 * 8, cutab_off);
+	rz_write_le64(mem + pcln_va + 8 + 5 * 8, filetab_off);
+	rz_write_le64(mem + pcln_va + 8 + 6 * 8, pctab_off);
+	rz_write_le64(mem + pcln_va + 8 + 7 * 8, functab_off);
+	memcpy(mem + pcln_va + fnname_off, "main.main", 10);
+	rz_write_le32(mem + pcln_va + functab_off + 0, 0);
+	rz_write_le32(mem + pcln_va + functab_off + 4, 0x20);
+	rz_write_le32(mem + pcln_va + functab_off + 8, 0x10);
+	rz_write_le32(mem + pcln_va + functab_off + 0x20, 0);
+	rz_write_le32(mem + pcln_va + functab_off + 0x24, 0);
+
+	const ut64 types_va = 0x2000;
+	ut64 ncur = 0x700;
+	const ut64 n_u32 = ncur;
+	ncur += write_go_abi_name_varint(mem + types_va + ncur, 0x01, "uint32");
+	const ut64 n_iface = ncur;
+	ncur += write_go_abi_name_varint(mem + types_va + ncur, 0x01, "foo.Bar");
+	const ut64 n_conc = ncur;
+	ncur += write_go_abi_name_varint(mem + types_va + ncur, 0x01, "foo_Bar");
+	const ut64 n_gen = ncur;
+	ncur += write_go_abi_name_varint(mem + types_va + ncur, 0x01, "main.Box[string, *main.Item]");
+	const ut64 n_bad = ncur;
+	ncur += write_go_abi_name_varint(mem + types_va + ncur, 0x01, "main.Bad[unclosed");
+	const ut64 n_f_val = ncur;
+	ncur += write_go_abi_name_varint(mem + types_va + ncur, 0x01, "Val");
+	const ut64 n_m_do = ncur;
+	ncur += write_go_abi_name_varint(mem + types_va + ncur, 0x01, "Do");
+
+	ut64 td = types_va + 8;
+
+	// 1) uint32 (48 bytes)
+	const ut64 td_u32 = td;
+	rz_write_le64(mem + td + 0, 4);
+	mem[td + 20] = 0x04;
+	mem[td + 23] = 10; // KindUint32
+	rz_write_le32(mem + td + 40, (ut32)n_u32);
+	td += 48;
+
+	// 2) Concrete struct foo_Bar (80 + 24 = 104 bytes)
+	const ut64 td_conc = td;
+	const ut64 conc_fields = td + 80;
+	rz_write_le64(mem + td + 0, 4);
+	mem[td + 20] = 0x04;
+	mem[td + 23] = 25; // KindStruct
+	rz_write_le32(mem + td + 40, (ut32)n_conc);
+	rz_write_le64(mem + td + 56, conc_fields);
+	rz_write_le64(mem + td + 64, 1);
+	rz_write_le64(mem + td + 72, 1);
+	rz_write_le64(mem + conc_fields + 0, types_va + n_f_val);
+	rz_write_le64(mem + conc_fields + 8, td_u32);
+	rz_write_le64(mem + conc_fields + 16, 0);
+	td += 80 + 24;
+
+	// 3) Generic struct main.Box[string, *main.Item] (80 + 24 = 104 bytes)
+	const ut64 gen_fields = td + 80;
+	rz_write_le64(mem + td + 0, 4);
+	mem[td + 20] = 0x04;
+	mem[td + 23] = 25;
+	rz_write_le32(mem + td + 40, (ut32)n_gen);
+	rz_write_le64(mem + td + 56, gen_fields);
+	rz_write_le64(mem + td + 64, 1);
+	rz_write_le64(mem + td + 72, 1);
+	rz_write_le64(mem + gen_fields + 0, types_va + n_f_val);
+	rz_write_le64(mem + gen_fields + 8, td_u32);
+	rz_write_le64(mem + gen_fields + 16, 0);
+	td += 80 + 24;
+
+	// 4) Malformed unbalanced-bracket struct main.Bad[unclosed (80 + 24 = 104 bytes)
+	const ut64 bad_fields = td + 80;
+	rz_write_le64(mem + td + 0, 4);
+	mem[td + 20] = 0x04;
+	mem[td + 23] = 25;
+	rz_write_le32(mem + td + 40, (ut32)n_bad);
+	rz_write_le64(mem + td + 56, bad_fields);
+	rz_write_le64(mem + td + 64, 1);
+	rz_write_le64(mem + td + 72, 1);
+	rz_write_le64(mem + bad_fields + 0, types_va + n_f_val);
+	rz_write_le64(mem + bad_fields + 8, td_u32);
+	rz_write_le64(mem + bad_fields + 16, 0);
+	td += 80 + 24;
+
+	// 5) Interface foo.Bar with 1 Imethod: Do (80 + 8 = 88 bytes)
+	const ut64 td_iface = td;
+	rz_write_le64(mem + td + 0, 16);
+	mem[td + 20] = 0x04;
+	mem[td + 23] = 20; // KindInterface
+	rz_write_le32(mem + td + 40, (ut32)n_iface);
+	rz_write_le64(mem + td + 56, td + 80);
+	rz_write_le64(mem + td + 64, 1);
+	rz_write_le64(mem + td + 72, 1);
+	rz_write_le32(mem + td + 80 + 0, (ut32)n_m_do);
+	td += 80 + 8;
+
+	const ut64 typedesclen = td - types_va;
+	const ut64 itaboffset = 0x900;
+	const ut64 itabsize = 32;
+	const ut64 etypes_va = types_va + itaboffset + itabsize;
+
+	// Sequential ITab: concrete foo_Bar implements interface foo.Bar (SDB key collision -> foo_Bar)
+	const ut64 itab_va = types_va + itaboffset;
+	rz_write_le64(mem + itab_va + 0, td_iface);
+	rz_write_le64(mem + itab_va + 8, td_conc);
+	rz_write_le64(mem + itab_va + 24, text_va + 0x20);
+
+	const ut64 md_va = 0x3800;
+	rz_write_le64(mem + md_va + 0 * 8, pcln_va);
+	rz_write_le64(mem + md_va + 1 * 8, pcln_va + fnname_off);
+	rz_write_le64(mem + md_va + 16 * 8, pcln_va + functab_off);
+	rz_write_le64(mem + md_va + 17 * 8, 2);
+	rz_write_le64(mem + md_va + 18 * 8, 2);
+	rz_write_le64(mem + md_va + 22 * 8, text_va);
+	rz_write_le64(mem + md_va + 23 * 8, text_va + 0x100);
+	rz_write_le64(mem + md_va + 37 * 8, types_va);
+	rz_write_le64(mem + md_va + 38 * 8, typedesclen);
+	rz_write_le64(mem + md_va + 39 * 8, etypes_va);
+	rz_write_le64(mem + md_va + 40 * 8, itaboffset);
+	rz_write_le64(mem + md_va + 41 * 8, itabsize);
+	rz_write_le64(mem + md_va + 42 * 8, types_va);
+	rz_write_le64(mem + md_va + 46 * 8, 1);
+	rz_write_le64(mem + md_va + 47 * 8, 1);
+
+	RzCore *core = rz_core_new();
+	mu_assert_notnull(core, "rz_core_new");
+	RzCoreFile *cf = rz_core_file_open(core, "malloc://0x5000", RZ_PERM_RWX, 0);
+	mu_assert_notnull(cf, "open malloc");
+	rz_core_bin_load(core, "malloc://0x5000", 0);
+	rz_io_write_at(core->io, 0, mem, total);
+	free(mem);
+
+	RzBinFile *bf = rz_bin_cur(core->bin);
+	if (!bf) {
+		RzBinOptions opt;
+		rz_bin_options_init(&opt, cf->fd, 0, 0, false);
+		opt.filename = "synthetic_go_collision";
+		rz_bin_open_io(core->bin, &opt);
+		bf = rz_bin_cur(core->bin);
+	}
+	if (!bf || !bf->o) {
+		rz_core_free(core);
+		mu_fail("cur bin object");
+		return false;
+	}
+	if (!bf->o->sections) {
+		bf->o->sections = rz_pvector_new((RzPVectorFree)rz_bin_section_free);
+	}
+	if (!bf->o->symbols) {
+		bf->o->symbols = rz_pvector_new((RzPVectorFree)rz_bin_symbol_free);
+	}
+	add_mock_section(bf->o, ".text", text_va, 0x100, RZ_PERM_RX);
+	add_mock_section(bf->o, ".gopclntab", pcln_va, 0x300, RZ_PERM_R);
+	add_mock_section(bf->o, ".rodata", types_va, 0x1000, RZ_PERM_R);
+	add_mock_section(bf->o, ".noptrdata", md_va, 0x400, RZ_PERM_RW);
+
+	rz_config_set(core->config, "asm.arch", "x86");
+	rz_config_set_i(core->config, "asm.bits", 64);
+	rz_config_set_b(core->config, "analysis.golang.fcns", false);
+
+	mu_assert_true(rz_core_analysis_recover_golang_functions(core), "recover collision rtti");
+
+	// foo.Bar and foo_Bar collide to SDB key foo_Bar: no self-inheritance base must be added.
+	mu_assert_true(rz_analysis_class_exists(core->analysis, "foo_Bar"), "foo_Bar class exists");
+	RzVector *bases = rz_analysis_class_base_get_all(core->analysis, "foo_Bar");
+	mu_assert_notnull(bases, "foo_Bar bases vec");
+	mu_assert_eq(rz_vector_len(bases), 0, "no self-base cycle on SDB key collision");
+	rz_vector_free(bases);
+
+	RzAnalysisMethod do_m = { 0 };
+	mu_assert_eq(rz_analysis_class_method_get(core->analysis, "foo_Bar", "Do", &do_m),
+		RZ_ANALYSIS_CLASS_ERR_SUCCESS, "itab Do method still recovered");
+	mu_assert_eq(do_m.addr, text_va + 0x20, "Do addr");
+	rz_analysis_class_method_fini(&do_m);
+
+	// Balanced generic struct name is sanitized and registered; unbalanced bracket name is rejected.
+	RzTypeDB *typedb = rz_analysis_get_type_db(core->analysis);
+	mu_assert_notnull(rz_type_db_get_struct(typedb, "main.Box[string__*main.Item]"),
+		"generic struct sanitized cleanly");
+	mu_assert_null(rz_type_db_get_struct(typedb, "main.Bad[unclosed"),
+		"unbalanced bracket struct name rejected");
+
+	rz_core_free(core);
+	mu_end;
+}
+
 bool all_tests() {
 	mu_run_test(test_map);
 	mu_run_test(test_cfile_close);
@@ -5496,6 +5854,8 @@ bool all_tests() {
 	mu_run_test(test_golang_symbol_bind_local_and_skip_buildid);
 	mu_run_test(test_golang_rtti_seq_127_layout);
 	mu_run_test(test_golang_rtti_126_epclntab_bfs_and_bounds);
+	mu_run_test(test_golang_rtti_rebased_baddr_shift);
+	mu_run_test(test_golang_rtti_sdb_base_collision_and_struct_names);
 	return tests_passed != tests_run;
 }
 
