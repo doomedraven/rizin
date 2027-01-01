@@ -15,7 +15,7 @@ static bool open_luajit_malformed_no_bogus_entries(RzBin *bin, const ut8 *data, 
 	opt.filename = name;
 	RzBinFile *bf = rz_bin_open_buf(bin, buf, &opt);
 	if (bf && bf->o && RZ_STR_EQ(bf->o->plugin->name, "luac")) {
-		const RzPVector *secs = rz_bin_object_get_sections(bf->o);
+		RzPVector *secs = rz_bin_object_get_sections(bf->o);
 		if (secs) {
 			void **it;
 			rz_pvector_foreach (secs, it) {
@@ -23,6 +23,7 @@ static bool open_luajit_malformed_no_bogus_entries(RzBin *bin, const ut8 *data, 
 				mu_assert_false(sec && sec->name && strstr(sec->name, ".table"),
 					"malformed KGC table must not emit a .table section");
 			}
+			rz_pvector_free(secs);
 		}
 		const RzPVector *strs = rz_bin_object_get_strings(bf->o);
 		if (strs) {
