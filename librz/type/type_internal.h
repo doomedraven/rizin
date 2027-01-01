@@ -8,5 +8,7 @@
 
 RZ_IPI void rz_type_parser_set_typedb(RZ_NONNULL RzTypeParser *parser, RZ_NULLABLE RzTypeDB *typedb);
 RZ_IPI bool rz_type_references_callable(RZ_NULLABLE const RzType *type, RZ_NONNULL const RzCallable *target);
+RZ_IPI bool types_load_formats_sdb(RZ_NONNULL Sdb *db, RZ_NONNULL RzTypeDB *typedb);
+RZ_IPI bool rz_type_db_load_formats_sdb(RZ_NONNULL RzTypeDB *typedb, RZ_NONNULL const char *path);
 
 #endif
