@@ -1066,11 +1066,25 @@ RZ_IPI bool rz_core_analysis_is_golang_abi0_addr(RZ_NONNULL RzCore *core, ut64 a
 }
 
 typedef struct {
+	char *name;
+	ut64 addr;
+} GolangStaleFlag;
+
+static void golang_stale_flag_free(void *ptr) {
+	GolangStaleFlag *entry = ptr;
+	if (!entry) {
+		return;
+	}
+	free(entry->name);
+	free(entry);
+}
+
+typedef struct {
 	RzCore *core;
 	const char *cc;
 	const char *abi0_cc;
 	const char *fcnpfx;
-	RzPVector /*<char *>*/ stale_fcn_flags;
+	RzPVector /*<GolangStaleFlag *>*/ stale_fcn_flags;
 } GolangAnalyseCtx;
 
 static bool is_auto_fcn_name(RZ_NULLABLE const char *name, RZ_NULLABLE const char *fcnpfx) {
@@ -1108,7 +1122,14 @@ static bool analyse_golang_symgo_function(RzFlagItem *fi, void *user) {
 			char *old_name = rz_str_dup(fcn->name);
 			if (rz_analysis_function_rename(fcn, fi->name)) {
 				fcn->type = RZ_ANALYSIS_FCN_TYPE_SYM;
-				if (old_name && !rz_pvector_push(&ctx->stale_fcn_flags, old_name)) {
+				GolangStaleFlag *stale = old_name ? RZ_NEW0(GolangStaleFlag) : NULL;
+				if (stale) {
+					stale->name = old_name;
+					stale->addr = fi->offset;
+					if (!rz_pvector_push(&ctx->stale_fcn_flags, stale)) {
+						golang_stale_flag_free(stale);
+					}
+				} else {
 					free(old_name);
 				}
 			} else {
@@ -1237,7 +1258,7 @@ static void analyse_golang_symbols(RzCore *core) {
 		.abi0_cc = abi0_cc,
 		.fcnpfx = rz_config_get(core->config, "analysis.fcnprefix"),
 	};
-	rz_pvector_init(&actx.stale_fcn_flags, free);
+	rz_pvector_init(&actx.stale_fcn_flags, golang_stale_flag_free);
 
 	bool prev_hasnext = rz_config_get_b(core->config, "analysis.hasnext");
 	bool prev_calls = rz_config_get_b(core->config, "analysis.calls");
@@ -1254,9 +1275,9 @@ static void analyse_golang_symbols(RzCore *core) {
 	if (fcns_space) {
 		void **it;
 		rz_pvector_foreach (&actx.stale_fcn_flags, it) {
-			const char *old_name = *it;
-			RzFlagItem *old_flag = rz_flag_get(core->flags, old_name);
-			if (old_flag && old_flag->space == fcns_space) {
+			const GolangStaleFlag *stale = *it;
+			RzFlagItem *old_flag = rz_flag_get(core->flags, stale->name);
+			if (old_flag && old_flag->space == fcns_space && old_flag->offset == stale->addr) {
 				rz_flag_unset(core->flags, old_flag);
 			}
 		}
