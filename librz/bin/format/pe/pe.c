@@ -23,8 +23,11 @@
  * within the file bounds is preferred over an earlier section that covers \p rva
  * only virtually.
  */
-PE_DWord PE_(bin_pe_rva_to_paddr)(RZ_NONNULL const PeObj *bin, PE_DWord rva) {
+ut64 PE_(bin_pe_rva_to_paddr)(RZ_NONNULL const PeObj *bin, PE_DWord rva) {
 	if (bin->is_memdump) {
+		return rva;
+	}
+	if (!bin->sections) {
 		return rva;
 	}
 	// Pass 1: prefer a section whose raw data backs this RVA within the file.
@@ -34,7 +37,7 @@ PE_DWord PE_(bin_pe_rva_to_paddr)(RZ_NONNULL const PeObj *bin, PE_DWord rva) {
 			continue;
 		}
 		const ut64 off = (ut64)rva - sec->vaddr;
-		const ut64 raw_span = sec->vsize ? RZ_MIN(sec->vsize, sec->size) : sec->size;
+		const ut64 raw_span = RZ_MIN(sec->vsize, sec->size);
 		if (off < raw_span && sec->paddr < bin->size && off < bin->size - sec->paddr) {
 			return sec->paddr + off;
 		}
@@ -46,7 +49,7 @@ PE_DWord PE_(bin_pe_rva_to_paddr)(RZ_NONNULL const PeObj *bin, PE_DWord rva) {
 			continue;
 		}
 		const ut64 off = (ut64)rva - sec->vaddr;
-		if (off < sec->vsize && sec->paddr <= (ut64)PE_DWORD_MAX - off) {
+		if (off < sec->vsize && !UT64_ADD_OVFCHK(sec->paddr, off)) {
 			return sec->paddr + off;
 		}
 	}

@@ -437,7 +437,7 @@ RZ_IPI void PE_(bin_pe_init_exceptions)(RZ_NONNULL PeObj *bin, RZ_BORROW RZ_NONN
 RZ_IPI RZ_OWN RzVector /*<RzInterval>*/ *PE_(bin_pe_get_function_ranges)(RZ_NONNULL const PeObj *bin, RZ_BORROW RZ_NONNULL RzBuffer *buf, ut64 base_addr);
 
 // pe.c
-PE_DWord PE_(bin_pe_rva_to_paddr)(RZ_NONNULL const PeObj *bin, PE_DWord rva);
+ut64 PE_(bin_pe_rva_to_paddr)(RZ_NONNULL const PeObj *bin, PE_DWord rva);
 PE_DWord PE_(bin_pe_rva_to_va)(RZ_NONNULL const PeObj *bin, PE_DWord rva);
 PE_DWord PE_(bin_pe_va_to_rva)(RZ_NONNULL const PeObj *bin, PE_DWord va);
 void PE_(bin_pe_free)(RZ_NULLABLE RZ_OWN PeObj *bin);
