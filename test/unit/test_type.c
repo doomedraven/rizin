@@ -3073,6 +3073,12 @@ static bool test_type_db_purge_preserves_pending_formats(void) {
 	mu_assert_notnull(typedb, "new typedb");
 	const char *types_dir = TEST_BUILD_TYPES_DIR;
 
+	// Pre-set a stale format on "void" (which types-atomic.sdb defines with no
+	// type.void format key) to verify rz_type_db_purge()'s format-only loader
+	// clears stale formats identically to full sdb_load_base_types().
+	rz_type_db_format_set(typedb, "void", "x");
+	mu_assert_streq(rz_type_db_format_get(typedb, "void"), "x", "stale format set before pending init");
+
 	// Queue multiple overlapping init calls (64-bit linux, then 32-bit windows)
 	// without materializing them before purging.
 	rz_type_db_init(typedb, types_dir, NULL, 0, NULL);
@@ -3089,23 +3095,13 @@ static bool test_type_db_purge_preserves_pending_formats(void) {
 	mu_assert_null(rz_type_func_get(typedb, "CreateFileA"), "windows callables purged");
 
 	// Formats from both atomic types and typedefs in pending SDBs must survive,
-	// with the later 32-bit load overriding the earlier 64-bit format.
+	// with the later 32-bit load overriding the earlier 64-bit format, and stale
+	// format on formatless base type ("void") cleared.
+	mu_assert_null(rz_type_db_format_get(typedb, "void"), "stale format cleared by formatless pending base type");
 	mu_assert_streq(rz_type_db_format_get(typedb, "char"), "c", "atomic format survived purge");
 	mu_assert_streq(rz_type_db_format_get(typedb, "size_t"), "d4", "32-bit format overrode 64-bit");
 	mu_assert_streq(rz_type_db_format_get(typedb, "LPSTR"), "s", "windows typedef format survived purge");
 	mu_assert_streq(rz_type_db_format_get(typedb, "LPCWSTR"), "z", "windows wide-string typedef format survived purge");
-
-	// Verify format deletion when a later SDB redefines a base type without a format.
-	Sdb *del_db = sdb_new0();
-	sdb_set(del_db, "char", "type");
-	sdb_set(del_db, "type.char.size", "8");
-	rz_type_db_format_set(typedb, "custom_fmt", "d");
-	mu_assert_streq(rz_type_db_format_get(typedb, "custom_fmt"), "d", "custom format set");
-	sdb_set(del_db, "custom_fmt", "typedef");
-	sdb_set(del_db, "typedef.custom_fmt", "int");
-	rz_serialize_types_load(del_db, typedb, NULL);
-	mu_assert_null(rz_type_db_format_get(typedb, "custom_fmt"), "format cleared when type lacks format key");
-	sdb_free(del_db);
 
 	rz_type_db_free(typedb);
 	mu_end;

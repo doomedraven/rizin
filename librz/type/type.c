@@ -6,6 +6,8 @@
 
 #include <rz_util.h>
 #include <rz_type.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 #include <sdb.h>
 #include "type_internal.h"
@@ -303,6 +305,8 @@ static void pending_sdb_push(RzVector /*<PendingSdbFile>*/ *files, const char *t
 	}
 }
 
+static void pending_sdb_pushf(RzVector /*<PendingSdbFile>*/ *files, const char *types_dir, bool is_callable, const char *fmt, ...) RZ_PRINTF_CHECK(4, 5);
+
 static void pending_sdb_pushf(RzVector /*<PendingSdbFile>*/ *files, const char *types_dir, bool is_callable, const char *fmt, ...) {
 	char tmp[100];
 	va_list ap;
@@ -389,24 +393,32 @@ static void pending_loads_apply(RzTypeDB *typedb, RzVector /*<RzTypeDBPendingLoa
 		}
 	}
 
-	for (size_t i = 0; i < nfiles; i++) {
-		PendingSdbFile *f = rz_vector_index_ptr(&files, i);
-		HtSU *ht = f->is_callable ? last_callable : last_type;
-		bool found = false;
-		if (ht && ht_su_find(ht, f->path, &found) != (ut64)i && found) {
-			continue;
-		}
-		if (formats_only) {
-			if (rz_type_db_load_formats_sdb(typedb, f->path)) {
-				RZ_LOG_DEBUG("type formats: loaded \"%s\"\n", f->path);
+	// Load all deduplicated base-type SDBs in pass 0 before any callable SDBs
+	// in pass 1 so function signatures always resolve against the final base types.
+	for (int pass = 0; pass < (formats_only ? 1 : 2); pass++) {
+		bool want_callable = (pass == 1);
+		HtSU *ht = want_callable ? last_callable : last_type;
+		for (size_t i = 0; i < nfiles; i++) {
+			PendingSdbFile *f = rz_vector_index_ptr(&files, i);
+			if (f->is_callable != want_callable) {
+				continue;
 			}
-		} else if (f->is_callable) {
-			if (rz_type_db_load_callables_sdb(typedb, f->path)) {
-				RZ_LOG_DEBUG("callable types: loaded \"%s\"\n", f->path);
+			bool found = false;
+			if (ht && ht_su_find(ht, f->path, &found) != (ut64)i && found) {
+				continue;
 			}
-		} else {
-			if (rz_type_db_load_sdb(typedb, f->path)) {
-				RZ_LOG_DEBUG("types: loaded \"%s\"\n", f->path);
+			if (formats_only) {
+				if (rz_type_db_load_formats_sdb(typedb, f->path)) {
+					RZ_LOG_DEBUG("type formats: loaded \"%s\"\n", f->path);
+				}
+			} else if (want_callable) {
+				if (rz_type_db_load_callables_sdb(typedb, f->path)) {
+					RZ_LOG_DEBUG("callable types: loaded \"%s\"\n", f->path);
+				}
+			} else {
+				if (rz_type_db_load_sdb(typedb, f->path)) {
+					RZ_LOG_DEBUG("types: loaded \"%s\"\n", f->path);
+				}
 			}
 		}
 	}
@@ -1048,12 +1060,6 @@ RZ_API ut64 rz_type_db_get_bitsize(const RzTypeDB *typedb, RZ_NONNULL RzType *ty
 	return type_get_bitsize_recurse(typedb, type, NULL);
 }
 
-/**
- * \brief Returns the type C representation
- *
- * \param typedb Types Database instance
- * \param type RzType type
- */
 static RZ_OWN char *identifier_type_as_string(const RzTypeDB *typedb, RZ_NONNULL const RzType *id_type, bool as_ptr) {
 	rz_return_val_if_fail(id_type->identifier.name, NULL);
 	const char *suffix = as_ptr ? " *" : "";
@@ -1074,6 +1080,12 @@ static RZ_OWN char *identifier_type_as_string(const RzTypeDB *typedb, RZ_NONNULL
 	return rz_str_newf("%s%s %s%s", c_prefix, kw, btype->name, suffix);
 }
 
+/**
+ * \brief Returns the type C representation
+ *
+ * \param typedb Types Database instance
+ * \param type RzType type
+ */
 RZ_API RZ_OWN char *rz_type_as_string(const RzTypeDB *typedb, RZ_NONNULL const RzType *type) {
 	rz_return_val_if_fail(typedb && type, NULL);
 

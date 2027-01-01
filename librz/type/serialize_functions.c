@@ -55,7 +55,7 @@ static RzCallable *get_callable_type(CallableLoadCtx *ctx, const char *name) {
 	}
 
 	for (size_t i = 0; i < arguments; i++) {
-		const char *values = sdb_const_get(sdb, rz_strbuf_setf(&ctx->key_sb, "func.%s.arg.%zu", name, i));
+		const char *values = sdb_const_get(sdb, rz_strbuf_setf(&ctx->key_sb, "func.%s.arg.%" PFMTSZu, name, i));
 		if (!values) {
 			goto error;
 		}
@@ -64,13 +64,15 @@ static RzCallable *get_callable_type(CallableLoadCtx *ctx, const char *name) {
 		const char *argument_type;
 		const char *comma = strchr(values, SDB_RS);
 		if (comma) {
-			rz_strbuf_setbin(&ctx->type_sb, (const ut8 *)values, (size_t)(comma - values));
+			if (!rz_strbuf_setbin(&ctx->type_sb, (const ut8 *)values, (size_t)(comma - values))) {
+				goto error;
+			}
 			argument_type = rz_strbuf_get(&ctx->type_sb);
 			argument_name = comma + 1;
 		} else {
 			argument_type = values;
 			// Autoname unnamed arguments
-			argument_name = rz_strf(arg_name, "arg%zu", i);
+			argument_name = rz_strf(arg_name, "arg%" PFMTSZu, i);
 		}
 		char *error_msg = NULL;
 		RzType *ttype = parse_type_string_cached(typedb->parser, ctx->type_str_cache, argument_type, &error_msg);
@@ -244,7 +246,7 @@ static void save_callable(struct typedb_sdb *s, const RzCallable *callable) {
 		rz_strbuf_setf(&s->val_sb, "%s,", rz_str_get(arg_type));
 		append_sanitized_sdb_key(&s->val_sb, arg->name);
 		sdb_set(sdb,
-			rz_strbuf_setf(&s->key_sb, "func.%s.arg.%zu", cname, i),
+			rz_strbuf_setf(&s->key_sb, "func.%s.arg.%" PFMTSZu, cname, i),
 			rz_strbuf_get(&s->val_sb));
 		free(arg_type);
 		i++;
