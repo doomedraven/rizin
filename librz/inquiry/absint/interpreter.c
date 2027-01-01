@@ -81,8 +81,8 @@ static bool absint_pure_same_var(const RzILOpPure *a, const RzILOpPure *b) {
 	return absint_pure_same_var_rec(a, b, 0);
 }
 
-static bool absint_pure_vars_exist(const RzAbsIntState *astate, const RzILOpPure *p, ut32 depth) {
-	if (!astate || !p || depth > ABSINT_PURE_EQ_MAX_DEPTH) {
+static bool absint_pure_vars_exist(const RzAbsIntInstance *inst, const RzAbsIntState *astate, const RzILOpPure *p, ut32 depth) {
+	if (!inst || !astate || !p || depth > ABSINT_PURE_EQ_MAX_DEPTH) {
 		return false;
 	}
 	switch (p->code) {
@@ -90,11 +90,12 @@ static bool absint_pure_vars_exist(const RzAbsIntState *astate, const RzILOpPure
 	case RZ_IL_OP_B1:
 		return true;
 	case RZ_IL_OP_VAR: {
+		if (p->op.var.kind == RZ_IL_VAR_KIND_GLOBAL) {
+			return (astate->globals && ht_up_find(astate->globals, p->op.var.hash, NULL) != NULL) ||
+				(inst->var_name_hashes && ht_up_find(inst->var_name_hashes, p->op.var.hash, NULL) != NULL);
+		}
 		HtUP *ht_vals = NULL;
 		switch (p->op.var.kind) {
-		case RZ_IL_VAR_KIND_GLOBAL:
-			ht_vals = astate->globals;
-			break;
 		case RZ_IL_VAR_KIND_LOCAL:
 			ht_vals = astate->locals;
 			break;
@@ -109,10 +110,10 @@ static bool absint_pure_vars_exist(const RzAbsIntState *astate, const RzILOpPure
 	case RZ_IL_OP_MSB:
 	case RZ_IL_OP_LSB:
 	case RZ_IL_OP_INV:
-		return absint_pure_vars_exist(astate, p->op.unop.x, depth + 1);
+		return absint_pure_vars_exist(inst, astate, p->op.unop.x, depth + 1);
 	case RZ_IL_OP_CAST:
-		return absint_pure_vars_exist(astate, p->op.cast.fill, depth + 1) &&
-			absint_pure_vars_exist(astate, p->op.cast.val, depth + 1);
+		return absint_pure_vars_exist(inst, astate, p->op.cast.fill, depth + 1) &&
+			absint_pure_vars_exist(inst, astate, p->op.cast.val, depth + 1);
 	default:
 		return false;
 	}
@@ -146,7 +147,7 @@ static ut32 absint_pure_bv_width(const RzAbsIntRunContext *ctx, const RzILOpPure
 
 static EvalResult eval_pure_same_var_binop(RzAbsIntRunContext *ctx, RzILOpPureCode code,
 	const RzILOpPure *px, RzAbsIntVal *out) {
-	if (!absint_pure_vars_exist(ctx->astate, px, 0)) {
+	if (!absint_pure_vars_exist(ctx->inst, ctx->astate, px, 0)) {
 		return EVAL_RESULT_ERROR;
 	}
 	if (code == RZ_IL_OP_EQ || code == RZ_IL_OP_ULE || code == RZ_IL_OP_SLE) {

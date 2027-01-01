@@ -2888,9 +2888,10 @@ static bool check_global_width(RzAbsIntInstance *inst, RzAbsIntResult *res, void
 	if (!next) {
 		return false;
 	}
-	RzAbsIntVal *val = ht_up_find(next->entry_state->globals, rz_il_var_name_hash(expect->name), NULL);
+	ut64 ghash = rz_il_var_name_hash(expect->name);
+	RzAbsIntVal *val = ht_up_find(next->entry_state->globals, ghash, NULL);
 	if (!val) {
-		return false;
+		return !expect->expect_const && ht_up_find(inst->var_name_hashes, ghash, NULL) != NULL;
 	}
 	RzBitVector bv;
 	rz_bv_init(&bv, 64);

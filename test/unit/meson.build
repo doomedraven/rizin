@@ -73,7 +73,7 @@ if get_option('enable_tests')
     'core_analysis_stats': all_unit_deps,
     'core_bin': all_unit_deps,
     'core_cmd': all_unit_deps,
-    'cfg_repair': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_il_dep, rz_io_dep],
+    'cfg_repair': [rz_arch_dep, rz_bin_dep, rz_config_dep, rz_core_dep, rz_il_dep, rz_io_dep],
     'core_disasm': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_io_dep],
     'core_plugin': [rz_core_dep],
     'core_seek': [rz_arch_dep, rz_config_dep, rz_core_dep, rz_flag_dep],

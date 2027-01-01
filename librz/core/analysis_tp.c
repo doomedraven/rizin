@@ -607,7 +607,7 @@ static void type_match(RzCore *core, char *fcn_name, ut64 addr, ut64 baddr, cons
 					}
 					free(typestr);
 				}
-				if (var) {
+				if (var && !(userfnc && arg_in_stack && rz_type_is_default(typedb, var->type))) {
 					if (!userfnc) {
 						// not a userfunction, propagate the callee's arg types into our function's vars
 						var_type_set_resolve_overlaps(analysis, var, type, memref);
