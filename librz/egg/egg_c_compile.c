@@ -337,12 +337,12 @@ static c_env_t *egg_c_env_new(RzPath *sys_path, const char *arch, const char *os
 // Common GCC/Clang GAS patterns:
 // Leading label prefix(es) such as `main:` or `l1: l2: `, preserving indentation.
 static const char *const EGG_GAS_LABEL_RE =
-	"^([ \\t]*(?:[A-Za-z0-9_.$]+:[ \\t]+|[A-Za-z0-9_.$]+:[ \\t]*$)+)(.*)$";
+	"^([ \\t]*(?:[A-Za-z0-9_.$]+:[ \\t]+|[A-Za-z0-9_.$]+:[ \\t]*\\z)+)(.*)\\z";
 
 // Splits GAS code (with comments/unclosed quotes already removed) at `;` outside
 // double-quoted strings: group 1 = statement text, group 2 = `;` or end-of-code.
 static const char *const EGG_GAS_STMT_RE =
-	"\\G((?:\"(?:\\\\.|[^\"\\\\])*\"|[^;\"])*)(;|$)";
+	"\\G((?:\"(?:\\\\.|[^\"\\\\])*\"|[^;\"])*)(;|\\z)";
 
 // Common GAS data-emission directives whose operands must be preserved verbatim.
 static const char *const EGG_GAS_DATA_DIR_RE =
@@ -428,24 +428,24 @@ typedef struct egg_asm_arch_rules_s {
 static const egg_asm_arch_rules_t egg_asm_arch_rules[] = {
 	[EGG_ASM_ARCH_X86] = {
 		/* GCC/Clang x86-32 & x86-64 GAS AT&T syntax (`#` and `//` comments; `;` comment only on Mach-O; `@` is modifier). */
-		.comment_split_gas_re = "^((?:\"(?:\\\\.|[^\"\\\\])*\"|[^\"#/]|/(?!/))*)(.*)$",
-		.comment_split_macho_re = "^((?:\"(?:\\\\.|[^\"\\\\])*\"|[^\"#;/]|/(?!/))*)(.*)$",
+		.comment_split_gas_re = "^((?:\"(?:\\\\.|[^\"\\\\])*\"|[^\"#/]|/(?!/))*)(.*)\\z",
+		.comment_split_macho_re = "^((?:\"(?:\\\\.|[^\"\\\\])*\"|[^\"#;/]|/(?!/))*)(.*)\\z",
 		.stub_call_re = "^(?:call|callq|calll|jmp|jmpq)[ \\t]+(?:\"(?:\\\\.|[^\"\\\\])*\"|[^\"])*?(?<![A-Za-z0-9_.$])(?:___main|__alloca)(?![A-Za-z0-9_.$])",
 		.rewrite_re = "\"(?:\\\\.|[^\"\\\\])*\"|(?<![A-Za-z0-9_])(get_pc_thunk\\.bx)(?![A-Za-z0-9_.$])",
 		.rewrite_replacement = "__getesp__",
 	},
 	[EGG_ASM_ARCH_ARM32] = {
 		/* GCC/Clang ARM32 GAS syntax (`@`, `//`, and leading `#` comments; `;` comment only on Mach-O). */
-		.comment_split_gas_re = "^(?|([ \\t]*)(#.*)|((?:\"(?:\\\\.|[^\"\\\\])*\"|[^\"@/]|/(?!/))*)(.*))$",
-		.comment_split_macho_re = "^(?|([ \\t]*)(#.*)|((?:\"(?:\\\\.|[^\"\\\\])*\"|[^\"@;/]|/(?!/))*)(.*))$",
+		.comment_split_gas_re = "^(?|([ \\t]*)(#.*)|((?:\"(?:\\\\.|[^\"\\\\])*\"|[^\"@/]|/(?!/))*)(.*))\\z",
+		.comment_split_macho_re = "^(?|([ \\t]*)(#.*)|((?:\"(?:\\\\.|[^\"\\\\])*\"|[^\"@;/]|/(?!/))*)(.*))\\z",
 		.stub_call_re = "^(?:b|bl|blx)[ \\t]+(?:\"(?:\\\\.|[^\"\\\\])*\"|[^\"])*?(?<![A-Za-z0-9_.$])(?:___main|__alloca)(?![A-Za-z0-9_.$])",
 		.rewrite_re = NULL,
 		.rewrite_replacement = NULL,
 	},
 	[EGG_ASM_ARCH_AARCH64] = {
 		/* GCC/Clang AArch64 GAS syntax (`//` and leading `#` comments; `;` comment only on Mach-O; `@` is NOT a comment). */
-		.comment_split_gas_re = "^(?|([ \\t]*)(#.*)|((?:\"(?:\\\\.|[^\"\\\\])*\"|[^\"/]|/(?!/))*)(.*))$",
-		.comment_split_macho_re = "^(?|([ \\t]*)(#.*)|((?:\"(?:\\\\.|[^\"\\\\])*\"|[^\";/]|/(?!/))*)(.*))$",
+		.comment_split_gas_re = "^(?|([ \\t]*)(#.*)|((?:\"(?:\\\\.|[^\"\\\\])*\"|[^\"/]|/(?!/))*)(.*))\\z",
+		.comment_split_macho_re = "^(?|([ \\t]*)(#.*)|((?:\"(?:\\\\.|[^\"\\\\])*\"|[^\";/]|/(?!/))*)(.*))\\z",
 		.stub_call_re = "^(?:b|bl)[ \\t]+(?:\"(?:\\\\.|[^\"\\\\])*\"|[^\"])*?(?<![A-Za-z0-9_.$])(?:___main|__alloca)(?![A-Za-z0-9_.$])",
 		.rewrite_re = NULL,
 		.rewrite_replacement = NULL,
@@ -517,11 +517,11 @@ static bool egg_asm_filter_ctx_init(egg_asm_filter_ctx_t *ctx, const char *arch,
 	const char *comment_re = semi_is_stmt_sep
 		? arch_rules->comment_split_gas_re
 		: arch_rules->comment_split_macho_re;
-	ctx->comment_split_re = rz_regex_new(comment_re, RZ_REGEX_DEFAULT, RZ_REGEX_DEFAULT, NULL);
+	ctx->comment_split_re = rz_regex_new(comment_re, RZ_REGEX_DOTALL, RZ_REGEX_DEFAULT, NULL);
 	if (semi_is_stmt_sep) {
-		ctx->stmt_split_re = rz_regex_new(EGG_GAS_STMT_RE, RZ_REGEX_DEFAULT, RZ_REGEX_DEFAULT, NULL);
+		ctx->stmt_split_re = rz_regex_new(EGG_GAS_STMT_RE, RZ_REGEX_DOTALL, RZ_REGEX_DEFAULT, NULL);
 	}
-	ctx->label_re = rz_regex_new(EGG_GAS_LABEL_RE, RZ_REGEX_DEFAULT, RZ_REGEX_DEFAULT, NULL);
+	ctx->label_re = rz_regex_new(EGG_GAS_LABEL_RE, RZ_REGEX_DOTALL, RZ_REGEX_DEFAULT, NULL);
 	ctx->data_dir_re = rz_regex_new(EGG_GAS_DATA_DIR_RE, RZ_REGEX_DEFAULT, RZ_REGEX_DEFAULT, NULL);
 	ctx->drop_dir_re = rz_regex_new(EGG_GAS_DROP_DIR_RE, RZ_REGEX_DEFAULT, RZ_REGEX_DEFAULT, NULL);
 	ctx->fold_section_re = rz_regex_new(fmt_rules->fold_section_re, RZ_REGEX_DEFAULT, RZ_REGEX_DEFAULT, NULL);
@@ -569,7 +569,10 @@ static bool append_with_rewrite(RzStrBuf *sb, const egg_asm_filter_ctx_t *ctx, c
 		if (!ok) {
 			return false;
 		}
-		rz_return_val_if_fail(next_pos > pos, false);
+		if (next_pos <= pos) {
+			rz_warn_if_reached();
+			return false;
+		}
 		pos = next_pos;
 	}
 	return true;
@@ -956,20 +959,18 @@ RZ_API RZ_OWN char *rz_egg_filter_c_assembly(RZ_NONNULL const char *asm_str,
 		}
 
 		// Split line into code prefix and trailing comment / unclosed quote tail.
-		const char *code = cur;
-		size_t code_len = line_len;
-		const char *comment = cur + line_len;
-		size_t comment_len = 0;
 		RzPVector /*<RzRegexMatch *>*/ *csplit = rz_regex_match_first(
 			ctx.comment_split_re, cur, line_len, 0, RZ_REGEX_DEFAULT);
-		if (csplit && rz_pvector_len(csplit) >= 3) {
-			const RzRegexMatch *m_code = rz_pvector_at(csplit, 1);
-			const RzRegexMatch *m_comm = rz_pvector_at(csplit, 2);
-			code = cur + m_code->start;
-			code_len = m_code->len;
-			comment = cur + m_comm->start;
-			comment_len = m_comm->len;
+		if (!csplit || rz_pvector_len(csplit) < 3) {
+			rz_pvector_free(csplit);
+			goto oom;
 		}
+		const RzRegexMatch *m_code = rz_pvector_at(csplit, 1);
+		const RzRegexMatch *m_comm = rz_pvector_at(csplit, 2);
+		const char *code = cur + m_code->start;
+		size_t code_len = m_code->len;
+		const char *comment = cur + m_comm->start;
+		size_t comment_len = m_comm->len;
 		rz_pvector_free(csplit);
 
 		egg_line_state_t st = { 0 };
@@ -996,7 +997,10 @@ RZ_API RZ_OWN char *rz_egg_filter_c_assembly(RZ_NONNULL const char *asm_str,
 					if (!egg_filter_stmt(sb, &ctx, &st, stmt, stmt_len, stmt_idx, is_last, comment_len)) {
 						goto oom;
 					}
-					rz_goto_if_fail(next_pos > pos, oom);
+					if (next_pos <= pos) {
+						rz_warn_if_reached();
+						goto oom;
+					}
 					pos = next_pos;
 					stmt_idx++;
 				}
