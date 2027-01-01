@@ -142,7 +142,7 @@ if get_option('enable_tests')
     'sdb_sdb': [],
     'sdb_util': [],
     'search': [rz_search_dep, rz_io_dep],
-    'serialize_analysis': [rz_arch_dep, rz_type_dep],
+    'serialize_analysis': [rz_arch_dep, rz_flag_dep, rz_type_dep],
     'serialize_mark': [rz_mark_dep],
     'serialize_config': [rz_config_dep],
     'serialize_debug': [rz_config_dep, rz_core_dep, rz_debug_dep],

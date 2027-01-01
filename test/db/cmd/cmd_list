@@ -260,8 +260,8 @@ art                LGPL3   pancake        Android Runtime
 avr                LGPL3   deroad         ATmel AVR usermode                                    
 bf                 LGPL3   pancake        Brainfuck                                             
 bflt               LGPL3   Oscar Salvador bFLT uClinux binary                                   
-bluelab            LGPL3                  CSR BlueLab VM application                            
 bios               LGPL    pancake        BIOS binary                                           
+bluelab            LGPL3                  CSR BlueLab VM application                            
 bootimg            LGPL3   pancake        Android Boot Image                                    
 c166               LGPL3   SSharshunov    Siemens/Infineon C166 family microcontroller binary   
 cgc                LGPL3   ret2libc       CGC (Cyber Grand Challenge)                           
