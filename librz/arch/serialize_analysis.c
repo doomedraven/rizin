@@ -951,11 +951,14 @@ RZ_API void rz_serialize_analysis_global_var_save(RZ_NONNULL Sdb *db, RZ_NONNULL
 	RzAnalysisVarGlobal *var;
 	char *vartype;
 	rz_rbtree_foreach (a->global_var_tree, it, var, RzAnalysisVarGlobal, rb) {
+		if (!var->type) {
+			RZ_LOG_WARN("Global variable \"%s\" has undefined type, skipping save\n", var->name);
+			continue;
+		}
 		vartype = rz_type_as_string(a->typedb, var->type);
 		if (!vartype) {
 			RZ_LOG_ERROR("Global variable \"%s\" has undefined type\n", var->name);
-			pj_free(j);
-			return;
+			continue;
 		}
 		char addr[32];
 		rz_strf(addr, "0x%" PFMT64x, var->addr);
@@ -1056,7 +1059,7 @@ static bool global_var_load_cb(void *user, const SdbKv *kv) {
 			}
 			type = child->str_value;
 			break;
-		case VAR_FIELD_CONSTRS: {
+		case GLOBAL_VAR_FIELD_CONSTRS: {
 			if (child->type != RZ_JSON_ARRAY) {
 				break;
 			}
@@ -1085,18 +1088,26 @@ static bool global_var_load_cb(void *user, const SdbKv *kv) {
 			break;
 	})
 
-	if (!name || !type) {
+	if (!name || !type || !addr_s) {
+		goto beach;
+	}
+	errno = 0;
+	char *end = NULL;
+	addr = strtoull(addr_s, &end, 0);
+	if (*addr_s == '-' || errno || end == addr_s || *end != '\0') {
+		RzCore *core = ctx->analysis->core;
+		if (!core || !core->num || !rz_num_math_ut64_checked(core->num, addr_s, &addr)) {
+			goto beach;
+		}
+	}
+	if (rz_analysis_var_global_get_byaddr_in(ctx->analysis, addr) ||
+		rz_analysis_var_global_get_byname(ctx->analysis, name)) {
+		ret = true;
 		goto beach;
 	}
 	vartype = parse_type_cached(ctx->analysis->typedb->parser, ctx->type_cache, type, &vartype_owned);
 	if (!vartype) {
-		RZ_LOG_ERROR("Fail to parse the function variable (\"%s\") type: %s\n", name, type);
-		goto beach;
-	}
-	RzCore *core = ctx->analysis->core;
-	addr = rz_num_math(core->num, addr_s);
-	if (rz_analysis_var_global_get_byaddr_in(ctx->analysis, addr) ||
-		rz_analysis_var_global_get_byname(ctx->analysis, name)) {
+		RZ_LOG_WARN("Failed to parse global variable (\"%s\") type: %s\n", name, type);
 		ret = true;
 		goto beach;
 	}
