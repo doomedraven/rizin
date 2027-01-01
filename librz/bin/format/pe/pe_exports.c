@@ -55,16 +55,19 @@ static RZ_OWN struct pe_export_t *parse_symbol_table(RZ_NONNULL const PeObj *bin
 	if (!max_records) {
 		return NULL;
 	}
-	const ut64 total_slots = nexports + max_records + 1;
-	if (total_slots > SIZE_MAX / sizeof(struct pe_export_t)) {
+	const size_t max_alloc = SIZE_MAX / sizeof(struct pe_export_t);
+	const size_t init_extra = (size_t)RZ_MIN(max_records, (ut64)64);
+	if (nexports >= max_alloc - 1 || init_extra > max_alloc - 1 - nexports) {
 		return NULL;
 	}
-	struct pe_export_t *new_exports = realloc(exports, (size_t)total_slots * sizeof(struct pe_export_t));
+	size_t cap = nexports + init_extra + 1;
+	struct pe_export_t *new_exports = realloc(exports, cap * sizeof(struct pe_export_t));
 	if (!new_exports) {
 		return NULL;
 	}
 	exports = new_exports;
-	struct pe_export_t *exp = exports + nexports;
+	const ut64 desired_max = (ut64)nexports + max_records + 1;
+	const size_t max_cap = desired_max < (ut64)max_alloc ? (size_t)desired_max : max_alloc;
 
 	ut64 text_off = 0;
 	ut64 text_rva = 0;
@@ -79,6 +82,13 @@ static RZ_OWN struct pe_export_t *parse_symbol_table(RZ_NONNULL const PeObj *bin
 	}
 
 	const ut64 str_tbl_off = sym_tbl_off + sym_tbl_size;
+	ut64 str_tbl_limit = 0;
+	if (str_tbl_off <= bin->size && bin->size - str_tbl_off >= 4) {
+		ut32 str_tbl_size = 0;
+		if (rz_buf_read_le32_at(buf, str_tbl_off, &str_tbl_size) && str_tbl_size >= 4) {
+			str_tbl_limit = RZ_MIN((ut64)str_tbl_size, bin->size - str_tbl_off);
+		}
+	}
 	size_t symctr = 0;
 	ut64 offset = sym_tbl_off;
 	for (ut64 i = 0; i < max_records; i++) {
@@ -94,7 +104,22 @@ static RZ_OWN struct pe_export_t *parse_symbol_table(RZ_NONNULL const PeObj *bin
 		if (sr.secnum != textn || sr.symtype != 32) {
 			continue;
 		}
-		struct pe_export_t *e = &exp[symctr];
+		if (nexports + symctr + 1 >= cap) {
+			if (cap >= max_cap) {
+				break;
+			}
+			size_t next_cap = (cap <= max_cap / 2) ? (cap * 2) : max_cap;
+			if (next_cap <= nexports + symctr + 1) {
+				break;
+			}
+			struct pe_export_t *grown = realloc(exports, next_cap * sizeof(struct pe_export_t));
+			if (!grown) {
+				break;
+			}
+			exports = grown;
+			cap = next_cap;
+		}
+		struct pe_export_t *e = &exports[nexports + symctr];
 		if (rz_read_le32((const ut8 *)sr.shortname) != 0) {
 			// the name has 8 bytes at most and ends with a null byte only when it is shorter
 			e->name = rz_str_ndup(sr.shortname, sizeof(sr.shortname));
@@ -102,8 +127,9 @@ static RZ_OWN struct pe_export_t *parse_symbol_table(RZ_NONNULL const PeObj *bin
 			// the name is in the string table, which follows the symbol table
 			ut32 index = rz_read_le32((const ut8 *)sr.shortname + 4);
 			char *name = NULL;
-			if (str_tbl_off < bin->size && index < bin->size - str_tbl_off) {
-				name = rz_buf_get_nstring(buf, str_tbl_off + index, PE_MAX_SYMBOL_NAME_LEN, false);
+			if (index >= 4 && index < str_tbl_limit) {
+				size_t max_len = (size_t)RZ_MIN((ut64)PE_MAX_SYMBOL_NAME_LEN, str_tbl_limit - index);
+				name = rz_buf_get_nstring(buf, str_tbl_off + index, max_len, false);
 			}
 			e->name = name ? name : rz_str_newf("unk_%" PFMTSZu, symctr);
 		}
@@ -118,8 +144,8 @@ static RZ_OWN struct pe_export_t *parse_symbol_table(RZ_NONNULL const PeObj *bin
 		e->last = 0;
 		symctr++;
 	}
-	exp[symctr].name = NULL;
-	exp[symctr].last = 1;
+	exports[nexports + symctr].name = NULL;
+	exports[nexports + symctr].last = 1;
 	struct pe_export_t *shrunk = realloc(exports, (nexports + symctr + 1) * sizeof(struct pe_export_t));
 	if (shrunk) {
 		exports = shrunk;
@@ -252,6 +278,9 @@ static RZ_OWN struct pe_export_t *read_exports(RZ_NONNULL const PeObj *bin, RZ_B
 			}
 			if (!function_name) {
 				function_name = rz_str_newf("Ordinal_%" PFMT32u, i + dir->Base);
+				if (!function_name) {
+					goto beach;
+				}
 			}
 			// the RVA of a forwarder points to the name of the forwarded function, in the export directory
 			char *forwarder_name = NULL;
