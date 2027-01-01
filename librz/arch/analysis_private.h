@@ -135,6 +135,7 @@ RZ_IPI void rz_analysis_rtti_link_symbols_and_ctors(RZ_NONNULL RzAnalysis *analy
 RZ_IPI RZ_OWN RzAnalysisBlock *rz_analysis_block_new_raw(RZ_NONNULL RzAnalysis *analysis, ut64 addr, ut64 size, bool alloc_default_op_pos);
 RZ_IPI void rz_analysis_block_free_raw(RZ_NULLABLE RzAnalysisBlock *block);
 RZ_IPI bool rz_analysis_blocks_bulk_insert(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisBlock **blocks, size_t count);
+RZ_IPI bool rz_analysis_jmptbl_target_is_valid(RZ_NONNULL RzAnalysis *analysis, ut64 jmp_address, ut64 target);
 
 /** Return the unqualified tail after the last "::" outside "<...>". */
 static inline RZ_NONNULL const char *analysis_cpp_unqualified_tail(RZ_NONNULL const char *name) {
