@@ -133,7 +133,7 @@ RZ_API void rz_serialize_io_cache_save(RZ_NONNULL Sdb *db, RZ_NONNULL RzIO *io) 
 	rz_pvector_foreach (&io->cache, it) {
 		const RzIOCache *c = *it;
 		ut64 size = rz_itv_size(c->itv);
-		if (!size) {
+		if (!size || c->written) {
 			continue;
 		}
 		char *b64 = rz_base64_encode_dyn(c->data, (size_t)size);
@@ -198,6 +198,9 @@ static int cmp_cache_index_asc(const void *a, const void *b, RZ_UNUSED void *use
 }
 
 static bool is_valid_base64_str(const char *s, size_t len) {
+	if (!len || (len % 4) != 0) {
+		return false;
+	}
 	size_t pad = 0;
 	for (size_t i = 0; i < len; i++) {
 		unsigned char c = (unsigned char)s[i];
@@ -242,7 +245,7 @@ static bool cache_load_item(RzIO *io, RzKeyParser *parser, const char *k, const 
 
 	RZ_KEY_PARSER_JSON(parser, json, child, {
 		case CACHE_FIELD_ADDR:
-			if (child->type != RZ_JSON_INTEGER) {
+			if (child->type != RZ_JSON_INTEGER || child->num.dbl_value < 0) {
 				bad_type = true;
 				break;
 			}
@@ -250,7 +253,7 @@ static bool cache_load_item(RzIO *io, RzKeyParser *parser, const char *k, const 
 			has_addr = true;
 			break;
 		case CACHE_FIELD_SIZE:
-			if (child->type != RZ_JSON_INTEGER) {
+			if (child->type != RZ_JSON_INTEGER || child->num.dbl_value < 0) {
 				bad_type = true;
 				break;
 			}
@@ -361,8 +364,8 @@ RZ_API bool rz_serialize_io_cache_load(RZ_NONNULL Sdb *db, RZ_NONNULL RzIO *io, 
 		prev_idx = cur_idx;
 	}
 
-	rz_io_cache_reset(io, io->cached);
 	if (rz_pvector_empty(db_items)) {
+		rz_io_cache_reset(io, io->cached);
 		ret = true;
 		goto out;
 	}
@@ -371,6 +374,8 @@ RZ_API bool rz_serialize_io_cache_load(RZ_NONNULL Sdb *db, RZ_NONNULL RzIO *io, 
 	if (!parser) {
 		goto out;
 	}
+
+	rz_io_cache_reset(io, io->cached);
 
 	ret = true;
 	size_t total_bytes = 0;

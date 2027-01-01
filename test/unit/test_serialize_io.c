@@ -173,12 +173,16 @@ static bool test_io_cache_serialize_invalid(void) {
 	mu_assert_true(assert_invalid_sdb_fails("0", "{\"addr\":0,\"size\":1,\"data\":123}", "data wrong type"), "data type");
 
 	// Bounds and overflow checks
+	mu_assert_true(assert_invalid_sdb_fails("0", "{\"addr\":-10,\"size\":1,\"data\":\"AA==\"}", "negative addr"), "negative addr");
+	mu_assert_true(assert_invalid_sdb_fails("0", "{\"addr\":0,\"size\":-1,\"data\":\"AA==\"}", "negative size"), "negative size");
 	mu_assert_true(assert_invalid_sdb_fails("0", "{\"addr\":0,\"size\":0,\"data\":\"AA==\"}", "zero size"), "zero size");
 	mu_assert_true(assert_invalid_sdb_fails("0", "{\"addr\":0,\"size\":67108865,\"data\":\"AA==\"}", "oversize entry"), "oversize");
 	mu_assert_true(assert_invalid_sdb_fails("0", "{\"addr\":18446744073709551613,\"size\":8,\"data\":\"AAAAAAAAAAA=\"}", "addr+size overflow"), "overflow");
 
 	// Base64 validation and decoded length checks
 	mu_assert_true(assert_invalid_sdb_fails("0", "{\"addr\":0,\"size\":1,\"data\":\"\"}", "empty base64"), "empty b64");
+	mu_assert_true(assert_invalid_sdb_fails("0", "{\"addr\":0,\"size\":1,\"data\":\"AA\"}", "unpadded non-multiple-of-4 base64"), "unpadded b64");
+	mu_assert_true(assert_invalid_sdb_fails("0", "{\"addr\":0,\"size\":1,\"data\":\"AA=\"}", "malformed 3-char padded base64"), "malformed pad");
 	mu_assert_true(assert_invalid_sdb_fails("0", "{\"addr\":0,\"size\":1,\"data\":\"!!!!\"}", "invalid base64 chars"), "bad b64 chars");
 	mu_assert_true(assert_invalid_sdb_fails("0", "{\"addr\":0,\"size\":1,\"data\":\"A~-_\"}", "non-b64 ascii chars"), "non-b64 ascii");
 	mu_assert_true(assert_invalid_sdb_fails("0", "{\"addr\":0,\"size\":1,\"data\":\"A\"}", "truncated 1-char b64"), "1-char b64");
@@ -221,11 +225,39 @@ static bool test_io_cache_serialize_invalid(void) {
 	mu_end;
 }
 
+static bool test_io_cache_skip_committed_on_save(void) {
+	RzIO *io = rz_io_new();
+	mu_assert_notnull(io, "io new");
+	mu_assert_notnull(rz_io_open_at(io, "malloc://0x20", RZ_PERM_RW, 0, 0, NULL), "open malloc");
+	io->cached = RZ_PERM_R | RZ_PERM_W;
+
+	const ut8 p_commit[2] = { 0xaa, 0xbb };
+	const ut8 p_dirty[2] = { 0xcc, 0xdd };
+	mu_assert_true(rz_io_cache_write(io, 0x0, p_commit, sizeof(p_commit)), "write commit patch");
+	rz_io_cache_commit(io, 0x0, 0x2);
+	mu_assert_true(rz_io_cache_write(io, 0x4, p_dirty, sizeof(p_dirty)), "write dirty patch");
+
+	Sdb *db = sdb_new0();
+	mu_assert_notnull(db, "sdb new");
+	rz_serialize_io_cache_save(db, io);
+
+	Sdb *ref = sdb_new0();
+	mu_assert_notnull(ref, "ref sdb");
+	sdb_set(ref, "0", "{\"addr\":4,\"size\":2,\"data\":\"zN0=\"}");
+	assert_sdb_eq(db, ref, "committed cache entry skipped on save");
+
+	sdb_free(ref);
+	sdb_free(db);
+	rz_io_free(io);
+	mu_end;
+}
+
 static int all_tests(void) {
 	mu_run_test(test_io_cache_serialize_empty);
 	mu_run_test(test_io_cache_serialize_roundtrip_overlapping);
 	mu_run_test(test_io_cache_close_all_reuses_cache);
 	mu_run_test(test_io_cache_serialize_invalid);
+	mu_run_test(test_io_cache_skip_committed_on_save);
 	return tests_passed != tests_run;
 }
 

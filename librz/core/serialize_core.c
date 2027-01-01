@@ -188,19 +188,16 @@ RZ_API bool rz_serialize_core_load(RZ_NONNULL Sdb *db, RZ_NONNULL RzCore *core, 
 		SUB("file", file_load(subdb, core, prj_file, res));
 	}
 	SUB("config", rz_serialize_config_load(subdb, core->config, config_exclude_load));
-	// Reconcile io.cache, io.cache.read, and io.cache.write deterministically
-	// because sdb_foreach iterates config keys in unspecified hash order.
-	int cached = 0;
-	if (rz_config_get_b(core->config, "io.cache")) {
-		cached |= RZ_PERM_R | RZ_PERM_W;
+	// Reconcile io.cache, io.cache.read, and io.cache.write deterministically from
+	// the saved config SDB because sdb_foreach iterates keys in unspecified hash order.
+	Sdb *cfg_db = sdb_ns(db, "config", false);
+	if (cfg_db) {
+		bool cfg_all = rz_str_is_true(sdb_const_get(cfg_db, "io.cache"));
+		bool cfg_read = rz_str_is_true(sdb_const_get(cfg_db, "io.cache.read"));
+		bool cfg_write = rz_str_is_true(sdb_const_get(cfg_db, "io.cache.write"));
+		rz_config_set_b(core->config, "io.cache.read", cfg_read || cfg_all);
+		rz_config_set_b(core->config, "io.cache.write", cfg_write || cfg_all);
 	}
-	if (rz_config_get_b(core->config, "io.cache.read")) {
-		cached |= RZ_PERM_R;
-	}
-	if (rz_config_get_b(core->config, "io.cache.write")) {
-		cached |= RZ_PERM_W;
-	}
-	core->io->cached = cached;
 	SUB("io_cache", rz_serialize_io_cache_load(subdb, core->io, res));
 	SUB("flags", rz_serialize_flag_load(subdb, core->flags, res));
 	SUB("marks", rz_serialize_mark_load(subdb, core->marks, res));
@@ -222,6 +219,7 @@ RZ_API bool rz_serialize_core_load(RZ_NONNULL Sdb *db, RZ_NONNULL RzCore *core, 
 	}
 	ut64 bs = strtoull(str, NULL, 0);
 	rz_core_block_size(core, (int)bs);
+	rz_core_block_read(core);
 
 	// handled by config already:
 	// cfglog, cmdrepeat, cmdtimes
