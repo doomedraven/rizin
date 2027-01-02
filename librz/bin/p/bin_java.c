@@ -171,6 +171,33 @@ static RzPVector /*<RzBinString *>*/ *java_strings(RzBinFile *bf) {
 	return rz_bin_java_class_strings(jclass);
 }
 
+static RzPVector /*<RzBinTrycatch *>*/ *java_trycatch(RzBinFile *bf) {
+	RzBinJavaClass *jclass = rz_bin_file_get_java_class(bf);
+	if (!jclass) {
+		return NULL;
+	}
+
+	return rz_bin_java_class_trycatch(jclass);
+}
+
+static RZ_OWN RzBinSourceLineInfo *java_lines(RzBinFile *bf) {
+	RzBinJavaClass *jclass = rz_bin_file_get_java_class(bf);
+	if (!jclass) {
+		return NULL;
+	}
+
+	return rz_bin_java_class_lines(jclass);
+}
+
+static ut64 java_get_offset(RzBinFile *bf, int type, int idx) {
+	RzBinJavaClass *jclass = rz_bin_file_get_java_class(bf);
+	if (!jclass || idx < 0) {
+		return UT64_MAX;
+	}
+
+	return rz_bin_java_class_const_pool_resolve_offset(jclass, type, idx);
+}
+
 static int java_demangle_type(const char *str) {
 	return RZ_BIN_LANGUAGE_JAVA;
 }
@@ -194,7 +221,7 @@ static char *java_enrich_asm(RzBinFile *bf, const char *asm_str, int asm_len) {
 				after++;
 			}
 			int index = atoi(snum);
-			char *tmp = rz_bin_java_class_const_pool_resolve_index(jclass, index);
+			char *tmp = rz_bin_java_class_const_pool_resolve_asm(jclass, index);
 			if (!tmp) {
 				rz_warn_if_reached();
 				return NULL;
@@ -224,6 +251,9 @@ RzBinPlugin rz_bin_plugin_java = {
 	.symbols = &java_symbols,
 	.imports = &java_imports,
 	.strings = &java_strings,
+	.trycatch = &java_trycatch,
+	.lines = &java_lines,
+	.get_offset = &java_get_offset,
 	.enrich_asm = &java_enrich_asm,
 	.info = &java_info,
 	.libs = java_libs,
