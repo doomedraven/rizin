@@ -2367,6 +2367,34 @@ static bool isSkippable(RzBinSymbol *s) {
 	return false;
 }
 
+static bool is_non_exec_import(RZ_NONNULL RzBinObject *o, RZ_NONNULL const RzBinSymbol *symbol, ut64 addr) {
+	if (!symbol->is_imported || !o->sections) {
+		return false;
+	}
+	bool va = o->info && o->info->has_va;
+	bool matched = false;
+	void **it;
+	RzBinSection *sec;
+	rz_pvector_foreach (o->sections, it) {
+		sec = *it;
+		if (sec->is_segment) {
+			continue;
+		}
+		ut64 from = va ? rz_bin_object_addr_with_base(o, sec->vaddr) : sec->paddr;
+		ut64 size = va ? sec->vsize : sec->size;
+		if (UT64_ADD_OVFCHK(from, size)) {
+			continue;
+		}
+		if (addr >= from && addr < from + size) {
+			if (sec->perm & RZ_PERM_X) {
+				return false;
+			}
+			matched = true;
+		}
+	}
+	return matched;
+}
+
 static bool arch_is(RzCore *core, const char *x) {
 	if (!core || !core->rasm || rz_asm_get_bits(core->rasm) > 32) {
 		return false;
@@ -2439,6 +2467,9 @@ RZ_API int rz_core_analysis_all(RzCore *core) {
 			}
 			if (isValidSymbol(symbol)) {
 				ut64 addr = rz_bin_object_get_vaddr(o, symbol->paddr, symbol->vaddr);
+				if (!aopt->noncode && is_non_exec_import(o, symbol, addr)) {
+					continue;
+				}
 				rz_core_analysis_fcn(core, addr, -1, RZ_ANALYSIS_XREF_TYPE_NULL, depth - 1);
 			}
 		}

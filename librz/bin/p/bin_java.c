@@ -177,15 +177,21 @@ static int java_demangle_type(const char *str) {
 
 static char *java_enrich_asm(RzBinFile *bf, const char *asm_str, int asm_len) {
 	RzBinJavaClass *jclass = rz_bin_file_get_java_class(bf);
-	if (!jclass) {
+	if (!jclass || !asm_str || asm_len <= 0) {
 		return NULL;
 	}
-	for (int i = 0; i < asm_len; ++i) {
-		if (!strncmp(asm_str + i, JAVA_ASM_CONSTANT_POOL_STR, strlen(JAVA_ASM_CONSTANT_POOL_STR))) {
-			const char *snum = asm_str + i + strlen(JAVA_ASM_CONSTANT_POOL_STR);
+	const size_t prefix_len = strlen(JAVA_ASM_CONSTANT_POOL_STR);
+	const char *end = asm_str + asm_len;
+	for (int i = 0; i + (int)prefix_len < asm_len; ++i) {
+		if (!strncmp(asm_str + i, JAVA_ASM_CONSTANT_POOL_STR, prefix_len)) {
+			const char *snum = asm_str + i + prefix_len;
 			if (!IS_DIGIT(*snum)) {
 				rz_warn_if_reached();
 				continue;
+			}
+			const char *after = snum;
+			while (after < end && IS_DIGIT(*after)) {
+				after++;
 			}
 			int index = atoi(snum);
 			char *tmp = rz_bin_java_class_const_pool_resolve_index(jclass, index);
@@ -193,7 +199,7 @@ static char *java_enrich_asm(RzBinFile *bf, const char *asm_str, int asm_len) {
 				rz_warn_if_reached();
 				return NULL;
 			}
-			char *result = rz_str_newf("%.*s%s", i, asm_str, tmp);
+			char *result = rz_str_newf("%.*s%s%.*s", i, asm_str, tmp, (int)(end - after), after);
 			free(tmp);
 			return result;
 		}
