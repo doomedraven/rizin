@@ -122,6 +122,15 @@ static bool cfg_repair_prune_unreachable_bbs(RzAnalysis *analysis, RzAnalysisFun
 	return removed_any;
 }
 
+/**
+ * \brief Prune unreachable basic blocks from \p fcn while preserving try/catch handler roots.
+ */
+RZ_API void rz_analysis_cfg_repair_prune_unreachable_bbs(RZ_NONNULL RzAnalysis *analysis,
+	RZ_NONNULL RzAnalysisFunction *fcn) {
+	rz_return_if_fail(analysis && fcn);
+	(void)cfg_repair_prune_unreachable_bbs(analysis, fcn);
+}
+
 static ut64 cfg_repair_resolve_trampoline(HtUP /*<RzAnalysisBlock *>*/ *tramp_bbs, ut64 start) {
 	ut64 cur = start;
 	ut64 seen[64];
@@ -264,6 +273,16 @@ static void cfg_repair_fold_cjmp_edge(RzAnalysis *analysis, RzAnalysisBlock *bb,
 	rz_analysis_hint_set_jump(analysis, op->addr, live_target);
 	rz_analysis_hint_set_fail(analysis, op->addr, UT64_MAX);
 	rz_analysis_xrefs_set(analysis, op->addr, live_target, RZ_ANALYSIS_XREF_TYPE_CODE);
+}
+
+/**
+ * \brief Fold a proven constant conditional jump edge in \p bb to \p live_target and clear \p dead_target.
+ */
+RZ_API void rz_analysis_cfg_repair_fold_cjmp_edge(RZ_NONNULL RzAnalysis *analysis,
+	RZ_NONNULL RzAnalysisBlock *bb, RZ_NONNULL const RzAnalysisOp *op,
+	ut64 live_target, ut64 dead_target) {
+	rz_return_if_fail(analysis && bb && op);
+	cfg_repair_fold_cjmp_edge(analysis, bb, op, live_target, dead_target);
 }
 
 /**

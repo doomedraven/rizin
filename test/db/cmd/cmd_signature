@@ -468,7 +468,7 @@ EXPECT=<<EOF
 |           0x004011e5      mov   esi, 0x50                            ; 'P' ; 80 ; int64_t arg2
 |           0x004011ea      mov   rdi, rax                             ; int64_t arg1
 |           0x004011ed      mov   eax, 0x00
-|           0x004011f2      call  flirt.snprintf                       ; int snprintf(char *s, size_t size, const char *format, va_list args)
+|           0x004011f2      call  flirt.snprintf                       ; int snprintf(char *s, size_t size, const char *format)
 |           0x004011f7      lea   rax, qword [var_68h]
 |           0x004011fb      mov   rdi, rax                             ; int64_t arg1
 |           0x004011fe      call  flirt.puts                           ; int puts(const char *s)
@@ -519,7 +519,7 @@ EXPECT=<<EOF
 |           0x004011e5      mov   esi, 0x50                            ; 'P' ; 80 ; int64_t arg2
 |           0x004011ea      mov   rdi, rax                             ; int64_t arg1
 |           0x004011ed      mov   eax, 0x00
-|           0x004011f2      call  flirt.snprintf                       ; int snprintf(char *s, size_t size, const char *format, va_list args)
+|           0x004011f2      call  flirt.snprintf                       ; int snprintf(char *s, size_t size, const char *format)
 |           0x004011f7      lea   rax, qword [var_68h]
 |           0x004011fb      mov   rdi, rax                             ; int64_t arg1
 |           0x004011fe      call  flirt.puts                           ; int puts(const char *s)

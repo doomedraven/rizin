@@ -113,7 +113,7 @@ if get_option('enable_tests')
     'il_helpers': [rz_il_dep],
     'il_abstract': [rz_il_dep],
     'intervaltree': [],
-    'inquiry_absint': [rz_arch_dep, rz_cons_dep, rz_il_dep, rz_inquiry_dep, rz_io_dep],
+    'inquiry_absint': [rz_arch_dep, rz_config_dep, rz_cons_dep, rz_core_dep, rz_il_dep, rz_inquiry_dep, rz_io_dep],
     'io': [rz_io_dep],
     'io_ihex': [rz_io_dep],
     'itv': [],

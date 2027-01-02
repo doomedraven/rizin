@@ -3454,8 +3454,6 @@ static bool test_absint_core_domain_and_comments(void) {
 	mu_end;
 }
 
-#include <rz_il/rz_il_opbuilder_end.h>
-
 bool all_tests() {
 	mu_run_test(test_absint_known_bits_domain);
 	mu_run_test(test_absint_known_bits_64bit_opaque_and_non_opaque);

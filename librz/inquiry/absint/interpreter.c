@@ -791,6 +791,8 @@ static bool value_indicates_ret_addr_write(RzAbsIntRunContext *ctx, RzAbsIntVal 
 	return ret;
 }
 
+static void defuse_collect_pure_uses(RzAbsIntRunContext *ctx, const RzILOpPure *pure);
+
 static EvalResult eval_pure(RzAbsIntRunContext *ctx, const RzILOpPure *pure, RZ_OUT RzAbsIntVal *out) {
 #define EVAL_SUB_OR_RETURN_CLEANUP(op, out, cleanup) \
 	do { \
