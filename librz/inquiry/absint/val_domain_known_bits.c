@@ -11,13 +11,17 @@
 
 #define KB_AD(av) ((RzILAbsVal *)rz_absint_val_unpack(av))
 
-static RZ_OWN RzAbsIntVal *kb_val_new_top(void) {
+static RZ_OWN RzAbsIntVal *kb_val_new_top_sized(ut32 width) {
 	RzILAbsVal *v = RZ_NEW0(RzILAbsVal);
 	if (!v) {
 		return NULL;
 	}
-	rz_il_abs_val_init_top(v, 0);
+	rz_il_abs_val_init_top(v, width);
 	return rz_absint_val_pack(v);
+}
+
+static RZ_OWN RzAbsIntVal *kb_val_new_top(void) {
+	return kb_val_new_top_sized(0);
 }
 
 static void kb_val_free(RzAbsIntVal *val) {
@@ -37,10 +41,22 @@ static bool kb_val_may_be_bool(RZ_NONNULL const RzAbsIntVal *val, bool value) {
 	return rz_il_abs_val_may_be_bool(KB_AD(val), value);
 }
 
-static void kb_val_set_top(RZ_OUT RZ_NONNULL RzAbsIntVal *dst) {
+static ut32 kb_val_bit_width(RZ_NONNULL const RzAbsIntVal *val) {
+	const RzILAbsVal *v = KB_AD(val);
+	if (v->kind == RZ_IL_ABS_BOOL) {
+		return 0;
+	}
+	return v->width;
+}
+
+static void kb_val_set_top_sized(RZ_OUT RZ_NONNULL RzAbsIntVal *dst, ut32 width) {
 	RzILAbsVal *v = KB_AD(dst);
 	rz_il_abs_val_fini(v);
-	rz_il_abs_val_init_top(v, 0);
+	rz_il_abs_val_init_top(v, width);
+}
+
+static void kb_val_set_top(RZ_OUT RZ_NONNULL RzAbsIntVal *dst) {
+	kb_val_set_top_sized(dst, 0);
 }
 
 static void kb_val_set_const_bool(RZ_OUT RZ_NONNULL RzAbsIntVal *dst, bool src) {
@@ -81,6 +97,48 @@ static bool kb_join_val(RZ_BORROW RZ_INOUT RzAbsIntVal *a, RZ_BORROW RZ_IN const
 	return rz_il_abs_val_join(KB_AD(a), KB_AD(b));
 }
 
+/**
+ * \brief Alignment-preserving widening for known-bits values.
+ *
+ * Joins \p b into \p a; if any known bits at or above bit position k = lsb(changed)
+ * changed, clears all known bits at positions >= k while preserving lower known bits
+ * (such as pointer stride alignment like p += 8 -> zeros & 7 == 7).
+ */
+static bool kb_widen_val(RZ_BORROW RZ_INOUT RzAbsIntVal *a, RZ_BORROW RZ_IN const RzAbsIntVal *b) {
+	RzILAbsVal *va = KB_AD(a);
+	const RzILAbsVal *vb = KB_AD(b);
+	if (va->kind != RZ_IL_ABS_KNOWN_BITS || vb->kind != RZ_IL_ABS_KNOWN_BITS || va->width != vb->width) {
+		return rz_il_abs_val_join(va, vb);
+	}
+	ut32 w = va->width;
+	if (w > 64) {
+		if (!rz_il_abs_val_join(va, vb)) {
+			return false;
+		}
+		if (va->kind == RZ_IL_ABS_KNOWN_BITS) {
+			rz_il_abs_val_fini(va);
+			rz_il_abs_val_init_top(va, w);
+		}
+		return true;
+	}
+	ut64 old_z = va->data.bits.zeros;
+	ut64 old_o = va->data.bits.ones;
+	if (!rz_il_abs_val_join(va, vb)) {
+		return false;
+	}
+	if (va->kind != RZ_IL_ABS_KNOWN_BITS) {
+		return true;
+	}
+	ut64 diff = (old_z ^ va->data.bits.zeros) | (old_o ^ va->data.bits.ones);
+	if (!diff) {
+		return true;
+	}
+	ut64 lsb = diff & (0ULL - diff);
+	ut64 keep_mask = lsb - 1ULL;
+	rz_il_abs_val_init_known_bits(va, w, va->data.bits.zeros & keep_mask, va->data.bits.ones & keep_mask);
+	return true;
+}
+
 static bool kb_val_as_str(RZ_NONNULL const RzAbsIntVal *val, RZ_NONNULL RZ_OUT RzStrBuf *sb) {
 	if (rz_il_abs_val_is_top(KB_AD(val))) {
 		return rz_strbuf_append(sb, RZ_ABSINT_STR_TOP);
@@ -107,15 +165,19 @@ static void kb_eval_unop(RzILOpPureCode code, RZ_NONNULL RZ_INOUT RzAbsIntVal *v
 RZ_IPI RzAbsIntValueDomain rz_absint_value_domain_known_bits = {
 	.name = "known_bits",
 	.val_new_top = kb_val_new_top,
+	.val_new_top_sized = kb_val_new_top_sized,
 	.val_free = kb_val_free,
 	.set_top = kb_val_set_top,
+	.set_top_sized = kb_val_set_top_sized,
 	.set_const_bool = kb_val_set_const_bool,
 	.set_const_bv = kb_val_set_const_bv,
 	.is_top = kb_val_is_top,
 	.may_be_bool = kb_val_may_be_bool,
+	.val_bit_width = kb_val_bit_width,
 	.to_concrete_const = kb_to_concrete_const,
 	.copy = kb_val_copy,
 	.join = kb_join_val,
+	.widen = kb_widen_val,
 	.val_as_str = kb_val_as_str,
 	.eval_cast = kb_eval_cast,
 	.eval_shift = kb_eval_shift,

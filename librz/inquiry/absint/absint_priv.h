@@ -51,6 +51,7 @@ RZ_API bool rz_absint_state_as_str_short(RZ_NONNULL RzAbsIntInstance *inst, RZ_N
 RZ_IPI bool reset_state(RzAbsIntInstance *inst, RZ_BORROW RzAbsIntState *state, ut64 entry_point);
 RZ_IPI void rz_absint_state_clear_globals(RZ_NONNULL RzAbsIntInstance *inst, RZ_NONNULL RzAbsIntState *state);
 RZ_IPI bool join_state(RzAbsIntInstance *inst, RZ_BORROW RZ_INOUT RzAbsIntState *a, RZ_BORROW RZ_IN const RzAbsIntState *b);
+RZ_IPI bool widen_state(RzAbsIntInstance *inst, RZ_BORROW RZ_INOUT RzAbsIntState *a, RZ_BORROW RZ_IN const RzAbsIntState *b);
 RZ_IPI RZ_OWN RzAbsIntState *rz_absint_state_pool_acquire_new(RZ_NONNULL RzAbsIntInstance *inst);
 RZ_IPI RZ_OWN RzAbsIntState *rz_absint_state_pool_acquire_clone(RZ_NONNULL RzAbsIntInstance *inst, RZ_NONNULL const RzAbsIntState *src);
 RZ_IPI void rz_absint_state_pool_release(RZ_NONNULL RzAbsIntInstance *inst, RZ_NULLABLE RZ_OWN RzAbsIntState *state);

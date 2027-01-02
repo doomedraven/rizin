@@ -20,6 +20,8 @@
 // do what in these functions:
 
 #include "absint_priv.h"
+#include <rz_il/rz_il_abstract.h>
+#include <rz_types_overflow.h>
 
 typedef enum {
 	EVAL_RESULT_OK,
@@ -35,51 +37,7 @@ typedef enum {
 #define REPEAT_RUNS_MAX 0x1000
 
 #define ABSINT_PURE_EQ_MAX_DEPTH 4
-
-static bool absint_pure_same_var_rec(const RzILOpPure *a, const RzILOpPure *b, ut32 depth);
-
-static bool absint_pure_fill_eq(const RzILOpPure *a, const RzILOpPure *b, ut32 depth) {
-	if (!a || !b || a->code != b->code || depth > ABSINT_PURE_EQ_MAX_DEPTH) {
-		return false;
-	}
-	switch (a->code) {
-	case RZ_IL_OP_B0:
-	case RZ_IL_OP_B1:
-		return true;
-	case RZ_IL_OP_VAR:
-		return a->op.var.kind == b->op.var.kind &&
-			a->op.var.hash == b->op.var.hash &&
-			RZ_STR_EQ(a->op.var.v, b->op.var.v);
-	case RZ_IL_OP_MSB:
-	case RZ_IL_OP_LSB:
-		return absint_pure_same_var_rec(a->op.unop.x, b->op.unop.x, depth + 1);
-	case RZ_IL_OP_INV:
-		return absint_pure_fill_eq(a->op.unop.x, b->op.unop.x, depth + 1);
-	default:
-		return false;
-	}
-}
-
-static bool absint_pure_same_var_rec(const RzILOpPure *a, const RzILOpPure *b, ut32 depth) {
-	if (!a || !b || a->code != b->code || depth > ABSINT_PURE_EQ_MAX_DEPTH) {
-		return false;
-	}
-	if (a->code == RZ_IL_OP_VAR) {
-		return a->op.var.kind == b->op.var.kind &&
-			a->op.var.hash == b->op.var.hash &&
-			RZ_STR_EQ(a->op.var.v, b->op.var.v);
-	}
-	if (a->code == RZ_IL_OP_CAST) {
-		return a->op.cast.length == b->op.cast.length &&
-			absint_pure_fill_eq(a->op.cast.fill, b->op.cast.fill, depth + 1) &&
-			absint_pure_same_var_rec(a->op.cast.val, b->op.cast.val, depth + 1);
-	}
-	return false;
-}
-
-static bool absint_pure_same_var(const RzILOpPure *a, const RzILOpPure *b) {
-	return absint_pure_same_var_rec(a, b, 0);
-}
+#define ABSINT_WIDEN_THRESHOLD   4
 
 static bool absint_pure_vars_exist(const RzAbsIntInstance *inst, const RzAbsIntState *astate, const RzILOpPure *p, ut32 depth) {
 	if (!inst || !astate || !p || depth > ABSINT_PURE_EQ_MAX_DEPTH) {
@@ -89,6 +47,8 @@ static bool absint_pure_vars_exist(const RzAbsIntInstance *inst, const RzAbsIntS
 	case RZ_IL_OP_B0:
 	case RZ_IL_OP_B1:
 		return true;
+	case RZ_IL_OP_BITV:
+		return p->op.bitv.value != NULL;
 	case RZ_IL_OP_VAR: {
 		if (p->op.var.kind == RZ_IL_VAR_KIND_GLOBAL) {
 			return (astate->globals && ht_up_find(astate->globals, p->op.var.hash, NULL) != NULL) ||
@@ -110,61 +70,215 @@ static bool absint_pure_vars_exist(const RzAbsIntInstance *inst, const RzAbsIntS
 	case RZ_IL_OP_MSB:
 	case RZ_IL_OP_LSB:
 	case RZ_IL_OP_INV:
+	case RZ_IL_OP_LOGNOT:
+	case RZ_IL_OP_NEG:
+	case RZ_IL_OP_IS_ZERO:
 		return absint_pure_vars_exist(inst, astate, p->op.unop.x, depth + 1);
 	case RZ_IL_OP_CAST:
 		return absint_pure_vars_exist(inst, astate, p->op.cast.fill, depth + 1) &&
 			absint_pure_vars_exist(inst, astate, p->op.cast.val, depth + 1);
+	case RZ_IL_OP_APPEND:
+		return absint_pure_vars_exist(inst, astate, p->op.append.high, depth + 1) &&
+			absint_pure_vars_exist(inst, astate, p->op.append.low, depth + 1);
+	case RZ_IL_OP_SHIFTL:
+	case RZ_IL_OP_SHIFTR:
+		return absint_pure_vars_exist(inst, astate, p->op.shift.fill_bit, depth + 1) &&
+			absint_pure_vars_exist(inst, astate, p->op.shift.x, depth + 1) &&
+			absint_pure_vars_exist(inst, astate, p->op.shift.y, depth + 1);
+	case RZ_IL_OP_AND:
+	case RZ_IL_OP_OR:
+	case RZ_IL_OP_XOR:
+	case RZ_IL_OP_LOGAND:
+	case RZ_IL_OP_LOGOR:
+	case RZ_IL_OP_LOGXOR:
+	case RZ_IL_OP_ADD:
+	case RZ_IL_OP_SUB:
+	case RZ_IL_OP_MUL:
+	case RZ_IL_OP_DIV:
+	case RZ_IL_OP_SDIV:
+	case RZ_IL_OP_MOD:
+	case RZ_IL_OP_SMOD:
+	case RZ_IL_OP_EQ:
+	case RZ_IL_OP_ULE:
+	case RZ_IL_OP_SLE:
+		return absint_pure_vars_exist(inst, astate, p->op.binop.x, depth + 1) &&
+			absint_pure_vars_exist(inst, astate, p->op.binop.y, depth + 1);
+	case RZ_IL_OP_ITE:
+		return absint_pure_vars_exist(inst, astate, p->op.ite.condition, depth + 1) &&
+			absint_pure_vars_exist(inst, astate, p->op.ite.x, depth + 1) &&
+			absint_pure_vars_exist(inst, astate, p->op.ite.y, depth + 1);
 	default:
 		return false;
 	}
 }
 
-static ut32 absint_pure_bv_width(const RzAbsIntRunContext *ctx, const RzILOpPure *px) {
-	if (!px) {
+static ut32 absint_pure_bv_width_rec(const RzAbsIntRunContext *ctx, const RzILOpPure *px, ut32 depth) {
+	if (!px || depth > ABSINT_PURE_EQ_MAX_DEPTH) {
 		return 0;
 	}
-	if (px->code == RZ_IL_OP_CAST) {
+	switch (px->code) {
+	case RZ_IL_OP_CAST:
 		return px->op.cast.length;
-	}
-	if (px->code == RZ_IL_OP_VAR && px->op.var.kind == RZ_IL_VAR_KIND_GLOBAL) {
-		const RzILRegBinding *rb = ctx->inst->il_ctx ? ctx->inst->il_ctx->reg_binding : NULL;
-		if (!rb) {
-			return 0;
-		}
-		const char *rname = ht_up_find(ctx->inst->var_name_hashes, px->op.var.hash, NULL);
-		if (!rname || !RZ_STR_EQ(rname, px->op.var.v)) {
-			return 0;
-		}
-		for (size_t i = 0; i < rb->regs_count; i++) {
-			if (RZ_STR_EQ(rb->regs[i].name, rname)) {
-				// Size-1 bound registers are booleans, not bitvectors.
-				return rb->regs[i].size > 1 ? rb->regs[i].size : 0;
+	case RZ_IL_OP_BITV:
+		return px->op.bitv.value ? rz_bv_len(px->op.bitv.value) : 0;
+	case RZ_IL_OP_VAR: {
+		if (px->op.var.kind == RZ_IL_VAR_KIND_GLOBAL) {
+			if (!ctx->inst->var_bit_widths) {
+				return 0;
 			}
+			const char *rname = ht_up_find(ctx->inst->var_name_hashes, px->op.var.hash, NULL);
+			if (!rname || !RZ_STR_EQ(rname, px->op.var.v)) {
+				return 0;
+			}
+			bool found = false;
+			ut64 sz = ht_uu_find(ctx->inst->var_bit_widths, px->op.var.hash, &found);
+			// Size-1 bound registers are booleans, not bitvectors.
+			return (found && sz > 1) ? (ut32)sz : 0;
 		}
+		HtUP *ht_vals = NULL;
+		if (px->op.var.kind == RZ_IL_VAR_KIND_LOCAL) {
+			ht_vals = ctx->astate->locals;
+		} else if (px->op.var.kind == RZ_IL_VAR_KIND_LOCAL_PURE) {
+			ht_vals = ctx->astate->lets;
+		}
+		if (!ht_vals || !val_domain(ctx->inst)->val_bit_width) {
+			return 0;
+		}
+		const RzAbsIntVal *av = ht_up_find(ht_vals, px->op.var.hash, NULL);
+		return av ? val_domain(ctx->inst)->val_bit_width(av) : 0;
 	}
-	return 0;
+	case RZ_IL_OP_LOGNOT:
+	case RZ_IL_OP_NEG:
+		return absint_pure_bv_width_rec(ctx, px->op.unop.x, depth + 1);
+	case RZ_IL_OP_SHIFTL:
+	case RZ_IL_OP_SHIFTR:
+		return absint_pure_bv_width_rec(ctx, px->op.shift.x, depth + 1);
+	case RZ_IL_OP_LOGAND:
+	case RZ_IL_OP_LOGOR:
+	case RZ_IL_OP_LOGXOR:
+	case RZ_IL_OP_ADD:
+	case RZ_IL_OP_SUB:
+	case RZ_IL_OP_MUL:
+	case RZ_IL_OP_DIV:
+	case RZ_IL_OP_SDIV:
+	case RZ_IL_OP_MOD:
+	case RZ_IL_OP_SMOD: {
+		ut32 w = absint_pure_bv_width_rec(ctx, px->op.binop.x, depth + 1);
+		return w ? w : absint_pure_bv_width_rec(ctx, px->op.binop.y, depth + 1);
+	}
+	case RZ_IL_OP_APPEND: {
+		ut32 wh = absint_pure_bv_width_rec(ctx, px->op.append.high, depth + 1);
+		ut32 wl = absint_pure_bv_width_rec(ctx, px->op.append.low, depth + 1);
+		if (!wh || !wl || UT32_ADD_OVFCHK(wh, wl)) {
+			return 0;
+		}
+		return wh + wl;
+	}
+	case RZ_IL_OP_ITE: {
+		ut32 wx = absint_pure_bv_width_rec(ctx, px->op.ite.x, depth + 1);
+		return wx ? wx : absint_pure_bv_width_rec(ctx, px->op.ite.y, depth + 1);
+	}
+	default:
+		return 0;
+	}
 }
 
-static EvalResult eval_pure_same_var_binop(RzAbsIntRunContext *ctx, RzILOpPureCode code,
-	const RzILOpPure *px, RzAbsIntVal *out) {
-	if (!absint_pure_vars_exist(ctx->inst, ctx->astate, px, 0)) {
+static ut32 absint_pure_bv_width(const RzAbsIntRunContext *ctx, const RzILOpPure *px) {
+	return absint_pure_bv_width_rec(ctx, px, 0);
+}
+
+static const RzILOpPure *absint_pure_complement_base(const RzILOpPure *a, const RzILOpPure *b, RzILOpPureCode inv_code) {
+	if (!a || !b) {
+		return NULL;
+	}
+	if (b->code == inv_code && rz_il_op_pure_struct_eq(a, b->op.unop.x, ABSINT_PURE_EQ_MAX_DEPTH)) {
+		return a;
+	}
+	if (a->code == inv_code && rz_il_op_pure_struct_eq(b, a->op.unop.x, ABSINT_PURE_EQ_MAX_DEPTH)) {
+		return b;
+	}
+	return NULL;
+}
+
+static bool absint_pure_is_bv_const_odd(const RzILOpPure *op) {
+	if (!op || op->code != RZ_IL_OP_BITV || !op->op.bitv.value) {
+		return false;
+	}
+	return rz_bv_len(op->op.bitv.value) > 0 && rz_bv_lsb(op->op.bitv.value);
+}
+
+static bool absint_pure_is_adjacent_to(const RzILOpPure *base, const RzILOpPure *other) {
+	if (!base || !other) {
+		return false;
+	}
+	if (other->code == RZ_IL_OP_SUB) {
+		return rz_il_op_pure_struct_eq(base, other->op.binop.x, ABSINT_PURE_EQ_MAX_DEPTH) &&
+			absint_pure_is_bv_const_odd(other->op.binop.y);
+	}
+	if (other->code == RZ_IL_OP_ADD) {
+		return (rz_il_op_pure_struct_eq(base, other->op.binop.x, ABSINT_PURE_EQ_MAX_DEPTH) &&
+			       absint_pure_is_bv_const_odd(other->op.binop.y)) ||
+			(rz_il_op_pure_struct_eq(base, other->op.binop.y, ABSINT_PURE_EQ_MAX_DEPTH) &&
+				absint_pure_is_bv_const_odd(other->op.binop.x));
+	}
+	return false;
+}
+
+static bool absint_pure_is_consecutive_mul_pair(const RzILOpPure *a, const RzILOpPure *b) {
+	/* x * (x +/- odd) always has bit 0 equal to 0 */
+	return absint_pure_is_adjacent_to(a, b) || absint_pure_is_adjacent_to(b, a);
+}
+
+static bool set_const_bv_fill(RzAbsIntInstance *inst, RzAbsIntVal *out, ut32 width, bool all_ones) {
+	if (width == 0) {
+		return false;
+	}
+	RzBitVector *bv = rz_bv_new(width);
+	if (!bv) {
+		return false;
+	}
+	if (all_ones) {
+		rz_bv_set_all(bv, true);
+	}
+	val_domain(inst)->set_const_bv(out, bv);
+	rz_bv_free(bv);
+	return true;
+}
+
+static EvalResult eval_pure_binop_identities(RzAbsIntRunContext *ctx, RzILOpPureCode code,
+	const RzILOpPure *px, const RzILOpPure *py, RzAbsIntVal *out) {
+	if (rz_il_op_pure_struct_eq(px, py, ABSINT_PURE_EQ_MAX_DEPTH)) {
+		if (!absint_pure_vars_exist(ctx->inst, ctx->astate, px, 0)) {
+			return EVAL_RESULT_ERROR;
+		}
+		if (code == RZ_IL_OP_EQ || code == RZ_IL_OP_ULE || code == RZ_IL_OP_SLE) {
+			val_domain(ctx->inst)->set_const_bool(out, true);
+			return EVAL_RESULT_OK;
+		}
+		if (code == RZ_IL_OP_XOR) {
+			val_domain(ctx->inst)->set_const_bool(out, false);
+			return EVAL_RESULT_OK;
+		}
+		if (code == RZ_IL_OP_LOGXOR || code == RZ_IL_OP_SUB) {
+			ut32 width = absint_pure_bv_width(ctx, px);
+			if (set_const_bv_fill(ctx->inst, out, width, false)) {
+				return EVAL_RESULT_OK;
+			}
+		}
 		return EVAL_RESULT_ERROR;
 	}
-	if (code == RZ_IL_OP_EQ || code == RZ_IL_OP_ULE || code == RZ_IL_OP_SLE) {
-		val_domain(ctx->inst)->set_const_bool(out, true);
-		return EVAL_RESULT_OK;
-	}
-	if (code == RZ_IL_OP_XOR) {
-		val_domain(ctx->inst)->set_const_bool(out, false);
-		return EVAL_RESULT_OK;
-	}
-	if (code == RZ_IL_OP_LOGXOR || code == RZ_IL_OP_SUB) {
-		ut32 width = absint_pure_bv_width(ctx, px);
-		if (width > 0) {
-			RzBitVector *z = rz_bv_new_zero(width);
-			if (z) {
-				val_domain(ctx->inst)->set_const_bv(out, z);
-				rz_bv_free(z);
+
+	if (code == RZ_IL_OP_AND || code == RZ_IL_OP_OR || code == RZ_IL_OP_XOR) {
+		const RzILOpPure *base = absint_pure_complement_base(px, py, RZ_IL_OP_INV);
+		if (base && absint_pure_vars_exist(ctx->inst, ctx->astate, base, 0)) {
+			val_domain(ctx->inst)->set_const_bool(out, code != RZ_IL_OP_AND);
+			return EVAL_RESULT_OK;
+		}
+	} else if (code == RZ_IL_OP_LOGAND || code == RZ_IL_OP_LOGOR || code == RZ_IL_OP_LOGXOR) {
+		const RzILOpPure *base = absint_pure_complement_base(px, py, RZ_IL_OP_LOGNOT);
+		if (base && absint_pure_vars_exist(ctx->inst, ctx->astate, base, 0)) {
+			ut32 width = absint_pure_bv_width(ctx, base);
+			if (set_const_bv_fill(ctx->inst, out, width, code != RZ_IL_OP_LOGAND)) {
 				return EVAL_RESULT_OK;
 			}
 		}
@@ -311,7 +425,13 @@ RZ_API void rz_absint_run_push(RZ_BORROW RZ_NONNULL RzAbsIntRunContext *ctx, RZ_
 	}
 	RzAbsIntBlock *block = rz_absint_block_at(ctx, as->pc);
 	if (block) {
-		if (join_state(ctx->inst, block->entry_state, as)) {
+		bool changed = (block->join_count >= ABSINT_WIDEN_THRESHOLD && val_domain(ctx->inst)->widen)
+			? widen_state(ctx->inst, block->entry_state, as)
+			: join_state(ctx->inst, block->entry_state, as);
+		if (changed) {
+			if (block->join_count < UT32_MAX) {
+				block->join_count++;
+			}
 			interp_block_mark_uninterpreted(ctx, block);
 		}
 	} else {
@@ -461,7 +581,13 @@ static bool read_var_from_state(RzAbsIntInstance *inst,
 			rz_warn_if_reached();
 			return false;
 		}
-		dom->set_top(data);
+		if (dom->set_top_sized) {
+			bool found = false;
+			ut64 width = inst->var_bit_widths ? ht_uu_find(inst->var_bit_widths, var_id, &found) : 0;
+			dom->set_top_sized(data, found ? (ut32)width : 0);
+		} else {
+			dom->set_top(data);
+		}
 		return true;
 	}
 	HtUP *ht_vals;
@@ -554,7 +680,11 @@ static EvalResult load_abstr_data(
 	RzAbsIntInstance *inst = ctx->inst;
 	if (mem_idx > 0) {
 		// Memories other than 0 are mostly unused and have unclear RO constraints.
-		val_domain(inst)->set_top(out);
+		if (val_domain(inst)->set_top_sized) {
+			val_domain(inst)->set_top_sized(out, n_bits <= UT32_MAX ? (ut32)n_bits : 0);
+		} else {
+			val_domain(inst)->set_top(out);
+		}
 		return EVAL_RESULT_OK;
 	}
 	ut64 ld_addr = rz_bv_to_ut64(addr);
@@ -562,7 +692,11 @@ static EvalResult load_abstr_data(
 		// Non-RO range: consult tracked writable memory and return top on miss
 		// (never fall through to io_read, keeping join/widening sound and monotonic).
 		if (!absint_mem_is_tracked(inst) || !absint_mem_load(inst, ctx->astate, ld_addr, (ut32)n_bits, out)) {
-			val_domain(inst)->set_top(out);
+			if (val_domain(inst)->set_top_sized) {
+				val_domain(inst)->set_top_sized(out, n_bits <= UT32_MAX ? (ut32)n_bits : 0);
+			} else {
+				val_domain(inst)->set_top(out);
+			}
 		}
 		return EVAL_RESULT_OK;
 	}
@@ -584,7 +718,11 @@ static EvalResult load_abstr_data(
 	}
 	if (read_res != RZ_ABSINT_IO_READ_RESULT_OK) {
 		rz_bv_fini(&out_bv);
-		val_domain(inst)->set_top(out);
+		if (val_domain(inst)->set_top_sized) {
+			val_domain(inst)->set_top_sized(out, n_bits <= UT32_MAX ? (ut32)n_bits : 0);
+		} else {
+			val_domain(inst)->set_top(out);
+		}
 		return EVAL_RESULT_OK;
 	}
 	val_domain(inst)->set_const_bv(out, &out_bv);
@@ -797,7 +935,9 @@ static EvalResult eval_pure(RzAbsIntRunContext *ctx, const RzILOpPure *pure, RZ_
 	case RZ_IL_OP_EQ:
 	case RZ_IL_OP_MUL:
 	case RZ_IL_OP_MOD:
-	case RZ_IL_OP_DIV: {
+	case RZ_IL_OP_SMOD:
+	case RZ_IL_OP_DIV:
+	case RZ_IL_OP_SDIV: {
 		RzILOpPure *px;
 		RzILOpPure *py;
 		if (pure->code == RZ_IL_OP_APPEND) {
@@ -810,12 +950,13 @@ static EvalResult eval_pure(RzAbsIntRunContext *ctx, const RzILOpPure *pure, RZ_
 			px = pure->op.binop.x;
 			py = pure->op.binop.y;
 		}
-		if (absint_pure_same_var(px, py) &&
-			(pure->code == RZ_IL_OP_EQ || pure->code == RZ_IL_OP_ULE || pure->code == RZ_IL_OP_SLE ||
-				pure->code == RZ_IL_OP_XOR || pure->code == RZ_IL_OP_LOGXOR || pure->code == RZ_IL_OP_SUB)) {
-			if (eval_pure_same_var_binop(ctx, pure->code, px, out) == EVAL_RESULT_OK) {
-				break;
+		if (pure->code != RZ_IL_OP_APPEND &&
+			eval_pure_binop_identities(ctx, pure->code, px, py, out) == EVAL_RESULT_OK) {
+			if (ctx->cur_defuse) {
+				defuse_collect_pure_uses(ctx, px);
+				defuse_collect_pure_uses(ctx, py);
 			}
+			break;
 		}
 		EVAL_SUB_OR_RETURN(px, out);
 		// Hint: As an optimization, we could short-circuit if out is top here.
@@ -828,6 +969,24 @@ static EvalResult eval_pure(RzAbsIntRunContext *ctx, const RzILOpPure *pure, RZ_
 			val_pool_release(ctx->inst, y);
 		});
 		val_domain(ctx->inst)->eval_binop(pure->code, out, y);
+		if (pure->code == RZ_IL_OP_MUL && absint_pure_is_consecutive_mul_pair(px, py)) {
+			ut32 width = val_domain(ctx->inst)->val_bit_width
+				? val_domain(ctx->inst)->val_bit_width(out)
+				: 0;
+			if (!width) {
+				width = absint_pure_bv_width(ctx, px);
+			}
+			if (width > 0) {
+				RzBitVector *even_mask = rz_bv_new(width);
+				if (even_mask) {
+					rz_bv_set_all(even_mask, true);
+					rz_bv_set(even_mask, 0, false);
+					val_domain(ctx->inst)->set_const_bv(y, even_mask);
+					val_domain(ctx->inst)->eval_binop(RZ_IL_OP_LOGAND, out, y);
+					rz_bv_free(even_mask);
+				}
+			}
+		}
 		val_pool_release(ctx->inst, y);
 		break;
 	}
@@ -879,6 +1038,7 @@ static EvalResult eval_pure(RzAbsIntRunContext *ctx, const RzILOpPure *pure, RZ_
 		// Hint: Instead of supporting only a single constant load addr and mapping all other
 		// loads to top, if the concrete set of the address is reasonably small, we could load
 		// from all possible addresses and join the results.
+		size_t n_bits = pure->code == RZ_IL_OP_LOAD ? CHAR_BIT : pure->op.loadw.n_bits;
 		RzBitVector ld_addr;
 		rz_bv_init(&ld_addr, 64);
 		if (!val_domain(ctx->inst)->to_concrete_const(out, &ld_addr)) {
@@ -886,6 +1046,10 @@ static EvalResult eval_pure(RzAbsIntRunContext *ctx, const RzILOpPure *pure, RZ_
 				ctx->cur_defuse->uses_unknown_mem = true;
 			}
 			rz_bv_fini(&ld_addr);
+			if (val_domain(ctx->inst)->set_top_sized) {
+				val_domain(ctx->inst)->set_top_sized(out, n_bits <= UT32_MAX ? (ut32)n_bits : 0);
+				break;
+			}
 			goto map_to_top;
 		}
 		if (rz_bv_len(&ld_addr) == 64) {
@@ -899,7 +1063,6 @@ static EvalResult eval_pure(RzAbsIntRunContext *ctx, const RzILOpPure *pure, RZ_
 		}
 
 		ut64 ld_addr_u64 = rz_bv_to_ut64(&ld_addr);
-		size_t n_bits = pure->code == RZ_IL_OP_LOAD ? CHAR_BIT : pure->op.loadw.n_bits;
 		if (ctx->cur_defuse && mem_idx == 0) {
 			RzAbsIntSliceLoc loc = rz_absint_slice_loc_mem(ld_addr_u64, (ut32)rz_absint_bits_to_bytes((ut32)n_bits));
 			absint_defuse_record_use(ctx, &loc);
@@ -917,8 +1080,6 @@ static EvalResult eval_pure(RzAbsIntRunContext *ctx, const RzILOpPure *pure, RZ_
 		}
 		break;
 	}
-	case RZ_IL_OP_SDIV:
-	case RZ_IL_OP_SMOD:
 	case RZ_IL_OP_FLOAT:
 	case RZ_IL_OP_FBITS:
 	case RZ_IL_OP_IS_FINITE:
@@ -1166,9 +1327,14 @@ static bool set_written_vars_to_top(RzAbsIntRunContext *ctx, const RzILOpEffect 
 				absint_defuse_record_def(ctx, &loc, false);
 			}
 		} else {
+			const RzAbsIntValueDomain *dom = val_domain(ctx->inst);
 			RzAbsIntVal *av = ht_up_find(ctx->astate->locals, effect->op.set.hash, NULL);
 			if (av) {
-				val_domain(ctx->inst)->set_top(av);
+				if (dom->set_top_sized && dom->val_bit_width) {
+					dom->set_top_sized(av, dom->val_bit_width(av));
+				} else {
+					dom->set_top(av);
+				}
 			} else {
 				av = val_pool_acquire(ctx->inst);
 				if (av && !ht_up_insert(ctx->astate->locals, effect->op.set.hash, av)) {

@@ -7747,7 +7747,7 @@ static bool absint_mem_policy_init(RzCore *core, RzAbsIntMemPolicy *policy) {
 }
 
 static bool cinquiry_absint_run(RzCore *core, RzSetU *fcn_entry_points) {
-	const char *domain_name = rz_config_get(core->config, "inquiry.domain");
+	const char *domain_name = rz_config_get_string(core->config, "inquiry.domain");
 	RzAbsIntBuiltinValueDomain domain_id = RZ_STR_EQ(domain_name, "known_bits")
 		? RZ_ABSINT_VALUE_DOMAIN_KNOWN_BITS
 		: RZ_ABSINT_VALUE_DOMAIN_CONST;

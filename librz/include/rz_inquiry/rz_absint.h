@@ -102,6 +102,7 @@ typedef struct rz_absint_block_t {
 	bool uninterpreted; ///< True if the entry state has not yet been started to interpret, i.e. the block is part of RzAbsIntFunctionState.queue
 	bool non_fallthrough_in; ///< True if there is an in-edge to this block that is not only a fallthrough. Used when merging consecutive blocks after interpretation.
 	bool added_to_analysis; ///< Only used after interpretation, when adding to analysis. Marks blocks that have been merged with the previous.
+	ut32 join_count; ///< Number of times incoming states changed entry_state; used to trigger widening.
 
 	// Out-edges
 	bool is_fallthrough; ///< if true, there is an edge to the block after the end of this one
@@ -114,10 +115,13 @@ typedef struct rz_absint_value_domain_t {
 	const char *name;
 
 	RZ_OWN RzAbsIntVal *(*val_new_top)(void); ///< allocate a new abstract value and initialize it as top
+	RZ_OWN RzAbsIntVal *(*val_new_top_sized)(ut32 width); ///< optional: allocate a new abstract value initialized as top with bit width \p width (0 for untyped)
 	void (*val_free)(RzAbsIntVal *val);
 	bool (*is_top)(RZ_NONNULL const RzAbsIntVal *val); ///< return whether the given value is top
 	bool (*may_be_bool)(RZ_NONNULL const RzAbsIntVal *val, bool value); ///< return whether the given value's concrete set contains \p value
+	ut32 (*val_bit_width)(RZ_NONNULL const RzAbsIntVal *val); ///< optional: return bitvector width of \p val, or 0 if unknown/boolean
 	void (*set_top)(RZ_OUT RZ_NONNULL RzAbsIntVal *dst); ///< Set \p val to be top
+	void (*set_top_sized)(RZ_OUT RZ_NONNULL RzAbsIntVal *dst, ut32 width); ///< optional: set \p dst to top with bit width \p width (0 for untyped)
 	void (*set_const_bool)(RZ_OUT RZ_NONNULL RzAbsIntVal *dst, bool src); ///< set \p dst to the least value that includes \p src
 	void (*set_const_bv)(RZ_OUT RZ_NONNULL RzAbsIntVal *dst, RZ_IN RZ_NONNULL RzBitVector *src); ///< set \p dst to the least value that includes \p src
 
@@ -141,6 +145,16 @@ typedef struct rz_absint_value_domain_t {
 	 * \return True if a was changed
 	 */
 	bool (*join)(RZ_BORROW RZ_INOUT RzAbsIntVal *a, RZ_BORROW RZ_IN const RzAbsIntVal *b);
+
+	/**
+	 * \brief Optional widening operator to accelerate fixpoint convergence in loops.
+	 *
+	 * Updates \p a to an upper bound of \p a and \p b so ascending chains terminate in bounded steps.
+	 * If NULL, \c join is used unconditionally.
+	 *
+	 * \return True if \p a was changed
+	 */
+	bool (*widen)(RZ_BORROW RZ_INOUT RzAbsIntVal *a, RZ_BORROW RZ_IN const RzAbsIntVal *b);
 
 	/**
 	 * \brief Builds a string for printing an abstract value.

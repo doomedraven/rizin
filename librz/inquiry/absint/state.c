@@ -426,24 +426,27 @@ RZ_API bool rz_absint_state_copy(RZ_NONNULL RzAbsIntInstance *inst, RZ_NONNULL R
 	return true;
 }
 
+typedef bool (*ValMergeFn)(RZ_BORROW RZ_INOUT RzAbsIntVal *a, RZ_BORROW RZ_IN const RzAbsIntVal *b);
+
 typedef struct {
 	const RzAbsIntValueDomain *dom;
+	ValMergeFn merge;
 	HtUP *b;
 	bool changed;
 	VarSetPruneCtx prune;
-} JoinVarsSparseCtx;
+} MergeVarsSparseCtx;
 
-static bool join_vars_sparse_cb(void *user, const ut64 k, const void *v) {
-	JoinVarsSparseCtx *ctx = user;
+static bool merge_vars_sparse_cb(void *user, const ut64 k, const void *v) {
+	MergeVarsSparseCtx *ctx = user;
 	RzAbsIntVal *av = (RzAbsIntVal *)v;
 	RzAbsIntVal *bv = ht_up_find(ctx->b, k, NULL);
 	if (!bv) {
-		// Absent in b means TOP; join(non-top, TOP) = TOP -> drop key from a.
+		// Absent in b means TOP; join/widen(non-top, TOP) = TOP -> drop key from a.
 		ctx->changed = true;
 		var_set_prune_push(&ctx->prune, k, av);
 		return true;
 	}
-	if (ctx->dom->join(av, bv)) {
+	if (ctx->merge(av, bv)) {
 		ctx->changed = true;
 		if (ctx->dom->is_top(av)) {
 			var_set_prune_push(&ctx->prune, k, av);
@@ -452,7 +455,7 @@ static bool join_vars_sparse_cb(void *user, const ut64 k, const void *v) {
 	return true;
 }
 
-static bool join_vars_sparse(RzAbsIntInstance *inst, RZ_BORROW RZ_INOUT HtUP *a, RZ_BORROW RZ_IN HtUP *b) {
+static bool merge_vars_sparse(RzAbsIntInstance *inst, RZ_BORROW RZ_INOUT HtUP *a, RZ_BORROW RZ_IN HtUP *b, ValMergeFn merge) {
 	if (!ht_up_size(a)) {
 		// Every global in a is already TOP.
 		return false;
@@ -462,54 +465,66 @@ static bool join_vars_sparse(RzAbsIntInstance *inst, RZ_BORROW RZ_INOUT HtUP *a,
 		var_set_clear(inst, a);
 		return true;
 	}
-	JoinVarsSparseCtx ctx = {
+	MergeVarsSparseCtx ctx = {
 		.dom = val_domain(inst),
+		.merge = merge,
 		.b = b,
 		.changed = false,
 	};
-	ht_up_foreach(a, join_vars_sparse_cb, &ctx);
+	ht_up_foreach(a, merge_vars_sparse_cb, &ctx);
 	var_set_prune_apply(inst, a, &ctx.prune);
 	return ctx.changed;
 }
 
 typedef struct {
-	const RzAbsIntValueDomain *dom;
+	ValMergeFn merge;
 	HtUP *b;
 	bool changed;
-} JoinVarsCtx;
+} MergeVarsCtx;
 
-static bool join_vars_cb(void *user, const ut64 k, const void *v) {
-	JoinVarsCtx *ctx = user;
+static bool merge_vars_cb(void *user, const ut64 k, const void *v) {
+	MergeVarsCtx *ctx = user;
 	RzAbsIntVal *bv = ht_up_find(ctx->b, k, NULL);
 	if (!v || !bv) {
 		return true;
 	}
-	if (ctx->dom->join((RzAbsIntVal *)v, bv)) {
+	if (ctx->merge((RzAbsIntVal *)v, bv)) {
 		ctx->changed = true;
 	}
 	return true;
 }
 
 /**
- * \brief Join (least upper bound) on var sets
+ * \brief Merge (join or widen) var sets in place
  * \return True if a was changed
  */
-static bool join_vars(RzAbsIntInstance *inst, RZ_BORROW RZ_INOUT HtUP *a, RZ_BORROW RZ_IN HtUP *b) {
+static bool merge_vars(RZ_BORROW RZ_INOUT HtUP *a, RZ_BORROW RZ_IN HtUP *b, ValMergeFn merge) {
 	if (!ht_up_size(a) || !ht_up_size(b)) {
 		return false;
 	}
-	JoinVarsCtx ctx = {
-		.dom = val_domain(inst),
+	MergeVarsCtx ctx = {
+		.merge = merge,
 		.b = b,
 		.changed = false,
 	};
-	ht_up_foreach(a, join_vars_cb, &ctx);
+	ht_up_foreach(a, merge_vars_cb, &ctx);
 	return ctx.changed;
 }
 
 RZ_IPI bool join_state(RzAbsIntInstance *inst, RZ_BORROW RZ_INOUT RzAbsIntState *a, RZ_BORROW RZ_IN const RzAbsIntState *b) {
-	bool global_change = join_vars_sparse(inst, a->globals, b->globals);
-	bool local_change = join_vars(inst, a->locals, b->locals);
+	ValMergeFn merge = val_domain(inst)->join;
+	bool global_change = merge_vars_sparse(inst, a->globals, b->globals, merge);
+	bool local_change = merge_vars(a->locals, b->locals, merge);
+	bool mem_change = (a->mem && b->mem) ? absint_mem_join(inst, a->mem, b->mem) : false;
+	// lets are not relevant here since they are immutable within their scope
+	return global_change || local_change || mem_change;
+}
+
+RZ_IPI bool widen_state(RzAbsIntInstance *inst, RZ_BORROW RZ_INOUT RzAbsIntState *a, RZ_BORROW RZ_IN const RzAbsIntState *b) {
+	const RzAbsIntValueDomain *dom = val_domain(inst);
+	ValMergeFn merge = dom->widen ? dom->widen : dom->join;
+	bool global_change = merge_vars_sparse(inst, a->globals, b->globals, merge);
+	bool local_change = merge_vars(a->locals, b->locals, merge);
 	bool mem_change = (a->mem && b->mem) ? absint_mem_join(inst, a->mem, b->mem) : false;
 	// lets are not relevant here since they are immutable within their scope
 	return global_change || local_change || mem_change;
