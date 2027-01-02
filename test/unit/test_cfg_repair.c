@@ -1229,6 +1229,42 @@ bool test_cfg_repair_mips_delay_slot_opaque(void) {
 	mu_end;
 }
 
+static bool test_cfg_repair_same_target_cjmp_x86(void) {
+	/*
+	 * Same-target conditional jump without any trampoline blocks in the function:
+	 *   0x4000: test eax, eax  ; 85 c0
+	 *   0x4002: jz 0x4004      ; 74 00  (jump == fail == 0x4004)
+	 *   0x4004: nop            ; 90
+	 *   0x4005: ret            ; c3
+	 */
+	ut8 code[0x20];
+	memset(code, 0x90, sizeof(code));
+	const ut8 seq[] = { 0x85, 0xc0, 0x74, 0x00, 0x90, 0xc3 };
+	memcpy(code, seq, sizeof(seq));
+
+	RzCore *core_on = setup_mem_core("x86", 32, 0x4000, code, sizeof(code), true);
+	mu_assert_notnull(core_on, "x86 core (cfg_repair on)");
+	rz_core_analysis_fcn(core_on, 0x4000, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+
+	RzAnalysisBlock *b0_on = rz_analysis_get_block_at(core_on->analysis, 0x4000);
+	mu_assert_notnull(b0_on, "bb0 on");
+	mu_assert_eq(b0_on->jump, 0x4004, "same-target cjmp keeps jump 0x4004");
+	mu_assert_eq(b0_on->fail, UT64_MAX, "same-target cjmp clears redundant fail edge");
+	mu_assert_notnull(rz_analysis_get_block_at(core_on->analysis, 0x4004), "target block preserved");
+	rz_core_free(core_on);
+
+	RzCore *core_off = setup_mem_core("x86", 32, 0x4000, code, sizeof(code), false);
+	mu_assert_notnull(core_off, "x86 core (cfg_repair off)");
+	rz_core_analysis_fcn(core_off, 0x4000, UT64_MAX, RZ_ANALYSIS_XREF_TYPE_NULL, 1);
+
+	RzAnalysisBlock *b0_off = rz_analysis_get_block_at(core_off->analysis, 0x4000);
+	mu_assert_notnull(b0_off, "bb0 off");
+	mu_assert_eq(b0_off->jump, 0x4004, "disabled cfg_repair keeps jump");
+	mu_assert_eq(b0_off->fail, 0x4004, "disabled cfg_repair leaves fail == jump");
+	rz_core_free(core_off);
+	mu_end;
+}
+
 bool test_cfg_repair_multiblock_diamond_targets_x64(void) {
 	/*
 	 * 0x7000: test edi, edi           ; 85 ff
@@ -2843,6 +2879,7 @@ int all_tests(void) {
 	mu_run_test(test_cfg_repair_complementary_jcc_jncc_x64);
 	mu_run_test(test_cfg_repair_stale_xref_and_trampoline_opaque);
 	mu_run_test(test_cfg_repair_mips_delay_slot_opaque);
+	mu_run_test(test_cfg_repair_same_target_cjmp_x86);
 	mu_run_test(test_cfg_repair_multiblock_diamond_targets_x64);
 	mu_run_test(test_cfg_repair_encrypted_jmptbl_x64);
 	mu_run_test(test_cfg_repair_bounded_table_exclusive_bounds_x64);

@@ -323,8 +323,12 @@ static bool cfg_repair_fcn_opaque_pass(RzAnalysis *analysis, RzAnalysisFunction 
 		}
 		bool folded = false;
 		if ((op.type & RZ_ANALYSIS_OP_TYPE_MASK) == RZ_ANALYSIS_OP_TYPE_CJMP) {
+			if (bb->jump == bb->fail && rz_analysis_cfg_repair_is_valid_target(analysis, bb->jump)) {
+				cfg_repair_fold_cjmp_edge(analysis, bb, &op, bb->jump, UT64_MAX);
+				folded = true;
+			}
 			RzILAbsStepResult step = { 0 };
-			if (rz_analysis_cfg_repair_eval_bb(analysis, bb, &op, &step) &&
+			if (!folded && rz_analysis_cfg_repair_eval_bb(analysis, bb, &op, &step) &&
 				!step.unmodeled && step.has_branch && step.branch_known) {
 				ut64 live_target = UT64_MAX;
 				ut64 dead_target = UT64_MAX;
