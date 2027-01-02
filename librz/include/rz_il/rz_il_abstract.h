@@ -94,6 +94,7 @@ RZ_API bool rz_il_abs_val_is_const_u64(RZ_NONNULL const RzILAbsVal *val, RZ_NULL
 RZ_API bool rz_il_abs_val_to_bv(RZ_NONNULL const RzILAbsVal *val, RZ_NULLABLE RZ_OUT RzBitVector *out);
 RZ_API bool rz_il_abs_val_may_be_bool(RZ_NONNULL const RzILAbsVal *val, bool target);
 RZ_API bool rz_il_abs_val_as_str(RZ_NONNULL const RzILAbsVal *val, RZ_NONNULL RZ_OUT RzStrBuf *sb);
+RZ_API bool rz_il_op_pure_struct_eq(RZ_NULLABLE const RzILOpPure *a, RZ_NULLABLE const RzILOpPure *b, ut32 max_depth);
 
 /* Lattice & known-bits transfer functions */
 RZ_API bool rz_il_abs_val_join(RZ_INOUT RZ_NONNULL RzILAbsVal *a, RZ_NONNULL const RzILAbsVal *b);
@@ -103,14 +104,14 @@ RZ_API void rz_il_abs_val_eval_cast(ut32 length, RZ_NONNULL const RzILAbsVal *fi
 RZ_API void rz_il_abs_val_eval_shift(bool right, RZ_INOUT RZ_NONNULL RzILAbsVal *x, RZ_NONNULL const RzILAbsVal *y, RZ_NONNULL const RzILAbsVal *fill_bit);
 
 /* Abstract state lifecycle & evaluation */
-RZ_API RZ_OWN RzILAbsState *rz_il_abs_state_new(ut32 pc_width, bool big_endian);
+RZ_API RZ_OWN RZ_NULLABLE RzILAbsState *rz_il_abs_state_new(ut32 pc_width, bool big_endian);
 RZ_API void rz_il_abs_state_free(RZ_NULLABLE RzILAbsState *st);
-RZ_API RZ_OWN RzILAbsState *rz_il_abs_state_clone(RZ_NONNULL const RzILAbsState *st);
+RZ_API RZ_OWN RZ_NULLABLE RzILAbsState *rz_il_abs_state_clone(RZ_NONNULL const RzILAbsState *st);
 RZ_API bool rz_il_abs_state_join(RZ_INOUT RZ_NONNULL RzILAbsState *dst, RZ_NONNULL const RzILAbsState *src);
 RZ_API void rz_il_abs_state_set_ro_mem(RZ_NONNULL RzILAbsState *st, RZ_NULLABLE RzILAbsReadRoCb cb, RZ_NULLABLE void *user);
 RZ_API bool rz_il_abs_state_set_global(RZ_NONNULL RzILAbsState *st, RZ_NONNULL const char *name, RZ_NONNULL const RzILAbsVal *val);
 RZ_API bool rz_il_abs_state_seed_sp(RZ_NONNULL RzILAbsState *st, RZ_NONNULL const char *sp_name, ut32 width);
-RZ_API const RzILAbsVal *rz_il_abs_state_get_global(RZ_NONNULL const RzILAbsState *st, RZ_NONNULL const char *name);
+RZ_API RZ_BORROW RZ_NULLABLE const RzILAbsVal *rz_il_abs_state_get_global(RZ_NONNULL const RzILAbsState *st, RZ_NONNULL const char *name);
 RZ_API void rz_il_abs_state_eval_pure(RZ_NONNULL RzILAbsState *st, RZ_NONNULL const RzILOpPure *op, RZ_OUT RZ_NONNULL RzILAbsVal *out);
 RZ_API bool rz_il_abs_state_eval_effect(RZ_NONNULL RzILAbsState *st, RZ_NONNULL const RzILOpEffect *eff, RZ_NULLABLE RZ_OUT RzILAbsStepResult *res_out);
 

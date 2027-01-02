@@ -186,21 +186,22 @@ static inline bool analysis_is_x86_32_or_64(const RzAnalysis *a) {
 	return a && a->cur && RZ_STR_EQ(a->cur->arch, "x86") && a->bits != 16;
 }
 
+typedef struct cfg_repair_deferred_delta_t {
+	ut64 jmp_addr; ///< Indirect jump instruction address
+	ut64 lea_addr; ///< LEA instruction address feeding the delta table
+	ut64 jmptbl_loc; ///< Jump table address
+	ut64 casetbl_loc; ///< Case table address
+	ut64 jmptbl_off; ///< Base offset for relative jump table entries
+	RzStackAddr sp; ///< Tracked stack pointer at the LEA
+} CfgRepairDeferredDelta;
+
 RZ_IPI RZ_OWN RzAnalysisSwitchOp *rz_analysis_hppa_switch(RZ_NONNULL RzAnalysis *analysis, ut64 addr, ut32 bv);
 RZ_IPI bool rz_analysis_xrefs_set_raw(RzAnalysis *analysis, ut64 from, ut64 to, RzAnalysisXRefType type);
 RZ_IPI ut64 rz_analysis_block_next_addr(RZ_NONNULL RzAnalysis *analysis, ut64 addr);
 RZ_IPI bool rz_analysis_rtti_delphi_recover(RZ_NONNULL RzAnalysis *analysis);
 RZ_IPI int rz_analysis_cc_arg_index(RZ_NONNULL RzAnalysis *analysis, RZ_NULLABLE const char *cc, RZ_NULLABLE const char *regname);
-
-typedef struct cfg_repair_fcn_invariants_t CfgRepairFcnInvariants;
-RZ_IPI RZ_OWN CfgRepairFcnInvariants *rz_analysis_cfg_repair_invariants_new(void);
-RZ_IPI void rz_analysis_cfg_repair_invariants_free(RZ_NULLABLE CfgRepairFcnInvariants *inv);
-RZ_IPI bool rz_analysis_cfg_repair_resolve_indirect_intrablock(RZ_NONNULL RzAnalysis *analysis,
-	RZ_NONNULL const RzAnalysisFunction *fcn, RZ_NONNULL const RzAnalysisBlock *bb,
-	RZ_NONNULL const RzAnalysisOp *term_op, RZ_OUT RZ_NONNULL RzVector /*<ut64>*/ *targets_out);
-RZ_IPI bool rz_analysis_cfg_repair_resolve_indirect_cached(RZ_NONNULL RzAnalysis *analysis,
-	RZ_NONNULL const RzAnalysisFunction *fcn, RZ_NONNULL const RzAnalysisBlock *bb,
-	RZ_NONNULL const RzAnalysisOp *term_op, RZ_INOUT RZ_NULLABLE CfgRepairFcnInvariants *inv_cache,
-	RZ_OUT RZ_NONNULL RzVector /*<ut64>*/ *targets_out);
+RZ_IPI bool rz_analysis_cfg_repair_are_complementary_branches(RZ_NULLABLE const RzILOpEffect *eff1, RZ_NULLABLE const RzILOpEffect *eff2);
+RZ_IPI int rz_analysis_run_tasks_ex(RZ_NONNULL RzVector /*<RzAnalysisTaskItem>*/ *tasks, bool keep_entry_nop, RZ_NULLABLE RzVector /*<CfgRepairDeferredDelta>*/ *deferred_deltas);
+RZ_IPI int rz_analysis_cfg_repair_fcn_run(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisFunction *fcn, RZ_NONNULL RzVector /*<RzAnalysisTaskItem>*/ *tasks, RZ_NULLABLE RzVector /*<CfgRepairDeferredDelta>*/ *deferred_deltas, int ret);
 
 #endif // RZ_ANALYSIS_PRIVATE_H
