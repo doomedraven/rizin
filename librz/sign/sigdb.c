@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 #include <rz_flirt.h>
+#include <ctype.h>
 #include <errno.h>
 #include <sdb.h>
 
@@ -29,35 +30,69 @@ RZ_API void rz_sign_sigdb_signature_free(RZ_NULLABLE RzSigDBEntry *entry) {
 	free(entry);
 }
 
-static bool sigdb_parse_linker_ver(RZ_NULLABLE const char *str, RZ_NONNULL RzSigDBLinkerVer *out) {
+static int sigdb_linker_ver_cmp(ut32 a_maj, ut32 a_min, ut32 b_maj, ut32 b_min) {
+	if (a_maj != b_maj) {
+		return a_maj < b_maj ? -1 : 1;
+	}
+	if (a_min != b_min) {
+		return a_min < b_min ? -1 : 1;
+	}
+	return 0;
+}
+
+static bool sigdb_linker_range_is_inverted(RZ_NONNULL const RzSigDBLinkerVer *lo, RZ_NONNULL const RzSigDBLinkerVer *hi) {
+	if (!lo->has_major || !hi->has_major) {
+		return false;
+	}
+	const ut32 lo_min = lo->has_minor ? lo->minor : 0;
+	const ut32 hi_max = hi->has_minor ? hi->minor : UT32_MAX;
+	return sigdb_linker_ver_cmp(lo->major, lo_min, hi->major, hi_max) > 0;
+}
+
+static bool sigdb_parse_linker_ver(RZ_NONNULL const char *str, RZ_NONNULL RzSigDBLinkerVer *out) {
 	ZERO_FILL(*out);
-	if (RZ_STR_ISEMPTY(str) || !IS_DIGIT((ut8)*str)) {
+	while (*str && isspace((unsigned char)*str)) {
+		str++;
+	}
+	if (!IS_DIGIT((ut8)*str)) {
 		return false;
 	}
 	errno = 0;
 	char *end = NULL;
 	unsigned long major = strtoul(str, &end, SIGDB_DECIMAL_BASE);
-	if (errno || !end || end == str || major > UT32_MAX) {
+	if (errno || major > UT32_MAX) {
 		return false;
 	}
-	if (*end == '\0') {
+	if (*end == '.') {
+		if (!IS_DIGIT((ut8)end[1])) {
+			return false;
+		}
+		errno = 0;
+		char *end2 = NULL;
+		unsigned long minor = strtoul(end + 1, &end2, SIGDB_DECIMAL_BASE);
+		if (errno || minor > UT32_MAX) {
+			return false;
+		}
+		while (*end2 && isspace((unsigned char)*end2)) {
+			end2++;
+		}
+		if (*end2 != '\0') {
+			return false;
+		}
 		out->major = (ut32)major;
+		out->minor = (ut32)minor;
 		out->has_major = true;
+		out->has_minor = true;
 		return true;
 	}
-	if (*end != '.' || !IS_DIGIT((ut8)end[1])) {
-		return false;
+	while (*end && isspace((unsigned char)*end)) {
+		end++;
 	}
-	errno = 0;
-	char *end2 = NULL;
-	unsigned long minor = strtoul(end + 1, &end2, SIGDB_DECIMAL_BASE);
-	if (errno || !end2 || end2 == end + 1 || *end2 != '\0' || minor > UT32_MAX) {
+	if (*end != '\0') {
 		return false;
 	}
 	out->major = (ut32)major;
-	out->minor = (ut32)minor;
 	out->has_major = true;
-	out->has_minor = true;
 	return true;
 }
 
@@ -82,14 +117,22 @@ static RZ_OWN Sdb *sigdb_load_meta(RZ_NONNULL const char *sigdb_path) {
 	return meta_db;
 }
 
+static void sigdb_parse_linker_field(RZ_NONNULL Sdb *ns, RZ_NONNULL const char *key, RZ_NONNULL const char *entry_name, RZ_NONNULL RzSigDBLinkerVer *out) {
+	const char *val = sdb_const_get(ns, key);
+	if (RZ_STR_ISNOTEMPTY(val) && !sigdb_parse_linker_ver(val, out)) {
+		RZ_LOG_WARN("sigdb: invalid %s '%s' for %s\n", key, val, entry_name);
+	}
+}
+
 static void sigdb_entry_apply_meta(RZ_NONNULL RzSigDBEntry *entry, RZ_NULLABLE Sdb *meta_db) {
-	if (!meta_db || !entry->bin_name || !entry->arch_name || !entry->base_name) {
+	if (!meta_db || RZ_STR_ISEMPTY(entry->short_path)) {
 		return;
 	}
-	char *ns_path = rz_str_newf("%s/%s/%u/%s", entry->bin_name, entry->arch_name, entry->arch_bits, entry->base_name);
+	char *ns_path = rz_str_dup(entry->short_path);
 	if (!ns_path) {
 		return;
 	}
+	rz_str_replace_char(ns_path, '\\', '/');
 	Sdb *ns = sdb_ns_path(meta_db, ns_path, 0);
 	free(ns_path);
 	if (!ns) {
@@ -108,21 +151,19 @@ static void sigdb_entry_apply_meta(RZ_NONNULL RzSigDBEntry *entry, RZ_NULLABLE S
 	if (RZ_STR_ISNOTEMPTY(val)) {
 		entry->meta.toolchain = rz_str_dup(val);
 	}
-	val = sdb_const_get(ns, "linker_min");
-	if (RZ_STR_ISNOTEMPTY(val) && !sigdb_parse_linker_ver(val, &entry->meta.linker_min)) {
-		RZ_LOG_WARN("sigdb: invalid linker_min '%s' for %s\n", val, entry->short_path ? entry->short_path : entry->base_name);
+	sigdb_parse_linker_field(ns, "linker_min", entry->short_path, &entry->meta.linker_min);
+	sigdb_parse_linker_field(ns, "linker_max", entry->short_path, &entry->meta.linker_max);
+	if (sigdb_linker_range_is_inverted(&entry->meta.linker_min, &entry->meta.linker_max)) {
+		RZ_LOG_WARN("sigdb: inverted linker_min/linker_max range for %s\n", entry->short_path);
+		ZERO_FILL(entry->meta.linker_min);
+		ZERO_FILL(entry->meta.linker_max);
 	}
-	val = sdb_const_get(ns, "linker_max");
-	if (RZ_STR_ISNOTEMPTY(val) && !sigdb_parse_linker_ver(val, &entry->meta.linker_max)) {
-		RZ_LOG_WARN("sigdb: invalid linker_max '%s' for %s\n", val, entry->short_path ? entry->short_path : entry->base_name);
-	}
-	val = sdb_const_get(ns, "linker_prefer_min");
-	if (RZ_STR_ISNOTEMPTY(val) && !sigdb_parse_linker_ver(val, &entry->meta.linker_prefer_min)) {
-		RZ_LOG_WARN("sigdb: invalid linker_prefer_min '%s' for %s\n", val, entry->short_path ? entry->short_path : entry->base_name);
-	}
-	val = sdb_const_get(ns, "linker_prefer_max");
-	if (RZ_STR_ISNOTEMPTY(val) && !sigdb_parse_linker_ver(val, &entry->meta.linker_prefer_max)) {
-		RZ_LOG_WARN("sigdb: invalid linker_prefer_max '%s' for %s\n", val, entry->short_path ? entry->short_path : entry->base_name);
+	sigdb_parse_linker_field(ns, "linker_prefer_min", entry->short_path, &entry->meta.linker_prefer_min);
+	sigdb_parse_linker_field(ns, "linker_prefer_max", entry->short_path, &entry->meta.linker_prefer_max);
+	if (sigdb_linker_range_is_inverted(&entry->meta.linker_prefer_min, &entry->meta.linker_prefer_max)) {
+		RZ_LOG_WARN("sigdb: inverted linker_prefer_min/linker_prefer_max range for %s\n", entry->short_path);
+		ZERO_FILL(entry->meta.linker_prefer_min);
+		ZERO_FILL(entry->meta.linker_prefer_max);
 	}
 }
 
@@ -412,6 +453,11 @@ RZ_API RZ_OWN RzList /*<RzSigDBEntry *>*/ *rz_sign_sigdb_list(RZ_NONNULL const R
 	return res;
 }
 
+static bool sigdb_is_cxx_token(const char *s, size_t len) {
+	return (len == 3 && (!rz_str_ncasecmp(s, "c++", 3) || !rz_str_ncasecmp(s, "cxx", 3))) ||
+		(len == 4 && !rz_str_ncasecmp(s, "msvc", 4));
+}
+
 static bool sigdb_token_equals(const char *tok, size_t tok_len, const char *val, size_t val_len, bool normalize_cxx) {
 	if (tok_len == val_len && !rz_str_ncasecmp(tok, val, tok_len)) {
 		return true;
@@ -419,16 +465,14 @@ static bool sigdb_token_equals(const char *tok, size_t tok_len, const char *val,
 	if (!normalize_cxx) {
 		return false;
 	}
-	const bool tok_is_cxx = (tok_len == 3 && (!rz_str_ncasecmp(tok, "c++", 3) || !rz_str_ncasecmp(tok, "cxx", 3)));
-	const bool val_is_cxx = (val_len == 3 && (!rz_str_ncasecmp(val, "c++", 3) || !rz_str_ncasecmp(val, "cxx", 3)));
-	return tok_is_cxx && val_is_cxx;
+	return sigdb_is_cxx_token(tok, tok_len) && sigdb_is_cxx_token(val, val_len);
 }
 
 static bool sigdb_csv_contains(RZ_NONNULL const char *csv, RZ_NONNULL const char *value, bool normalize_cxx) {
 	const size_t val_len = strlen(value);
 	const char *p = csv;
 	while (*p) {
-		while (*p && (IS_WHITECHAR((ut8)*p) || *p == ',')) {
+		while (*p && (isspace((unsigned char)*p) || *p == ',')) {
 			p++;
 		}
 		if (!*p) {
@@ -439,7 +483,7 @@ static bool sigdb_csv_contains(RZ_NONNULL const char *csv, RZ_NONNULL const char
 			p++;
 		}
 		const char *end = p;
-		while (end > start && IS_WHITECHAR((ut8)end[-1])) {
+		while (end > start && isspace((unsigned char)end[-1])) {
 			end--;
 		}
 		if (end > start && sigdb_token_equals(start, (size_t)(end - start), value, val_len, normalize_cxx)) {
@@ -449,17 +493,10 @@ static bool sigdb_csv_contains(RZ_NONNULL const char *csv, RZ_NONNULL const char
 	return false;
 }
 
-static int sigdb_linker_ver_cmp(ut32 a_maj, ut32 a_min, ut32 b_maj, ut32 b_min) {
-	if (a_maj != b_maj) {
-		return a_maj < b_maj ? -1 : 1;
-	}
-	if (a_min != b_min) {
-		return a_min < b_min ? -1 : 1;
-	}
-	return 0;
-}
-
 static bool sigdb_linker_range_matches(RZ_NONNULL const RzSigDBLinkerVer *lo, RZ_NONNULL const RzSigDBLinkerVer *hi, RZ_NONNULL const RzSigDBLinkerVer *target) {
+	if (sigdb_linker_range_is_inverted(lo, hi)) {
+		return false;
+	}
 	if (!target->has_major || (!lo->has_major && !hi->has_major)) {
 		return true;
 	}
@@ -503,7 +540,7 @@ RZ_API bool rz_sign_sigdb_entry_matches(RZ_NONNULL const RzSigDBEntry *entry, RZ
 		if (RZ_STR_ISNOTEMPTY(entry->base_name) && rz_str_casestr(entry->base_name, "c++")) {
 			// Legacy fallback when sigdb.sdb.txt is absent: C++ libs cause false positives on C binaries.
 			return RZ_STR_ISNOTEMPTY(target->lang) &&
-				sigdb_csv_contains("c++,rust,msvc", target->lang, true);
+				sigdb_csv_contains("c++,rust", target->lang, true);
 		}
 		return true;
 	}

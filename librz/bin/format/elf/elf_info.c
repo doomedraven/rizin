@@ -2307,16 +2307,24 @@ RZ_OWN char *Elf_(rz_bin_elf_get_machine_name)(RZ_NONNULL ELFOBJ *bin) {
 }
 
 static char *get_osabi_name_from_intrp(ELFOBJ *bin) {
+	static const char *const android_linkers[] = {
+		"/system/bin/linker",
+		"/system/bin/linker64",
+		"/system/bin/linker_asan",
+		"/system/bin/linker_asan64",
+		"/system/bin/bootstrap/linker",
+		"/system/bin/bootstrap/linker64",
+	};
 	char *intrp = Elf_(rz_bin_elf_get_intrp)(bin);
 	if (!intrp) {
 		return NULL;
 	}
 	char *os = NULL;
-	if (RZ_STR_EQ(intrp, "/system/bin/linker") ||
-		RZ_STR_EQ(intrp, "/system/bin/linker64") ||
-		RZ_STR_EQ(intrp, "/system/bin/linker_asan") ||
-		RZ_STR_EQ(intrp, "/system/bin/linker_asan64")) {
-		os = rz_str_dup("android");
+	for (size_t i = 0; i < RZ_ARRAY_SIZE(android_linkers); i++) {
+		if (RZ_STR_EQ(intrp, android_linkers[i])) {
+			os = rz_str_dup("android");
+			break;
+		}
 	}
 	free(intrp);
 	return os;
