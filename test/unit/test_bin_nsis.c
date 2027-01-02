@@ -483,7 +483,7 @@ static bool test_nsis_non_solid_lzma_bcj_and_unreferenced(void) {
 
 	RzList *list = xtr->extractall_from_buffer(bin, buf);
 	mu_assert_notnull(list, "extractall_from_buffer");
-	mu_assert_eq(rz_list_length(list), 3, "2 referenced + 1 unreferenced entries");
+	mu_assert_eq(rz_list_length(list), 4, "2 referenced + 1 unreferenced + [NSIS].nsi");
 
 	RzBinXtrData *d0 = rz_list_get_n(list, 0);
 	mu_assert_notnull(d0, "entry 0");
@@ -535,7 +535,7 @@ static bool test_nsis_solid_lzma(void) {
 
 	RzList *list = xtr->extractall_from_buffer(bin, buf);
 	mu_assert_notnull(list, "solid extractall");
-	mu_assert_eq(rz_list_length(list), 2, "2 solid entries");
+	mu_assert_eq(rz_list_length(list), 3, "2 solid entries + [NSIS].nsi");
 
 	RzBinXtrData *d0 = rz_list_get_n(list, 0);
 	mu_assert_streq(d0->metadata->libname, "sub_hello.txt", "solid entry 0 name");
@@ -708,7 +708,7 @@ static bool test_nsis_pe_unaligned_zlib_unicode_uninstaller(void) {
 
 	RzList *list = xtr->extractall_from_buffer(bin, buf);
 	mu_assert_notnull(list, "extractall");
-	mu_assert_eq(rz_list_length(list), 2, "payload + reconstructed Uninstall.exe");
+	mu_assert_eq(rz_list_length(list), 3, "payload + reconstructed Uninstall.exe + [NSIS].nsi");
 
 	RzBinXtrData *d0 = rz_list_get_n(list, 0);
 	mu_assert_streq(d0->metadata->libname, "_PLUGINSDIR_evil_test.bin", "sanitized traversal and special chars");
@@ -789,7 +789,7 @@ static bool test_nsis_solid_zlib_and_park_unicode(void) {
 
 	RzList *list = xtr->extractall_from_buffer(bin, arc);
 	mu_assert_notnull(list, "solid zlib extractall");
-	mu_assert_eq(rz_list_length(list), 1, "1 solid zlib entry");
+	mu_assert_eq(rz_list_length(list), 2, "1 solid zlib entry + [NSIS].nsi");
 	RzBinXtrData *d0 = rz_list_get_n(list, 0);
 	mu_assert_streq(d0->metadata->libname, "_PLUGINSDIR_park.dat", "Park Unicode var decoded");
 	ut8 out[32] = { 0 };
@@ -928,7 +928,7 @@ static bool test_nsis_stored_lifecycle_and_shell_folders(void) {
 	RzBinFile *bf = rz_bin_open_buf(bin, arc, &opt);
 	mu_assert_notnull(bf, "rz_bin_open_buf opens stored buffer");
 	mu_assert_true(xtr->load(bin), "xtr->load succeeds");
-	mu_assert_eq(xtr->size(bin), 3, "xtr->size == 3");
+	mu_assert_eq(xtr->size(bin), 4, "xtr->size == 4 (3 files + [NSIS].nsi)");
 	/* Reloading must free prior xtr_obj cleanly */
 	mu_assert_true(xtr->load(bin), "xtr->load reload succeeds");
 	xtr->destroy(bin);
@@ -939,12 +939,12 @@ static bool test_nsis_stored_lifecycle_and_shell_folders(void) {
 	RzBinFile *xbf = rz_bin_open_buf(xbin, arc, &opt);
 	mu_assert_notnull(xbf, "rz_bin_open_buf with use_xtr opens via xtr.nsis");
 	mu_assert_notnull(xbf->xtr_data, "xtr_data populated");
-	mu_assert_eq(rz_list_length(xbf->xtr_data), 3, "3 xtr_data entries");
+	mu_assert_eq(rz_list_length(xbf->xtr_data), 4, "4 xtr_data entries");
 	rz_bin_free(xbin);
 
 	RzList *list = xtr->extractall_from_buffer(bin, arc);
 	mu_assert_notnull(list, "stored extractall");
-	mu_assert_eq(rz_list_length(list), 3, "3 stored entries");
+	mu_assert_eq(rz_list_length(list), 4, "3 stored entries + [NSIS].nsi");
 	RzBinXtrData *d0 = rz_list_get_n(list, 0);
 	RzBinXtrData *d1 = rz_list_get_n(list, 1);
 	RzBinXtrData *d2 = rz_list_get_n(list, 2);
@@ -1335,7 +1335,7 @@ static bool test_nsis_extended_codecs_and_layouts(void) {
 	mu_assert_true(xtr->check_buffer(lz_buf), "plain LZMA multi-arch check_buffer");
 	RzList *list = xtr->extractall_from_buffer(bin, lz_buf);
 	mu_assert_notnull(list, "plain LZMA extractall");
-	mu_assert_eq(rz_list_length(list), 4, "duplicate deduplicated -> 4 entries");
+	mu_assert_eq(rz_list_length(list), 5, "duplicate deduplicated -> 4 files + [NSIS].nsi");
 
 	RzBinXtrData *d0 = rz_list_get_n(list, 0);
 	RzBinXtrData *d1 = rz_list_get_n(list, 1);
@@ -1358,7 +1358,7 @@ static bool test_nsis_extended_codecs_and_layouts(void) {
 	mu_assert_true(xtr->check_buffer(sbcj), "solid LZMA+BCJ check_buffer");
 	RzList *slist = xtr->extractall_from_buffer(bin, sbcj);
 	mu_assert_notnull(slist, "solid LZMA+BCJ extractall");
-	mu_assert_eq(rz_list_length(slist), 2, "1 referenced + 1 unreferenced in solid LZMA+BCJ");
+	mu_assert_eq(rz_list_length(slist), 3, "1 referenced + 1 unreferenced + [NSIS].nsi");
 	RzBinXtrData *s0 = rz_list_get_n(slist, 0);
 	RzBinXtrData *s1 = rz_list_get_n(slist, 1);
 	mu_assert_streq(s0->metadata->libname, "a.bin", "solid ref entry");
@@ -1380,6 +1380,330 @@ static bool test_nsis_extended_codecs_and_layouts(void) {
 	mu_end;
 }
 
+static char *slurp_xtr_script(RzList /*<RzBinXtrData *>*/ *list) {
+	RzListIter *it;
+	RzBinXtrData *d;
+	rz_list_foreach (list, it, d) {
+		if (d && d->metadata && RZ_STR_EQ(d->metadata->libname, "[NSIS].nsi")) {
+			char *s = calloc(d->size + 1, 1);
+			if (!s) {
+				return NULL;
+			}
+			if (d->size > 0 && rz_buf_read_at(d->buf, 0, (ut8 *)s, d->size) != (st64)d->size) {
+				free(s);
+				return NULL;
+			}
+			return s;
+		}
+	}
+	return NULL;
+}
+
+static bool test_nsis_script_decompiler_opcodes(void) {
+	/* Stored ANSI archive exercising callbacks, Pages, Sections, InitPluginsDir, and all major opcodes */
+	RzBuffer *sblk = rz_buf_new_empty(0);
+	ut8 nul = 0;
+	(void)append_bytes_checked(sblk, &nul, 1);
+	ut32 s_dir = (ut32)rz_buf_size(sblk);
+	(void)append_bytes_checked(sblk, (const ut8 *)"C:\\App", 7);
+	ut32 s_key = (ut32)rz_buf_size(sblk);
+	(void)append_bytes_checked(sblk, (const ut8 *)"Software\\Demo", 14);
+	ut32 s_val = (ut32)rz_buf_size(sblk);
+	(void)append_bytes_checked(sblk, (const ut8 *)"InstallPath", 12);
+	ut32 s_sec = (ut32)rz_buf_size(sblk);
+	(void)append_bytes_checked(sblk, (const ut8 *)"MainSection", 12);
+	ut32 s_esc = (ut32)rz_buf_size(sblk);
+	(void)append_bytes_checked(sblk, (const ut8 *)"a\tb\nc\r\"$end", 12);
+	ut32 s_dll = (ut32)rz_buf_size(sblk);
+	(void)append_bytes_checked(sblk, (const ut8 *)"System.dll", 11);
+	ut32 s_fn = (ut32)rz_buf_size(sblk);
+	(void)append_bytes_checked(sblk, (const ut8 *)"Call", 5);
+	ut32 s_cmd = (ut32)rz_buf_size(sblk);
+	(void)append_bytes_checked(sblk, (const ut8 *)"cmd.exe /c echo hi", 19);
+	ut32 s_open = (ut32)rz_buf_size(sblk);
+	(void)append_bytes_checked(sblk, (const ut8 *)"open", 5);
+	ut32 s_ini = (ut32)rz_buf_size(sblk);
+	(void)append_bytes_checked(sblk, (const ut8 *)"cfg.ini", 8);
+	ut32 s_one = (ut32)rz_buf_size(sblk);
+	(void)append_bytes_checked(sblk, (const ut8 *)"1", 2);
+
+	RzBuffer *hdr = rz_buf_new_empty(0);
+	ut8 prefix[0x12c] = { 0 };
+	rz_write_le32(prefix + 0x44, 0x80000002U); /* HKLM */
+	rz_write_le32(prefix + 0x48, s_key);
+	rz_write_le32(prefix + 0x4c, s_val);
+	/* Callbacks: all -1 except .onInit = 0, .onInstSuccess = -1 */
+	for (size_t c = 0; c < 10; c++) {
+		rz_write_le32(prefix + 0x6c + c * 4, 0xffffffffU);
+	}
+	rz_write_le32(prefix + 0x6c, 0); /* .onInit = 0 */
+	rz_write_le32(prefix + 0x118, s_dir); /* InstallDir */
+	(void)append_bytes_checked(hdr, prefix, sizeof(prefix));
+
+	/* Page[0] with prefunc = 2 */
+	ut32 pg_off = (ut32)rz_buf_size(hdr);
+	ut8 page[64];
+	memset(page, 0xff, sizeof(page));
+	rz_write_le32(page + 8, 2); /* prefunc = 2 */
+	(void)append_bytes_checked(hdr, page, sizeof(page));
+
+	/* Section[0] (ANSI 24 + 1024 = 1048 bytes) at code = 3 */
+	ut32 sec_off = (ut32)rz_buf_size(hdr);
+	ut8 sec[1048] = { 0 };
+	rz_write_le32(sec + 0, s_sec);
+	rz_write_le32(sec + 8, 1); /* flags */
+	rz_write_le32(sec + 12, 3); /* code = 3 */
+	rz_write_le32(sec + 16, 40); /* code_size */
+	(void)append_bytes_checked(hdr, sec, sizeof(sec));
+
+	/* Entries */
+	ut32 ent_off = (ut32)rz_buf_size(hdr);
+	/* [0] .onInit: Call InitPluginsDir (target = 64 -> 1-based 65), Return */
+	append_nsis_entry(hdr, 5, 65, 0, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 1, 0, 0, 0, 0, 0, 0);
+	/* [2] page_0_pre: Return */
+	append_nsis_entry(hdr, 1, 0, 0, 0, 0, 0, 0);
+	/* [3..63] Section "MainSection" exercising broad opcode matrix */
+	append_nsis_entry(hdr, 2, 0, 0, 0, 0, 0, 0); /* Nop */
+	append_nsis_entry(hdr, 2, 6, 0, 0, 0, 0, 0); /* Goto label_5 */
+	append_nsis_entry(hdr, 3, (st32)s_esc, 0, 0, 0, 0, 0); /* Abort escaped */
+	append_nsis_entry(hdr, 4, 0, 0, 0, 0, 0, 0); /* Quit */
+	append_nsis_entry(hdr, 6, (st32)s_esc, 0, 0, 0, 0, 0); /* DetailPrint */
+	append_nsis_entry(hdr, 7, (st32)s_one, 0, 0, 0, 0, 0); /* Sleep */
+	append_nsis_entry(hdr, 8, 0, 0, 0, 0, 0, 0); /* BringToFront */
+	append_nsis_entry(hdr, 9, 1, 0, 0, 0, 0, 0); /* SetDetailsView */
+	append_nsis_entry(hdr, 10, (st32)s_ini, 0x20, 0, 0, 0, 0); /* SetFileAttributes */
+	append_nsis_entry(hdr, 11, (st32)s_dir, 1, 0, 0, 0, 0); /* SetOutPath */
+	append_nsis_entry(hdr, 11, (st32)s_dir, 0, 0, 0, 0, 0); /* CreateDirectory */
+	append_nsis_entry(hdr, 12, (st32)s_ini, 4, 0, 0, 0, 0); /* IfFileExists */
+	append_nsis_entry(hdr, 13, 2, 0, 0, 0, 0, 0); /* ClearErrors */
+	append_nsis_entry(hdr, 13, 4, 1, 0, 0, 0, 0); /* SetRebootFlag true */
+	append_nsis_entry(hdr, 13, 1, 1, 0, 0, 0, 0); /* SetShellVarContext all */
+	append_nsis_entry(hdr, 13, 0, 1, 0, 0, 0, 0); /* SetAutoClose true */
+	append_nsis_entry(hdr, 13, 8, 1, 0, 0, 0, 0); /* SetSilent silent */
+	append_nsis_entry(hdr, 13, 12, 1, 0, 0, 0, 0); /* SetRegView 64 */
+	append_nsis_entry(hdr, 13, 13, 0, 1, 0, 0, 0); /* SetDetailsPrint lastused */
+	append_nsis_entry(hdr, 13, 7, (st32)s_one, 0, 0, 0, 0); /* generic SetFlag */
+	append_nsis_entry(hdr, 14, 4, 0, 2, 0, 0, 0); /* IfErrors */
+	append_nsis_entry(hdr, 14, 0, 0, 3, 0, 0, 0); /* IfAbort */
+	append_nsis_entry(hdr, 14, 0, 0, 4, 0, 0, 0); /* IfRebootFlag */
+	append_nsis_entry(hdr, 14, 0, 0, 8, 0, 0, 0); /* IfSilent */
+	append_nsis_entry(hdr, 15, 0, 11, 0, 0, 0, 0); /* GetErrorLevel */
+	append_nsis_entry(hdr, 16, (st32)s_ini, (st32)s_dll, 1, 0, 0, 0); /* Rename /REBOOTOK */
+	append_nsis_entry(hdr, 17, (st32)s_ini, 1, 0, 0, 0, 0); /* GetFullPathName /SHORT */
+	append_nsis_entry(hdr, 18, 2, (st32)s_cmd, 0, 0, 0, 0); /* SearchPath */
+	append_nsis_entry(hdr, 19, 3, (st32)s_dir, 0, 0, 0, 0); /* GetTempFileName */
+	append_nsis_entry(hdr, 21, (st32)s_ini, 1, 0, 0, 0, 0); /* Delete /REBOOTOK */
+	append_nsis_entry(hdr, 22, 0x50114, (st32)s_esc, 6, 4, 7, 5); /* MessageBox */
+	append_nsis_entry(hdr, 23, (st32)s_dir, 3, 0, 0, 0, 0); /* RMDir /r /REBOOTOK */
+	append_nsis_entry(hdr, 24, 0, (st32)s_esc, 0, 0, 0, 0); /* StrLen */
+	append_nsis_entry(hdr, 25, 0, (st32)s_esc, (st32)s_one, (st32)s_one, 0, 0); /* StrCpy */
+	append_nsis_entry(hdr, 26, (st32)s_one, (st32)s_one, 4, 0, 1, 0); /* StrCmpS */
+	append_nsis_entry(hdr, 27, 0, (st32)s_val, 1, 0, 0, 0); /* ReadEnvStr */
+	append_nsis_entry(hdr, 28, (st32)s_one, (st32)s_one, 4, 0, 0, 1); /* IntCmpU */
+	append_nsis_entry(hdr, 29, 0, (st32)s_one, (st32)s_one, 0, 0, 0); /* IntOp + */
+	append_nsis_entry(hdr, 30, 0, (st32)s_esc, (st32)s_one, 0, 0, 0); /* IntFmt */
+	append_nsis_entry(hdr, 31, (st32)s_one, 0, 0, 0, 0, 0); /* Push */
+	append_nsis_entry(hdr, 31, 0, 1, 0, 0, 0, 0); /* Pop $0 */
+	append_nsis_entry(hdr, 31, 0, 0, 2, 0, 0, 0); /* Exch 2 */
+	append_nsis_entry(hdr, 32, 0, (st32)s_key, (st32)s_val, (st32)s_one, (st32)s_one, 0); /* FindWindow */
+	append_nsis_entry(hdr, 33, 0, (st32)s_one, (st32)s_one, (st32)s_one, (st32)s_one, 0); /* SendMessage */
+	append_nsis_entry(hdr, 34, (st32)s_one, 4, 0, 0, 0, 0); /* IsWindow */
+	append_nsis_entry(hdr, 35, 0, (st32)s_one, (st32)s_one, 0, 0, 0); /* GetDlgItem */
+	append_nsis_entry(hdr, 36, (st32)s_one, 0x10, 0, 0, 0, 0); /* SetCtlColors */
+	append_nsis_entry(hdr, 37, (st32)s_ini, 0, 0, 0, 0, 0); /* SetBrandingImage */
+	append_nsis_entry(hdr, 38, 0, (st32)s_val, (st32)s_one, (st32)s_one, 0, 0); /* CreateFont */
+	append_nsis_entry(hdr, 39, (st32)s_one, (st32)s_one, 0, 0, 0, 0); /* ShowWindow */
+	append_nsis_entry(hdr, 39, (st32)s_one, (st32)s_one, 1, 0, 0, 0); /* EnableWindow */
+	append_nsis_entry(hdr, 39, 0, 0, 0, 1, 0, 0); /* HideWindow */
+	append_nsis_entry(hdr, 40, (st32)s_open, (st32)s_cmd, (st32)s_one, 0, 0, 0); /* ExecShell */
+	append_nsis_entry(hdr, 41, (st32)s_cmd, 0, 1, 0, 0, 0); /* ExecWait */
+	append_nsis_entry(hdr, 42, (st32)s_ini, 0, 1, 0, 0, 0); /* GetFileTime */
+	append_nsis_entry(hdr, 43, (st32)s_dll, 0, 1, 0, 0, 0); /* GetDLLVersion */
+	append_nsis_entry(hdr, 44, (st32)s_dll, (st32)s_fn, 1, 0, 1, 0); /* CallInstDLL /NOUNLOAD */
+	append_nsis_entry(hdr, 44, (st32)s_dll, 0, 0, 0, 0, 0); /* RegDLL */
+	append_nsis_entry(hdr, 45, (st32)s_ini, (st32)s_cmd, (st32)s_one, 0, 0, 0); /* CreateShortCut */
+	append_nsis_entry(hdr, 46, (st32)s_ini, (st32)s_dir, 0, 0, 0, 0); /* CopyFiles */
+	append_nsis_entry(hdr, 47, 0x0badf00d, 0, 0, 0, 0, 0); /* Reboot */
+	/* [64..77] Canonical 14-instruction InitPluginsDir sequence */
+	append_nsis_entry(hdr, 13, 13, 0, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 26, (st32)s_one, 0, 0, 75, 0, 0);
+	append_nsis_entry(hdr, 31, 0, 0, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 13, 2, 0, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 19, 0, 0, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 21, 0, 0, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 11, 0, 0, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 14, 76, 0, 2, 0, 0, 0);
+	append_nsis_entry(hdr, 25, 26, 0, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 31, 0, 1, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 1, 0, 0, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 22, 0, (st32)s_esc, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 4, 0, 0, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 1, 0, 0, 0, 0, 0, 0);
+	/* [78..105] Remaining opcodes: INI, Reg, File I/O, Find*, SectionSet, InstType, LockWindow, FPUTWS/FGETWS, unknown */
+	append_nsis_entry(hdr, 48, 0, 0, 0, (st32)s_ini, 0, 0); /* FlushINI */
+	append_nsis_entry(hdr, 48, (st32)s_sec, 0, 0, (st32)s_ini, 0, 0); /* DeleteINISec */
+	append_nsis_entry(hdr, 48, (st32)s_sec, (st32)s_val, 0, (st32)s_ini, 0, 0); /* DeleteINIStr */
+	append_nsis_entry(hdr, 48, (st32)s_sec, (st32)s_val, (st32)s_one, (st32)s_ini, 0, 0); /* WriteINIStr */
+	append_nsis_entry(hdr, 49, 0, (st32)s_sec, (st32)s_val, (st32)s_ini, 0, 0); /* ReadINIStr */
+	append_nsis_entry(hdr, 50, 0, (st32)0x80000001U, (st32)s_key, (st32)s_val, 0, 0); /* DeleteRegValue HKCU */
+	append_nsis_entry(hdr, 51, (st32)0x80000002U, (st32)s_key, (st32)s_val, (st32)s_one, 4, 0); /* WriteRegDWORD HKLM */
+	append_nsis_entry(hdr, 51, (st32)0x80000000U, (st32)s_key, (st32)s_val, (st32)s_one, 2, 0); /* WriteRegExpandStr HKCR */
+	append_nsis_entry(hdr, 51, (st32)0x80000003U, (st32)s_key, (st32)s_val, (st32)s_one, 3, 0); /* WriteRegBin HKU */
+	append_nsis_entry(hdr, 52, 0, (st32)0x80000002U, (st32)s_key, (st32)s_val, 0, 0); /* ReadRegStr */
+	append_nsis_entry(hdr, 53, 0, (st32)0x80000002U, (st32)s_key, (st32)s_one, 1, 0); /* EnumRegKey */
+	append_nsis_entry(hdr, 55, 0, 0x40000000, 0, (st32)s_ini, 0, 0); /* FileOpen */
+	append_nsis_entry(hdr, 56, 0, (st32)s_esc, 0, 0, 0, 0); /* FileWrite */
+	append_nsis_entry(hdr, 57, 0, 1, (st32)s_one, 0, 0, 0); /* FileRead */
+	append_nsis_entry(hdr, 58, 0, 1, (st32)s_one, 0, 0, 0); /* FileSeek */
+	append_nsis_entry(hdr, 54, 0, 0, 0, 0, 0, 0); /* FileClose */
+	append_nsis_entry(hdr, 61, 0, 1, (st32)s_ini, 0, 0, 0); /* FindFirst */
+	append_nsis_entry(hdr, 60, 0, 1, 0, 0, 0, 0); /* FindNext */
+	append_nsis_entry(hdr, 59, 0, 0, 0, 0, 0, 0); /* FindClose */
+	append_nsis_entry(hdr, 63, (st32)s_one, 0, 1, 0, 0, 0); /* SectionOp */
+	append_nsis_entry(hdr, 64, 0, 1, 2, 0, 0, 0); /* InstTypeOp */
+	append_nsis_entry(hdr, 67, 0, 0, 0, 0, 0, 0); /* LockWindow on */
+	append_nsis_entry(hdr, 67, 1, 0, 0, 0, 0, 0); /* LockWindow off */
+	append_nsis_entry(hdr, 68, 0, (st32)s_esc, 0, 0, 0, 0); /* FileWriteUTF16LE */
+	append_nsis_entry(hdr, 69, 0, 1, 0, 0, 0, 0); /* FileReadUTF16LE */
+	append_nsis_entry(hdr, 99, 1, 2, 3, 4, 5, 6); /* unknown custom opcode */
+
+	ut32 num_ent = (ut32)((rz_buf_size(hdr) - ent_off) / 28);
+	ut32 str_off = (ut32)rz_buf_size(hdr);
+	ut64 sb_sz = 0;
+	const ut8 *sb_ptr = rz_buf_data(sblk, &sb_sz);
+	(void)append_bytes_checked(hdr, sb_ptr, sb_sz);
+	ut32 hdr_len = (ut32)rz_buf_size(hdr);
+
+	ut8 tmp8[8];
+	rz_write_le32(tmp8, pg_off);
+	rz_write_le32(tmp8 + 4, 1);
+	rz_buf_write_at(hdr, 4 + 0 * 8, tmp8, 8);
+	rz_write_le32(tmp8, sec_off);
+	rz_write_le32(tmp8 + 4, 1);
+	rz_buf_write_at(hdr, 4 + 1 * 8, tmp8, 8);
+	rz_write_le32(tmp8, ent_off);
+	rz_write_le32(tmp8 + 4, num_ent);
+	rz_buf_write_at(hdr, 4 + 2 * 8, tmp8, 8);
+	rz_write_le32(tmp8, str_off);
+	rz_write_le32(tmp8 + 4, 0);
+	rz_buf_write_at(hdr, 4 + 3 * 8, tmp8, 8);
+
+	RzBuffer *arc = rz_buf_new_empty(0);
+	write_first_header(arc, 4, hdr_len, 28 + 4 + hdr_len);
+	append_u32_le(arc, hdr_len);
+	ut64 h_sz = 0;
+	const ut8 *h_ptr = rz_buf_data(hdr, &h_sz);
+	(void)append_bytes_checked(arc, h_ptr, h_sz);
+	rz_buf_free(hdr);
+	rz_buf_free(sblk);
+
+	RzBin *bin = rz_bin_new();
+	const RzBinXtrPlugin *xtr = ht_sp_find(bin->binxtrs, "xtr.nsis", NULL);
+	RzList *list = xtr->extractall_from_buffer(bin, arc);
+	mu_assert_notnull(list, "script-only archive extractall");
+	char *script = slurp_xtr_script(list);
+	mu_assert_notnull(script, "[NSIS].nsi emitted");
+
+	mu_assert_notnull(strstr(script, "InstallDir \"C:\\App\""), "InstallDir emitted");
+	mu_assert_notnull(strstr(script, "InstallDirRegKey HKLM \"Software\\Demo\" \"InstallPath\""), "InstallDirRegKey emitted");
+	mu_assert_notnull(strstr(script, "Function .onInit"), ".onInit callback named");
+	mu_assert_notnull(strstr(script, "InitPluginsDir ; Call func_64"), "InitPluginsDir recognized at call site");
+	mu_assert_notnull(strstr(script, "Function page_0_pre"), "page_0_pre named");
+	mu_assert_notnull(strstr(script, "Section \"MainSection\""), "Section named");
+	mu_assert_notnull(strstr(script, "Abort \"a$\\tb$\\nc$\\r$\\\"$$end\""), "script string escaping");
+	mu_assert_notnull(strstr(script, "CallInstDLL /NOUNLOAD \"System.dll\" \"Call\""), "CallInstDLL decoded");
+	mu_assert_notnull(strstr(script, "ExecWait \"cmd.exe /c echo hi\" $0"), "ExecWait decoded");
+	mu_assert_notnull(strstr(script, "ExecShell \"open\" \"cmd.exe /c echo hi\" \"1\""), "ExecShell decoded");
+	mu_assert_notnull(strstr(script, "WriteRegDWORD HKLM \"Software\\Demo\" \"InstallPath\" \"1\""), "WriteRegDWORD decoded");
+	mu_assert_notnull(strstr(script, "WriteINIStr \"cfg.ini\" \"MainSection\" \"InstallPath\" \"1\""), "WriteINIStr decoded");
+	mu_assert_notnull(strstr(script, "LockWindow on"), "LockWindow on decoded");
+	mu_assert_notnull(strstr(script, "; op_99(1, 2, 3, 4, 5, 6)"), "unknown custom opcode preserved");
+
+	free(script);
+	rz_list_free(list);
+	rz_buf_free(arc);
+	rz_bin_free(bin);
+	mu_end;
+}
+
+static bool test_nsis_script_park3_layout_and_uninstaller(void) {
+	/* Stored Park-3 Unicode uninstaller archive: WriteUninstaller shifted to raw opcode 66 (+4) */
+	RzBuffer *sblk = rz_buf_new_empty(0);
+	append_u16_le(sblk, 0);
+	ut32 s_un = (ut32)(rz_buf_size(sblk) / 2);
+	append_utf16_ascii(sblk, "un.exe");
+	ut32 s_alt = (ut32)(rz_buf_size(sblk) / 2);
+	append_u16_le(sblk, 0xe001); /* PARK_CODE_VAR */
+	append_u16_le(sblk, 0x8015); /* $INSTDIR (21) */
+	append_utf16_ascii(sblk, "\\un.exe");
+	ut32 s_font = (ut32)(rz_buf_size(sblk) / 2);
+	append_utf16_ascii(sblk, "arial.ttf");
+	ut32 s_log = (ut32)(rz_buf_size(sblk) / 2);
+	append_utf16_ascii(sblk, "park3-log");
+
+	RzBuffer *hdr = rz_buf_new_empty(0);
+	ut8 prefix[0x12c] = { 0 };
+	for (size_t c = 0; c < 10; c++) {
+		rz_write_le32(prefix + 0x6c + c * 4, 0xffffffffU);
+	}
+	rz_write_le32(prefix + 0x6c, 0); /* un.onInit = 0 */
+	(void)append_bytes_checked(hdr, prefix, sizeof(prefix));
+	ut32 ent_off = (ut32)rz_buf_size(hdr);
+	/* Park-3 shifted raw opcodes: 44=GetFontVersion, 45=GetFontName, 60=FPUTWS, 61=FGETWS, 66=WriteUninstaller, 67=LogText, 72=LockWindow */
+	append_nsis_entry(hdr, 44, 0, (st32)s_font, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 45, 1, (st32)s_font, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 60, 0, (st32)s_log, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 61, 0, 1, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 66, (st32)s_un, 0, 0, (st32)s_alt, 0, 0);
+	append_nsis_entry(hdr, 67, 1, (st32)s_log, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 72, 1, 0, 0, 0, 0, 0);
+	append_nsis_entry(hdr, 1, 0, 0, 0, 0, 0, 0);
+	ut32 str_off = (ut32)rz_buf_size(hdr);
+	ut64 sb_sz = 0;
+	const ut8 *sb_ptr = rz_buf_data(sblk, &sb_sz);
+	(void)append_bytes_checked(hdr, sb_ptr, sb_sz);
+	ut32 hdr_len = (ut32)rz_buf_size(hdr);
+	ut8 tmp8[8];
+	rz_write_le32(tmp8, ent_off);
+	rz_write_le32(tmp8 + 4, 8);
+	rz_buf_write_at(hdr, 4 + 2 * 8, tmp8, 8);
+	rz_write_le32(tmp8, str_off);
+	rz_write_le32(tmp8 + 4, 0);
+	rz_buf_write_at(hdr, 4 + 3 * 8, tmp8, 8);
+
+	RzBuffer *arc = rz_buf_new_empty(0);
+	write_first_header(arc, 5 /* UNINSTALL | NO_CRC */, hdr_len, 28 + 4 + hdr_len);
+	append_u32_le(arc, hdr_len);
+	ut64 h_sz = 0;
+	const ut8 *h_ptr = rz_buf_data(hdr, &h_sz);
+	(void)append_bytes_checked(arc, h_ptr, h_sz);
+	rz_buf_free(hdr);
+	rz_buf_free(sblk);
+
+	RzBin *bin = rz_bin_new();
+	const RzBinXtrPlugin *xtr = ht_sp_find(bin->binxtrs, "xtr.nsis", NULL);
+	RzList *list = xtr->extractall_from_buffer(bin, arc);
+	mu_assert_notnull(list, "Park-3 extractall");
+	char *script = slurp_xtr_script(list);
+	mu_assert_notnull(script, "Park-3 [NSIS].nsi emitted");
+
+	mu_assert_notnull(strstr(script, "Dialect: NSIS-Park Unicode | Layout: park3"), "Park-3 layout auto-detected");
+	mu_assert_notnull(strstr(script, "Function un.onInit"), "un.onInit named for uninstall flag");
+	mu_assert_notnull(strstr(script, "GetFontVersion $0 \"arial.ttf\""), "Park GetFontVersion decoded");
+	mu_assert_notnull(strstr(script, "GetFontName $1 \"arial.ttf\""), "Park GetFontName decoded");
+	mu_assert_notnull(strstr(script, "FileWriteUTF16LE $0 \"park3-log\""), "Park FPUTWS decoded");
+	mu_assert_notnull(strstr(script, "WriteUninstaller \"un.exe\""), "Park-3 WriteUninstaller decoded");
+	mu_assert_notnull(strstr(script, "LogText \"park3-log\""), "Park-3 LogText decoded");
+	mu_assert_notnull(strstr(script, "LockWindow off"), "Park-3 LockWindow decoded");
+
+	free(script);
+	rz_list_free(list);
+	rz_buf_free(arc);
+	rz_bin_free(bin);
+	mu_end;
+}
+
 static bool all_tests(void) {
 	mu_run_test(test_bounded_decompression_helpers);
 	mu_run_test(test_nsis_non_solid_lzma_bcj_and_unreferenced);
@@ -1388,6 +1712,8 @@ static bool all_tests(void) {
 	mu_run_test(test_nsis_solid_zlib_and_park_unicode);
 	mu_run_test(test_nsis_stored_lifecycle_and_shell_folders);
 	mu_run_test(test_nsis_extended_codecs_and_layouts);
+	mu_run_test(test_nsis_script_decompiler_opcodes);
+	mu_run_test(test_nsis_script_park3_layout_and_uninstaller);
 	mu_run_test(test_nsis_negative_and_malformed);
 	return tests_passed != tests_run;
 }
