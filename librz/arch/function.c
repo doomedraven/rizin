@@ -522,7 +522,7 @@ static inline bool has_flirt_prefix(const char *func_name, size_t offset, size_t
 	return offset + 6 < slen && rz_str_startswith(func_name + offset, "flirt.");
 }
 
-static char *strip_rz_prefixes(char *func_name, size_t slen) {
+static char *strip_rz_prefixes(char *func_name, size_t slen, bool *stripped_flirt) {
 	// strip rizin prefixes (sym, sym.imp, flirt, etc')
 	size_t offset = 0;
 	while (true) {
@@ -530,6 +530,9 @@ static char *strip_rz_prefixes(char *func_name, size_t slen) {
 			offset += 4;
 		} else if (has_flirt_prefix(func_name, offset, slen)) {
 			offset += 6;
+			if (stripped_flirt) {
+				*stripped_flirt = true;
+			}
 		} else {
 			break;
 		}
@@ -594,7 +597,9 @@ RZ_API RZ_OWN char *rz_analysis_function_name_guess(RzTypeDB *typedb, RZ_NONNULL
 		return NULL;
 	}
 
-	str = strip_rz_prefixes(str, slen);
+	bool stripped_flirt = false;
+	const bool is_sub = rz_str_startswith(name, "sub.");
+	str = strip_rz_prefixes(str, slen, &stripped_flirt);
 	str = strip_common_prefixes_stdlib(str);
 	str = strip_dll_prefix(str);
 
@@ -603,7 +608,15 @@ RZ_API RZ_OWN char *rz_analysis_function_name_guess(RzTypeDB *typedb, RZ_NONNULL
 	}
 
 	str = rz_str_dup(str);
+	if (!str) {
+		return NULL;
+	}
 	clean_function_name(str);
+
+	if (!is_sub && stripped_flirt && (result = function_name_try_guess(typedb, str))) {
+		free(str);
+		return result;
+	}
 
 	if (*str == '_' && (result = function_name_try_guess(typedb, str + 1))) {
 		free(str);

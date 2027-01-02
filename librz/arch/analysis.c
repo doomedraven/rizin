@@ -1313,7 +1313,7 @@ static bool rz_analysis_is_noreturn(RzAnalysis *analysis, const char *name) {
 /**
  * \brief Check whether a function or symbol \p name is known to never return.
  *
- * Checks the type DB, noreturn SDB, guessed C names, `reloc.` prefixes, and
+ * Checks the type DB, noreturn SDB, guessed C names, `reloc.`/`flirt.` prefixes, and
  * Go runtime/stdlib noreturn symbols.
  *
  * \param analysis RzAnalysis instance
@@ -1322,21 +1322,24 @@ static bool rz_analysis_is_noreturn(RzAnalysis *analysis, const char *name) {
  */
 RZ_API bool rz_analysis_noreturn_at_name(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL const char *name) {
 	rz_return_val_if_fail(analysis && name, false);
-	if (rz_analysis_is_noreturn(analysis, name) || is_golang_noreturn_symbol(name)) {
-		return true;
-	}
-	char *tmp = rz_analysis_function_name_guess(analysis->typedb, (char *)name);
-	if (tmp) {
-		if (rz_analysis_is_noreturn(analysis, tmp)) {
-			free(tmp);
+	while (true) {
+		if (rz_analysis_is_noreturn(analysis, name) || is_golang_noreturn_symbol(name)) {
 			return true;
 		}
-		free(tmp);
+		char *tmp = rz_analysis_function_name_guess(analysis->typedb, (char *)name);
+		if (tmp) {
+			if (rz_analysis_is_noreturn(analysis, tmp)) {
+				free(tmp);
+				return true;
+			}
+			free(tmp);
+		}
+		if (rz_str_startswith(name, "reloc.") || rz_str_startswith(name, "flirt.")) {
+			name += 6;
+			continue;
+		}
+		return false;
 	}
-	if (rz_str_startswith(name, "reloc.") || rz_str_startswith(name, "flirt.")) {
-		return rz_analysis_noreturn_at_name(analysis, name + 6);
-	}
-	return false;
 }
 
 RZ_API bool rz_analysis_noreturn_at_addr(RzAnalysis *analysis, ut64 addr) {
@@ -1445,7 +1448,7 @@ static bool noreturn_at_internal(RzAnalysis *analysis, ut64 addr, RzSetU *visite
 			return true;
 		}
 	}
-	RzFlagItem *fi = analysis->cb.flag_get(analysis->flb.f, addr);
+	RzFlagItem *fi = analysis->cb.flag_get ? analysis->cb.flag_get(analysis->flb.f, addr) : NULL;
 	if (fi) {
 		if (rz_analysis_noreturn_at_name(analysis, fi->realname ? fi->realname : fi->name)) {
 			return true;
