@@ -372,7 +372,7 @@ static bool is_pattern_matching(ut32 p_size, const ut8 *pattern, const ut8 *mask
 static bool check_crc16(const RzFlirtModule *module, ut8 *b, ut32 b_size) {
 	if (!module->crc_length) {
 		return true;
-	} else if ((b_size - RZ_FLIRT_MAX_PRELUDE_SIZE) < module->crc_length) {
+	} else if (b_size < RZ_FLIRT_MAX_PRELUDE_SIZE || (b_size - RZ_FLIRT_MAX_PRELUDE_SIZE) < module->crc_length) {
 		return false;
 	}
 	return module->crc16 == flirt_crc16(b + RZ_FLIRT_MAX_PRELUDE_SIZE, module->crc_length);
@@ -476,10 +476,54 @@ static int module_match_buffer(RzAnalysis *analysis, const RzFlirtModule *module
 		return false;
 	}
 	if (module->tail_bytes) {
-		size_t begin = RZ_FLIRT_MAX_PRELUDE_SIZE + module->crc_length;
+		ut64 begin = (ut64)RZ_FLIRT_MAX_PRELUDE_SIZE + module->crc_length;
+		bool has_multi_funcs = false;
+		rz_list_foreach (module->public_functions, it, flirt_func) {
+			if (flirt_func->offset > 0) {
+				has_multi_funcs = true;
+				break;
+			}
+		}
+		ut64 max_extra_pos = 0;
 		rz_list_foreach (module->tail_bytes, it, tail_byte) {
-			if ((begin + tail_byte->offset) < buf_size &&
-				b[begin + tail_byte->offset] != tail_byte->value) {
+			ut64 pos = begin + tail_byte->offset;
+			if (pos >= buf_size) {
+				if (!has_multi_funcs) {
+					return false;
+				}
+				max_extra_pos = RZ_MAX(max_extra_pos, pos);
+				continue;
+			}
+			if (b[pos] != tail_byte->value) {
+				return false;
+			}
+		}
+		if (max_extra_pos >= buf_size) {
+			// Multi-function .o module (e.g., IDA pelf/pcf): node_match_functions()
+			// only reads the primary (:0000) function buffer; verify remaining tail
+			// bytes spanning inter-function padding and subsequent module functions
+			// directly against live IO memory.
+			ut64 extra_len = max_extra_pos - buf_size + 1;
+			if (UT64_ADD_OVFCHK(address, max_extra_pos)) {
+				return false;
+			}
+			RzIOBind *iob = rz_analysis_get_io_bind(analysis);
+			ut8 *extra = malloc((size_t)extra_len);
+			if (!extra) {
+				return false;
+			}
+			bool ok = iob->nread_at(iob->io, address + buf_size, extra, (size_t)extra_len) == (int)extra_len;
+			if (ok) {
+				rz_list_foreach (module->tail_bytes, it, tail_byte) {
+					ut64 pos = begin + tail_byte->offset;
+					if (pos >= buf_size && extra[pos - buf_size] != tail_byte->value) {
+						ok = false;
+						break;
+					}
+				}
+			}
+			free(extra);
+			if (!ok) {
 				return false;
 			}
 		}
@@ -1713,6 +1757,16 @@ static bool flirt_stream_match_leaf(FlirtStreamCtx *ctx, ParseStatus *b, size_t 
 			}
 
 			const ut32 begin = RZ_FLIRT_MAX_PRELUDE_SIZE + crc_length;
+			bool has_multi_funcs = false;
+			if (!rz_vector_empty(&ctx->tmp_tail_bytes)) {
+				FlirtMatchedPubFunc *pf;
+				rz_vector_foreach (&ctx->tmp_pub_funcs, pf) {
+					if (pf->offset > 0) {
+						has_multi_funcs = true;
+						break;
+					}
+				}
+			}
 			for (size_t k = 0; k < n_crc; k++) {
 				ut32 ci = ctx->idx_pool[crc_top + k];
 				FlirtCandidate *cand = &ctx->cands[ci];
@@ -1722,13 +1776,25 @@ static bool flirt_stream_match_leaf(FlirtStreamCtx *ctx, ParseStatus *b, size_t 
 				bool tail_ok = true;
 				FlirtStreamTailByte *tb;
 				rz_vector_foreach (&ctx->tmp_tail_bytes, tb) {
-					if (cand->buf_size > 0 && tb->offset < cand->buf_size && begin <= cand->buf_size - 1 - tb->offset) {
+					ut64 pos = (ut64)begin + tb->offset;
+					if (pos >= cand->buf_size) {
+						if (!has_multi_funcs || UT64_ADD_OVFCHK(cand->addr, pos)) {
+							tail_ok = false;
+							break;
+						}
 						ut8 actual = 0;
-						if (!flirt_candidate_read_byte(ctx, cand, begin + tb->offset, &actual) ||
+						if (ctx->iob->nread_at(ctx->iob->io, cand->addr + pos, &actual, 1) != 1 ||
 							actual != tb->value) {
 							tail_ok = false;
 							break;
 						}
+						continue;
+					}
+					ut8 actual = 0;
+					if (!flirt_candidate_read_byte(ctx, cand, (ut32)pos, &actual) ||
+						actual != tb->value) {
+						tail_ok = false;
+						break;
 					}
 				}
 				if (!tail_ok) {
