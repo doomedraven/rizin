@@ -427,7 +427,7 @@ static bool test_java_class_code_size_and_indy(void) {
 
 	// Verify enrich_asm resolves InvokeDynamic #8 cleanly (no bogus LT;. prefix from CP #2)
 	// AND preserves trailing operand (" 0")
-	char *enriched = bf->o->plugin->enrich_asm(bf, "invokedynamic constant_pool.8 0", 31);
+	char *enriched = bf->o->plugin->enrich_asm(bf, 0, "invokedynamic constant_pool.8 0", 31);
 	mu_assert_notnull(enriched, "enrich_asm returned NULL");
 	mu_assert_streq(enriched, "invokedynamic run()V 0", "invokedynamic resolution preserves trailing operand without bogus CP#2 prefix");
 	free(enriched);
@@ -821,7 +821,7 @@ static bool test_java_bsm_trycatch_lines_xrefs(void) {
 	mu_assert_notnull(bf, "rz_bin_open_buf failed");
 
 	// 1. Enrich invokedynamic #20 resolves BootstrapMethods lambda target
-	char *enriched = bf->o->plugin->enrich_asm(bf, "invokedynamic constant_pool.20 0", 32);
+	char *enriched = bf->o->plugin->enrich_asm(bf, 0, "invokedynamic constant_pool.20 0", 32);
 	mu_assert_notnull(enriched, "enrich_asm failed");
 	mu_assert_streq(enriched, "invokedynamic run()V -> LL;.lambda$0()V 0", "invokedynamic resolves lambda target");
 	free(enriched);
