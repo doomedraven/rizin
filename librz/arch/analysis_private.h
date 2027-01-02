@@ -200,7 +200,6 @@ RZ_IPI bool rz_analysis_xrefs_set_raw(RzAnalysis *analysis, ut64 from, ut64 to, 
 RZ_IPI ut64 rz_analysis_block_next_addr(RZ_NONNULL RzAnalysis *analysis, ut64 addr);
 RZ_IPI bool rz_analysis_rtti_delphi_recover(RZ_NONNULL RzAnalysis *analysis);
 RZ_IPI int rz_analysis_cc_arg_index(RZ_NONNULL RzAnalysis *analysis, RZ_NULLABLE const char *cc, RZ_NULLABLE const char *regname);
-RZ_IPI bool rz_analysis_cfg_repair_are_complementary_branches(RZ_NULLABLE const RzILOpEffect *eff1, RZ_NULLABLE const RzILOpEffect *eff2);
 RZ_IPI int rz_analysis_run_tasks_ex(RZ_NONNULL RzVector /*<RzAnalysisTaskItem>*/ *tasks, bool keep_entry_nop, RZ_NULLABLE RzVector /*<CfgRepairDeferredDelta>*/ *deferred_deltas);
 RZ_IPI int rz_analysis_cfg_repair_fcn_run(RZ_NONNULL RzAnalysis *analysis, RZ_NONNULL RzAnalysisFunction *fcn, RZ_NONNULL RzVector /*<RzAnalysisTaskItem>*/ *tasks, RZ_NULLABLE RzVector /*<CfgRepairDeferredDelta>*/ *deferred_deltas, int ret);
 

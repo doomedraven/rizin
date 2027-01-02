@@ -296,6 +296,8 @@ static const RzCmdDescArg analyze_api_hash_function_args[4];
 static const RzCmdDescArg analyze_api_hash_range_args[5];
 static const RzCmdDescArg analyze_api_hash_commands_args[4];
 static const RzCmdDescArg analyze_com_interfaces_args[2];
+static const RzCmdDescArg analyze_all_obfuscation_args[2];
+static const RzCmdDescArg analyze_all_obfuscation_fold_args[2];
 static const RzCmdDescArg analyze_xrefs_section_bytes_args[2];
 static const RzCmdDescArg analyze_function_linked_offsets_args[2];
 static const RzCmdDescArg print_commands_after_traps_args[2];
@@ -4717,35 +4719,31 @@ static const RzCmdDescHelp aao_help = {
 	.summary = "Detect opaque predicates and control-flow flattening (CFF) dispatchers",
 };
 static const RzCmdDescArg analyze_all_obfuscation_args[] = {
+	{
+		.name = "func_name",
+		.type = RZ_CMD_ARG_TYPE_FCN,
+		.optional = true,
+
+	},
 	{ 0 },
 };
 static const RzCmdDescHelp analyze_all_obfuscation_help = {
-	.summary = "Detect opaque predicates and CFF dispatchers across analyzed functions",
+	.summary = "Detect opaque predicates and CFF dispatchers across all or given function",
 	.args = analyze_all_obfuscation_args,
 };
 
 static const RzCmdDescArg analyze_all_obfuscation_fold_args[] = {
+	{
+		.name = "func_name",
+		.type = RZ_CMD_ARG_TYPE_FCN,
+		.optional = true,
+
+	},
 	{ 0 },
 };
 static const RzCmdDescHelp analyze_all_obfuscation_fold_help = {
-	.summary = "Detect and fold constant opaque predicate branches in the CFG",
+	.summary = "Detect and fold opaque predicate branches across all or given function",
 	.args = analyze_all_obfuscation_fold_args,
-};
-
-static const RzCmdDescArg analyze_all_obfuscation_scan_args[] = {
-	{ 0 },
-};
-static const RzCmdDescHelp analyze_all_obfuscation_scan_help = {
-	.summary = "Scan executable sections for raw x86 complementary jcc/jncc pairs",
-	.args = analyze_all_obfuscation_scan_args,
-};
-
-static const RzCmdDescArg analyze_all_obfuscation_scan_patch_args[] = {
-	{ 0 },
-};
-static const RzCmdDescHelp analyze_all_obfuscation_scan_patch_help = {
-	.summary = "Scan and patch raw x86 complementary jcc/jncc pairs (requires io.cache or -w)",
-	.args = analyze_all_obfuscation_scan_patch_args,
 };
 
 static const RzCmdDescDetailEntry analyze_all_preludes_Search_space_a_space_custom_space_prelude_detail_entries[] = {
@@ -24322,12 +24320,6 @@ RZ_IPI void rzshell_cmddescs_init(RzCore *core) {
 	rz_warn_if_fail(aao_cd);
 	RzCmdDesc *analyze_all_obfuscation_fold_cd = rz_cmd_desc_argv_state_new(core->rcmd, aao_cd, "aaof", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON | RZ_OUTPUT_MODE_QUIET, rz_analyze_all_obfuscation_fold_handler, &analyze_all_obfuscation_fold_help);
 	rz_warn_if_fail(analyze_all_obfuscation_fold_cd);
-
-	RzCmdDesc *analyze_all_obfuscation_scan_cd = rz_cmd_desc_argv_state_new(core->rcmd, aao_cd, "aaos", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON | RZ_OUTPUT_MODE_QUIET, rz_analyze_all_obfuscation_scan_handler, &analyze_all_obfuscation_scan_help);
-	rz_warn_if_fail(analyze_all_obfuscation_scan_cd);
-
-	RzCmdDesc *analyze_all_obfuscation_scan_patch_cd = rz_cmd_desc_argv_state_new(core->rcmd, aao_cd, "aaosp", RZ_OUTPUT_MODE_STANDARD | RZ_OUTPUT_MODE_JSON | RZ_OUTPUT_MODE_QUIET, rz_analyze_all_obfuscation_scan_patch_handler, &analyze_all_obfuscation_scan_patch_help);
-	rz_warn_if_fail(analyze_all_obfuscation_scan_patch_cd);
 
 	RzCmdDesc *analyze_all_preludes_cd = rz_cmd_desc_argv_new(core->rcmd, aa_cd, "aap", rz_analyze_all_preludes_handler, &analyze_all_preludes_help);
 	rz_warn_if_fail(analyze_all_preludes_cd);

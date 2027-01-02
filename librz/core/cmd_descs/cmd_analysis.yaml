@@ -336,41 +336,29 @@ commands:
         summary: Detect opaque predicates and control-flow flattening (CFF) dispatchers
         subcommands:
           - name: aao
-            summary: Detect opaque predicates and CFF dispatchers across analyzed functions
+            summary: Detect opaque predicates and CFF dispatchers across all or given function
             cname: analyze_all_obfuscation
             type: RZ_CMD_DESC_TYPE_ARGV_STATE
             modes:
               - RZ_OUTPUT_MODE_STANDARD
               - RZ_OUTPUT_MODE_JSON
               - RZ_OUTPUT_MODE_QUIET
-            args: []
+            args:
+              - name: func_name
+                type: RZ_CMD_ARG_TYPE_FCN
+                optional: true
           - name: aaof
-            summary: Detect and fold constant opaque predicate branches in the CFG
+            summary: Detect and fold opaque predicate branches across all or given function
             cname: analyze_all_obfuscation_fold
             type: RZ_CMD_DESC_TYPE_ARGV_STATE
             modes:
               - RZ_OUTPUT_MODE_STANDARD
               - RZ_OUTPUT_MODE_JSON
               - RZ_OUTPUT_MODE_QUIET
-            args: []
-          - name: aaos
-            summary: Scan executable sections for raw x86 complementary jcc/jncc pairs
-            cname: analyze_all_obfuscation_scan
-            type: RZ_CMD_DESC_TYPE_ARGV_STATE
-            modes:
-              - RZ_OUTPUT_MODE_STANDARD
-              - RZ_OUTPUT_MODE_JSON
-              - RZ_OUTPUT_MODE_QUIET
-            args: []
-          - name: aaosp
-            summary: Scan and patch raw x86 complementary jcc/jncc pairs (requires io.cache or -w)
-            cname: analyze_all_obfuscation_scan_patch
-            type: RZ_CMD_DESC_TYPE_ARGV_STATE
-            modes:
-              - RZ_OUTPUT_MODE_STANDARD
-              - RZ_OUTPUT_MODE_JSON
-              - RZ_OUTPUT_MODE_QUIET
-            args: []
+            args:
+              - name: func_name
+                type: RZ_CMD_ARG_TYPE_FCN
+                optional: true
       - name: aap
         summary: Analyze all preludes
         cname: analyze_all_preludes
