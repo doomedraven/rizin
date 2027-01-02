@@ -108,3 +108,26 @@ Run this workflow when a binary has sparse PE imports (`iij`), PEB-walking code,
      ```
    - For a single contiguous API-pointer table, declare one `struct` of function-pointer fields via `td` and bind it once with `avga g_api_table API_TABLE @ <table_va>`.
 4. **Offline `.rzah` builds**: build or incrementally update databases from user-supplied Python algorithm directories via `python3 sys/gen_api_hash_db.py build --state state.sqlite --corpus <sdb_or_wordlist> --algo-dir <dir> --strict -o out.rzah` (repeatable `--algo-dir`; `export-corpus` and `stats` subcommands are also supported).
+
+## 5. Deobfuscation & CFG Repair (`agentic` Branch)
+
+Available on the `agentic` branch (check with `<cmd>?` or `el~+deobf` on other builds):
+
+- **Opaque Predicates & CFF (`aao*`):**
+  - `aao[jq] [<func_or_addr>]` — architecture-agnostic RzIL opaque-predicate (`same_target`, `rzil`, `complementary_pair` `jcc`/`jncc`) and loop-verified CFF dispatcher detection across all analyzed functions or a single function (JSON fields: `offset`, `name`, `obfuscated`, `opaque_predicates`, `cff_dispatchers`).
+  - `aaof[jq] [<func_or_addr>]` — detects and folds constant, `same_target`, and `complementary_pair` opaque-predicate branches directly in the CFG.
+- **RzIL CFG Repair & Known-Bits Inquiry (`analysis.deobf.cfg`, `inquiry.domain`):**
+  - Enable **before** `aa` / `aaa` / `af @ <addr>` on obfuscated binaries (OLLVM/Hikari, custom crypters, jump-over-junk loaders):
+    - `e analysis.deobf.cfg=true` (default `false`) — repairs computed `push+add+ret` jumps, `call $+5` / x86-32 get-PC thunks, `same_target` (`jump == fail`) and complementary `jcc`/`jncc` opaque branches, post-split opaque `CJMP`s, intra-function unconditional jump-over-junk trampoline chains, RO-memory indirect jumps, and multi-block `cmov`/`csel`/XOR/arithmetic jump tables (records jump hints inspectable via `ahlj`).
+    - `e analysis.deobf.max_window=32` (1–256) and `e analysis.deobf.ro_mem=true` (reads only non-writable, non-GOT/IAT/relro binary sections).
+  - `e inquiry.domain=known_bits` (default `const`) — enables known-bits tracking and same-variable identities (`x ^ x`, `x - x`, `x == x`, `x <= x`) during `aia` inquiry analysis.
+- **P-Code Deobfuscation (`rz-ghidra`, `ghidra.deobf*`):**
+  - Opt-in decompiler passes for OLLVM (`-fla`, `-bcf`, `-sub`), Hikari, and MBA-obfuscated functions (enable **before** `pdg` / `pdgj`; all gated behind `e ghidra.deobf=true`, default `false`):
+    - `e ghidra.deobf=true` — enables:
+      - `ghidra.deobf.mba=true` — algebraic MBA simplification.
+      - `ghidra.deobf.opaque=true` — memoized KnownBits + signed/unsigned bounds + mod-8 / CRT-24 lattice + complementary boolean and dominating-branch implication folding (`(x != c) && (x == c)`, `(x != 0) || (x == 0)`).
+      - `ghidra.deobf.deflatten=true` — control-flow flattening recovery (1- and 2-variable state dispatchers, loop-latch collectors, and `cmov` merges).
+      - `ghidra.deobf.jumptable=true` — lazy forwarding of Rizin `switch_op` and 2-target indirect jump-table hints into Ghidra.
+    - `e ghidra.deobf.z3=true` (default `false`; requires `rz-ghidra` built with `-DENABLE_Z3=ON`) — equivalence-verified Z3 MBA synthesis (50 ms timeout / 20 queries per function). Enable selectively when dense bitwise/arithmetic MBA remains after `ghidra.deobf=true`.
+  - **CFG vs. `RzIO` Pipeline Note**: `rz-ghidra` lifts raw bytes from `RzIO`, so `e analysis.deobf.cfg=true` repairs Rizin's CFG and supplies jump-table/indirect hints consumed by `ghidra.deobf.jumptable`, while `ghidra.deobf.opaque` prunes overlapping/complementary branches inside `pdg`. On unreached stubs, run `af @ <stub>` before `aao`/`aaof`/`pdg`.
+  - **Recommended workflow**: `e analysis.deobf.cfg=true; e inquiry.domain=known_bits; af @ <addr>; aaoj <addr>` (optional `aaof <addr>` for CFG cleanup); `e ghidra.deobf=true; pdg @ <addr>` (add `e ghidra.deobf.z3=true` only if heavy MBA remains).
